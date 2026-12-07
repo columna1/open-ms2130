@@ -107,12 +107,23 @@ static uint32_t get_u32le(const __xdata uint8_t *p) {
          | ((uint32_t)p[3] << 24);
 }
 
+static __xdata uint8_t  stream_active = 0;
+static __xdata uint8_t  stream_fid = 0;
+static __xdata uint8_t  stream_pattern_filled = 0;
+static __xdata uint8_t  stream_frame_cnt = 0;
+static __xdata uint32_t stream_rem = 0;
+
 void uvc_init(void) {
     uvc_state.format_index   = 1u;
     uvc_state.frame_index    = 1u;
     uvc_state.frame_interval = 166666uL; /* 1080p60 default */
     uvc_state.max_frame_size = 4147200uL;
     uvc_state.committed      = 0u;
+    stream_active            = 0u;
+    stream_fid               = 0u;
+    stream_pattern_filled    = 0u;
+    stream_frame_cnt         = 0u;
+    stream_rem               = 0uL;
 }
 
 void uvc_fill_probe(__xdata uint8_t *buf, uint8_t req_code) {
@@ -157,7 +168,7 @@ void uvc_apply_probe(const __xdata uint8_t *buf, uint8_t is_commit) {
 /* --- Stage 2a: Bulk IN EP 0x83 YUYV Color-Bar Streamer --- */
 
 #define UVC_HDR_LEN     12u
-#define UVC_PAYLOAD_MAX 16372u /* 16384 - 12 (exact 4-byte YUYV macropixel multiple) */
+#define UVC_PAYLOAD_MAX 1280u  /* exact divisor of 1280*2 (2560) and 1920*2 (3840) */
 
 /* 8 SMPTE color bars in little-endian YUYV (Y0, U, Y1, V) */
 static const __code uint32_t yuyv_bars[8] = {
@@ -171,20 +182,15 @@ static const __code uint32_t yuyv_bars[8] = {
     0x80108010uL  /* Black   (Y=16,  U=128, V=128) */
 };
 
-static __xdata uint8_t  stream_active = 0;
-static __xdata uint8_t  stream_fid = 0;
-static __xdata uint8_t  stream_pattern_filled = 0;
-static __xdata uint8_t  stream_frame_cnt = 0;
-static __xdata uint32_t stream_rem = 0;
-
 static void uvc_fill_test_pattern(void) {
-    /* Fill 16 KB DMA buffer (0x100C..0x4FFF) with repeating 8-bar YUYV stripes */
+    /* Fill 1280-byte YUYV half-line (320 words = 8 bars x 40 words = 80 px/bar) in 0xF00C..0xF50B */
     uint16_t addr = DWC3_DMA_BULK_BUF + UVC_HDR_LEN;
-    uint16_t words = UVC_PAYLOAD_MAX / 4u;
-    for (uint16_t i = 0; i < words; i++) {
-        uint8_t bar = (uint8_t)((i >> 6) & 0x07u);
-        dwc3_mem_write32(addr, yuyv_bars[bar]);
-        addr += 4u;
+    for (uint8_t bar = 0; bar < 8u; bar++) {
+        uint32_t pix = yuyv_bars[bar];
+        for (uint8_t w = 0; w < 40u; w++) {
+            dwc3_mem_write32(addr, pix);
+            addr += 4u;
+        }
     }
     stream_pattern_filled = 1u;
 }

@@ -48,7 +48,7 @@
 #define DWC3_TRBCTL_CONTROL_DATA    (5uL << 4)
 
 /* MS2130 DWC3 DMA RAM map (verified from 0x9D56 / 0xBB09 / 0xB27D) */
-#define DWC3_DMA_BULK_BUF   0x1000u  /* 16 KB Bulk IN UVC payload buffer (0x1000..0x4FFF) */
+#define DWC3_DMA_BULK_BUF   0xF000u  /* 2 KB Bulk IN UVC payload buffer in DWC3 SRAM (0xF000..0xF7FF) */
 #define DWC3_DMA_EP0_TRB    0xF800u  /* 16-byte EP0 TRB */
 #define DWC3_DMA_BULK_TRB   0xF830u  /* 16-byte Bulk IN EP 0x83 TRB */
 #define DWC3_DMA_EVT_BUF    0xFA00u  /* 256-byte Event Buffer 0 (64 x 4B) */
