@@ -26,5 +26,8 @@ extern __xdata uvc_state_t uvc_state;
 void uvc_init(void);
 void uvc_fill_probe(__xdata uint8_t *buf, uint8_t req_code);
 void uvc_apply_probe(const __xdata uint8_t *buf, uint8_t is_commit);
+void uvc_stream_start(void);
+void uvc_stream_stop(void);
+void uvc_stream_on_xfer_complete(void);
 
 #endif /* UVC_H */

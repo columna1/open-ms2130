@@ -70,7 +70,7 @@ static const __code uint8_t desc_str1[24] = {
 };
 static const __code uint8_t desc_str2[32] = {
     32, 0x03,
-    'M',0,'S',0,'2',0,'1',0,'3',0,'0',0,' ',0,'S',0,'t',0,'a',0,'g',0,'e',0,'1',0,' ',0,' ',0
+    'M',0,'S',0,'2',0,'1',0,'3',0,'0',0,' ',0,'S',0,'t',0,'a',0,'g',0,'e',0,'2',0,'a',0,' ',0
 };
 static const __code uint8_t desc_str3[18] = {
     18, 0x03,
@@ -306,6 +306,11 @@ static void ep0_handle_setup(void) {
                 ep0_send_xdata(hid_cmd_buf, 2, wLen);
                 return;
             case 0x01: /* CLEAR_FEATURE */
+                if ((bmReq & 0x1Fu) == 0x02u && wIdx == 0x0083u) {
+                    uvc_stream_stop();
+                }
+                ep0_state = EP0_STATUS2_IN_WAIT;
+                return;
             case 0x03: /* SET_FEATURE */
             case 0x0B: /* SET_INTERFACE */
             case 0x31: /* SET_ISOCH_DELAY (USB 3.0) */
@@ -386,6 +391,7 @@ static void handle_dwc3_event(uint32_t ev) {
         /* Device Event */
         uint8_t ev_type = (uint8_t)((ev >> 8) & 0x0Fu);
         if (ev_type == 1u) { /* USBRST */
+            uvc_stream_stop();
             dwc3_set_address(0u);
             usb_config_val = 0u;
             ep0_arm_setup();
@@ -403,6 +409,12 @@ static void handle_dwc3_event(uint32_t ev) {
         uint8_t ev_type = (uint8_t)((ev >> 6) & 0x0Fu);
         uint8_t ev_status = (uint8_t)((ev >> 12) & 0x0Fu);
 
+        if (ep == 7u) {
+            if (ev_type == 1u) { /* XFERCOMPLETE on Bulk IN EP 0x83 */
+                uvc_stream_on_xfer_complete();
+            }
+            return;
+        }
         if (ep > 1u) return;
 
         if (ev_type == 1u) { /* XFERCOMPLETE */
@@ -417,8 +429,12 @@ static void handle_dwc3_event(uint32_t ev) {
                     dwc3_mem_read_bytes(DWC3_DMA_EP0_DATA, hid_cmd_buf, 8u);
                     usb_hid_handle_set_report(hid_cmd_buf);
                 } else if (ep0_pending_out == OUT_UVC_PROBE || ep0_pending_out == OUT_UVC_COMMIT) {
+                    uint8_t is_commit = (ep0_pending_out == OUT_UVC_COMMIT);
                     dwc3_mem_read_bytes(DWC3_DMA_EP0_DATA, uvc_ctrl_buf, UVC_PROBE_LEN);
-                    uvc_apply_probe(uvc_ctrl_buf, ep0_pending_out == OUT_UVC_COMMIT);
+                    uvc_apply_probe(uvc_ctrl_buf, is_commit);
+                    if (is_commit) {
+                        uvc_stream_start();
+                    }
                 }
                 ep0_pending_out = OUT_NONE;
                 ep0_state = EP0_STATUS3_IN_WAIT;

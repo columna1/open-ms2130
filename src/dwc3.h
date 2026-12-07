@@ -41,13 +41,16 @@
 #define DWC3_TRB_CTRL_LST           (1uL << 1)
 #define DWC3_TRB_CTRL_ISP_IMI       (1uL << 10)
 #define DWC3_TRB_CTRL_IOC           (1uL << 11)
+#define DWC3_TRBCTL_NORMAL          (1uL << 4)
 #define DWC3_TRBCTL_CONTROL_SETUP   (2uL << 4)
 #define DWC3_TRBCTL_CONTROL_STATUS2 (3uL << 4)
 #define DWC3_TRBCTL_CONTROL_STATUS3 (4uL << 4)
 #define DWC3_TRBCTL_CONTROL_DATA    (5uL << 4)
 
 /* MS2130 DWC3 DMA RAM map (verified from 0x9D56 / 0xBB09 / 0xB27D) */
+#define DWC3_DMA_BULK_BUF   0x1000u  /* 16 KB Bulk IN UVC payload buffer (0x1000..0x4FFF) */
 #define DWC3_DMA_EP0_TRB    0xF800u  /* 16-byte EP0 TRB */
+#define DWC3_DMA_BULK_TRB   0xF830u  /* 16-byte Bulk IN EP 0x83 TRB */
 #define DWC3_DMA_EVT_BUF    0xFA00u  /* 256-byte Event Buffer 0 (64 x 4B) */
 #define DWC3_DMA_EVT_SIZE   0x0100u
 #define DWC3_DMA_EP0_SETUP  0xFB00u  /* 8-byte SETUP packet buffer */
@@ -67,6 +70,7 @@ void     dwc3_mem_write_bytes(uint16_t addr, const uint8_t *src, uint16_t len);
 void     dwc3_ep_cmd(uint8_t ep, uint32_t cmd, uint32_t p0, uint32_t p1, uint32_t p2);
 void     dwc3_ep0_cfg(uint8_t ep, uint16_t mps, uint8_t modify);
 void     dwc3_ep_bulk_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t max_burst);
+void     dwc3_ep_bulk_in_start(uint8_t usb_ep_num, uint16_t buf_addr, uint16_t len);
 void     dwc3_ep0_start_trb(uint8_t ep, uint16_t buf_addr, uint16_t len, uint32_t trb_type);
 void     dwc3_ep0_stall(void);
 void     dwc3_set_address(uint8_t addr);

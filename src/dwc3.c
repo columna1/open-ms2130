@@ -128,6 +128,17 @@ void dwc3_ep_bulk_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t max_burst) {
     dwc3_reg_write(DWC3_DALEPENA, dalepena | (1uL << phys_ep));
 }
 
+void dwc3_ep_bulk_in_start(uint8_t usb_ep_num, uint16_t buf_addr, uint16_t len) {
+    uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
+    uint32_t ctrl = DWC3_TRBCTL_NORMAL | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_LST | DWC3_TRB_CTRL_IOC;
+    dwc3_mem_write32(DWC3_DMA_BULK_TRB + 0u, (uint32_t)buf_addr);
+    dwc3_mem_write32(DWC3_DMA_BULK_TRB + 4u, 0uL);
+    dwc3_mem_write32(DWC3_DMA_BULK_TRB + 8u, (uint32_t)len);
+    dwc3_mem_write32(DWC3_DMA_BULK_TRB + 12u, ctrl);
+
+    dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_STARTTRANSFER, 0uL, (uint32_t)DWC3_DMA_BULK_TRB, 0uL);
+}
+
 void dwc3_ep0_start_trb(uint8_t ep, uint16_t buf_addr, uint16_t len, uint32_t trb_type) {
     /* Write 16-byte TRB at DWC3_DMA_EP0_TRB (0xF800) */
     uint32_t ctrl = trb_type | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_LST

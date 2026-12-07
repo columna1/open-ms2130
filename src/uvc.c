@@ -1,4 +1,5 @@
 #include "uvc.h"
+#include "dwc3.h"
 
 /*
  * UVC 1.1 Descriptors & VS_PROBE/VS_COMMIT control state for open-ms2130.
@@ -151,4 +152,93 @@ void uvc_apply_probe(const __xdata uint8_t *buf, uint8_t is_commit) {
     if (is_commit) {
         uvc_state.committed = 1u;
     }
+}
+
+/* --- Stage 2a: Bulk IN EP 0x83 YUYV Color-Bar Streamer --- */
+
+#define UVC_HDR_LEN     12u
+#define UVC_PAYLOAD_MAX 16372u /* 16384 - 12 (exact 4-byte YUYV macropixel multiple) */
+
+/* 8 SMPTE color bars in little-endian YUYV (Y0, U, Y1, V) */
+static const __code uint32_t yuyv_bars[8] = {
+    0x80EB80EBuL, /* White   (Y=235, U=128, V=128) */
+    0x92D210D2uL, /* Yellow  (Y=210, U=16,  V=146) */
+    0x10AAA6AAuL, /* Cyan    (Y=170, U=166, V=16)  */
+    0x22913691uL, /* Green   (Y=145, U=54,  V=34)  */
+    0xDE6ACA6AuL, /* Magenta (Y=106, U=202, V=222) */
+    0xF0515A51uL, /* Red     (Y=81,  U=90,  V=240) */
+    0x6E29F029uL, /* Blue    (Y=41,  U=240, V=110) */
+    0x80108010uL  /* Black   (Y=16,  U=128, V=128) */
+};
+
+static __xdata uint8_t  stream_active = 0;
+static __xdata uint8_t  stream_fid = 0;
+static __xdata uint8_t  stream_pattern_filled = 0;
+static __xdata uint8_t  stream_frame_cnt = 0;
+static __xdata uint32_t stream_rem = 0;
+
+static void uvc_fill_test_pattern(void) {
+    /* Fill 16 KB DMA buffer (0x100C..0x4FFF) with repeating 8-bar YUYV stripes */
+    uint16_t addr = DWC3_DMA_BULK_BUF + UVC_HDR_LEN;
+    uint16_t words = UVC_PAYLOAD_MAX / 4u;
+    for (uint16_t i = 0; i < words; i++) {
+        uint8_t bar = (uint8_t)((i >> 6) & 0x07u);
+        dwc3_mem_write32(addr, yuyv_bars[bar]);
+        addr += 4u;
+    }
+    stream_pattern_filled = 1u;
+}
+
+static void uvc_queue_next_chunk(void) {
+    uint16_t payload;
+    uint8_t flags = stream_fid & 0x01u;
+
+    if (!stream_active) return;
+
+    if (stream_rem <= (uint32_t)UVC_PAYLOAD_MAX) {
+        payload = (uint16_t)stream_rem;
+        flags |= 0x02u; /* EOF */
+        stream_rem = 0uL;
+    } else {
+        payload = UVC_PAYLOAD_MAX;
+        stream_rem -= (uint32_t)UVC_PAYLOAD_MAX;
+    }
+
+    /* Write 12-byte UVC payload header at DWC3_DMA_BULK_BUF */
+    dwc3_mem_write32(DWC3_DMA_BULK_BUF + 0u, (uint32_t)UVC_HDR_LEN | ((uint32_t)flags << 8));
+    dwc3_mem_write32(DWC3_DMA_BULK_BUF + 4u, 0uL);
+    dwc3_mem_write32(DWC3_DMA_BULK_BUF + 8u, 0uL);
+
+    /* Subtle animated bar on the first 16 pixels of each frame so motion is visible */
+    if (flags & 0x02u) {
+        uint32_t anim = yuyv_bars[stream_frame_cnt & 0x07u];
+        dwc3_mem_write32(DWC3_DMA_BULK_BUF + UVC_HDR_LEN, anim);
+    }
+
+    dwc3_ep_bulk_in_start(3u, DWC3_DMA_BULK_BUF, (uint16_t)(UVC_HDR_LEN + payload));
+}
+
+void uvc_stream_start(void) {
+    if (!stream_pattern_filled) {
+        uvc_fill_test_pattern();
+    }
+    stream_active = 1u;
+    stream_fid = 0u;
+    stream_rem = uvc_state.max_frame_size;
+    uvc_queue_next_chunk();
+}
+
+void uvc_stream_stop(void) {
+    stream_active = 0u;
+    uvc_state.committed = 0u;
+}
+
+void uvc_stream_on_xfer_complete(void) {
+    if (!stream_active) return;
+    if (stream_rem == 0uL) {
+        stream_fid ^= 1u;
+        stream_frame_cnt++;
+        stream_rem = uvc_state.max_frame_size;
+    }
+    uvc_queue_next_chunk();
 }
