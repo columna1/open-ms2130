@@ -1,0 +1,33 @@
+#include "ms2130_regs.h"
+#include "spi_flash.h"
+#include "usb_hid.h"
+
+/*
+ * open-ms2130 Stage 0 firmware
+ *
+ * Safe-boot design:
+ *   1. Initialize hardware SPI & Synopsys DWC3 USB HID flasher FIRST so
+ *      ms213x_flash can always recover/update over USB without falling back
+ *      to an external SPI programmer.
+ *   2. Polls DWC3 Event Buffer directly (no ISR reentrancy hazards on the
+ *      SFR-to-AXI register bridges).
+ */
+
+void main(void) {
+    /* Keep interrupts masked; Stage 0 polls DWC3 events cleanly in main loop */
+    IE = 0x00;
+
+    /* Early GPIO defaults matching stock boot (0xBB86..0xBB8D) */
+    P2_0 = 1;
+    P3_0 = 0;
+    P3_DIR |= 0x02;
+
+    /* 1. Bring up hardware SPI & USB HID bootloader stub */
+    spi_flash_init();
+    usb_hid_init();
+
+    /* 2. Main loop: continuously service USB DWC3 & HID flasher commands */
+    for (;;) {
+        usb_hid_poll();
+    }
+}

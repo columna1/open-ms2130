@@ -1,0 +1,13 @@
+build/
+*.ihx
+*.lk
+*.lst
+*.map
+*.mem
+*.rel
+*.rst
+*.sym
+*.asm
+*.bin
+*.bin2
+__pycache__/

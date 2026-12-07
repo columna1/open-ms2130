@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Pack Intel HEX (.ihx) or raw 8051 binary into MS2130 SPI flash format (3C C3)."""
+import argparse
+import struct
+import sys
+from pathlib import Path
+
+HEADER_LEN = 0x30
+MAX_CODE_LEN = 0x10000 - HEADER_LEN - 4
+
+
+def parse_ihex(text: str) -> bytes:
+    mem = {}
+    max_addr = 0
+    ext_base = 0
+    for line_no, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line:
+            continue
+        if not line.startswith(":"):
+            raise ValueError(f"Invalid Intel HEX at line {line_no}")
+        b = bytes.fromhex(line[1:])
+        if (sum(b) & 0xFF) != 0:
+            raise ValueError(f"Intel HEX checksum error at line {line_no}")
+        length = b[0]
+        addr = (b[1] << 8) | b[2]
+        rec_type = b[3]
+        data = b[4 : 4 + length]
+        if rec_type == 0x00:
+            base = ext_base + addr
+            for i, val in enumerate(data):
+                mem[base + i] = val
+            if base + length > max_addr:
+                max_addr = base + length
+        elif rec_type == 0x01:
+            break
+        elif rec_type == 0x04 and length == 2:
+            ext_base = ((data[0] << 8) | data[1]) << 16
+    out = bytearray([0xFF] * max_addr)
+    for addr, val in mem.items():
+        out[addr] = val
+    return bytes(out)
+
+
+def calc_header_csum(hdr: bytes) -> int:
+    return sum(hdr[i] for i in range(0x02, HEADER_LEN) if i < 0x0C or i > 0x0F) & 0xFFFF
+
+
+def calc_code_csum(code: bytes) -> int:
+    return sum(code) & 0xFFFF
+
+
+def pack_image(code: bytes) -> bytes:
+    if len(code) == 0 or len(code) > MAX_CODE_LEN:
+        raise ValueError(f"Code size {len(code)} out of range (1..{MAX_CODE_LEN})")
+    hdr = bytearray([0xFF] * HEADER_LEN)
+    hdr[0] = 0x3C
+    hdr[1] = 0xC3
+    hdr[2] = (len(code) >> 8) & 0xFF
+    hdr[3] = len(code) & 0xFF
+    # Standard MS2130 boot flags at 0x08..0x0B (matches stock dumps)
+    hdr[8] = 0x80
+    hdr[9] = 0x00
+    hdr[10] = 0x00
+    hdr[11] = 0x00
+    hdr_csum = calc_header_csum(hdr)
+    code_csum = calc_code_csum(code)
+    trailer = struct.pack(">HH", hdr_csum, code_csum)
+    return bytes(hdr) + code + trailer
+
+
+def verify_image(data: bytes) -> bool:
+    if len(data) < HEADER_LEN + 4 or data[0] != 0x3C or data[1] != 0xC3:
+        print("ERROR: Invalid magic or truncated image", file=sys.stderr)
+        return False
+    code_len = (data[2] << 8) | data[3]
+    expected_len = HEADER_LEN + code_len + 4
+    if len(data) < expected_len:
+        print(f"ERROR: Truncated image ({len(data)} < {expected_len})", file=sys.stderr)
+        return False
+    hdr_csum = calc_header_csum(data[:HEADER_LEN])
+    code_csum = calc_code_csum(data[HEADER_LEN : HEADER_LEN + code_len])
+    stored_hdr, stored_code = struct.unpack_from(">HH", data, HEADER_LEN + code_len)
+    ok = (hdr_csum == stored_hdr) and (code_csum == stored_code)
+    status = "OK" if ok else "MISMATCH"
+    print(
+        f"[{status}] code_len=0x{code_len:04X} ({code_len} B) "
+        f"hdr_csum=0x{hdr_csum:04X} (stored 0x{stored_hdr:04X}) "
+        f"code_csum=0x{code_csum:04X} (stored 0x{stored_code:04X})"
+    )
+    return ok
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Pack/verify MS2130 SPI flash images")
+    ap.add_argument("--verify", action="store_true", help="Verify an existing MS2130 .bin image")
+    ap.add_argument("input", type=Path, help="Input .ihx/.bin file")
+    ap.add_argument("output", type=Path, nargs="?", help="Output MS2130 .bin file")
+    args = ap.parse_args()
+
+    if args.verify:
+        return 0 if verify_image(args.input.read_bytes()) else 1
+
+    if not args.output:
+        ap.error("output path required unless --verify is set")
+
+    raw = args.input.read_bytes()
+    if args.input.suffix.lower() in (".ihx", ".hex"):
+        code = parse_ihex(raw.decode("ascii"))
+    else:
+        code = raw
+
+    img = pack_image(code)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_bytes(img)
+    print(f"Wrote {args.output} ({len(img)} bytes)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

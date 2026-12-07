@@ -1,0 +1,74 @@
+#ifndef DWC3_H
+#define DWC3_H
+
+#include <stdint.h>
+
+/* Synopsys DWC3 Register Offsets (accessed via SFR 0xD1..0xD6 bridge) */
+#define DWC3_GCTL           0xC110u
+#define DWC3_GPMSTS         0xC11Cu
+#define DWC3_GFLADJ         0xC19Cu
+#define DWC3_GUSB2PHYCFG0   0xC200u
+#define DWC3_GUSB3PIPECTL0  0xC2C0u
+
+#define DWC3_GEVNTADRLO0    0xC400u
+#define DWC3_GEVNTADRHI0    0xC404u
+#define DWC3_GEVNTSIZ0      0xC408u
+#define DWC3_GEVNTCOUNT0    0xC40Cu
+
+#define DWC3_DCFG           0xC700u
+#define DWC3_DCTL           0xC704u
+#define DWC3_DEVTEN         0xC708u
+#define DWC3_DSTS           0xC70Cu
+#define DWC3_DALEPENA       0xC720u
+
+#define DWC3_DEPCMDPAR2(n)  (0xC800u + ((uint16_t)(n) << 4))
+#define DWC3_DEPCMDPAR1(n)  (0xC804u + ((uint16_t)(n) << 4))
+#define DWC3_DEPCMDPAR0(n)  (0xC808u + ((uint16_t)(n) << 4))
+#define DWC3_DEPCMD(n)      (0xC80Cu + ((uint16_t)(n) << 4))
+
+/* DWC3 DEPCMD opcodes */
+#define DWC3_DEPCMD_DEPCFG          0x01uL
+#define DWC3_DEPCMD_DEPXFERCFG      0x02uL
+#define DWC3_DEPCMD_SETSTALL        0x04uL
+#define DWC3_DEPCMD_CLEARSTALL      0x05uL
+#define DWC3_DEPCMD_STARTTRANSFER   0x06uL
+#define DWC3_DEPCMD_ENDTRANSFER     0x08uL
+#define DWC3_DEPCMD_DEPSTARTCFG     0x09uL
+#define DWC3_DEPCMD_CMDACT          (1uL << 10)
+
+/* DWC3 TRB control bits */
+#define DWC3_TRB_CTRL_HWO           (1uL << 0)
+#define DWC3_TRB_CTRL_LST           (1uL << 1)
+#define DWC3_TRB_CTRL_ISP_IMI       (1uL << 10)
+#define DWC3_TRB_CTRL_IOC           (1uL << 11)
+#define DWC3_TRBCTL_CONTROL_SETUP   (2uL << 4)
+#define DWC3_TRBCTL_CONTROL_STATUS2 (3uL << 4)
+#define DWC3_TRBCTL_CONTROL_STATUS3 (4uL << 4)
+#define DWC3_TRBCTL_CONTROL_DATA    (5uL << 4)
+
+/* MS2130 DWC3 DMA RAM map (verified from 0x9D56 / 0xBB09 / 0xB27D) */
+#define DWC3_DMA_EP0_TRB    0xF800u  /* 16-byte EP0 TRB */
+#define DWC3_DMA_EVT_BUF    0xFA00u  /* 256-byte Event Buffer 0 (64 x 4B) */
+#define DWC3_DMA_EVT_SIZE   0x0100u
+#define DWC3_DMA_EP0_SETUP  0xFB00u  /* 8-byte SETUP packet buffer */
+#define DWC3_DMA_EP0_DATA   0xFC00u  /* 512-byte EP0 IN/OUT data buffer */
+#define DWC3_DMA_EP0_MAXLEN 240u
+
+/* Low-level DWC3 register & DMA RAM access */
+uint32_t dwc3_reg_read(uint16_t addr);
+void     dwc3_reg_write(uint16_t addr, uint32_t val);
+
+uint32_t dwc3_mem_read32(uint16_t addr);
+void     dwc3_mem_write32(uint16_t addr, uint32_t val);
+void     dwc3_mem_read_bytes(uint16_t addr, __xdata uint8_t *dst, uint16_t len);
+void     dwc3_mem_write_bytes(uint16_t addr, const uint8_t *src, uint16_t len);
+
+/* High-level DWC3 device helpers */
+void     dwc3_ep_cmd(uint8_t ep, uint32_t cmd, uint32_t p0, uint32_t p1, uint32_t p2);
+void     dwc3_ep0_cfg(uint8_t ep, uint16_t mps, uint8_t modify);
+void     dwc3_ep0_start_trb(uint8_t ep, uint16_t buf_addr, uint16_t len, uint32_t trb_type);
+void     dwc3_ep0_stall(void);
+void     dwc3_set_address(uint8_t addr);
+void     dwc3_core_init(void);
+
+#endif /* DWC3_H */
