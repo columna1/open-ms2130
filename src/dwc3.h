@@ -52,7 +52,7 @@
 #define DWC3_DMA_EVT_SIZE   0x0100u
 #define DWC3_DMA_EP0_SETUP  0xFB00u  /* 8-byte SETUP packet buffer */
 #define DWC3_DMA_EP0_DATA   0xFC00u  /* 512-byte EP0 IN/OUT data buffer */
-#define DWC3_DMA_EP0_MAXLEN 240u
+#define DWC3_DMA_EP0_MAXLEN 512u
 
 /* Low-level DWC3 register & DMA RAM access */
 uint32_t dwc3_reg_read(uint16_t addr);
@@ -66,6 +66,7 @@ void     dwc3_mem_write_bytes(uint16_t addr, const uint8_t *src, uint16_t len);
 /* High-level DWC3 device helpers */
 void     dwc3_ep_cmd(uint8_t ep, uint32_t cmd, uint32_t p0, uint32_t p1, uint32_t p2);
 void     dwc3_ep0_cfg(uint8_t ep, uint16_t mps, uint8_t modify);
+void     dwc3_ep_bulk_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t max_burst);
 void     dwc3_ep0_start_trb(uint8_t ep, uint16_t buf_addr, uint16_t len, uint32_t trb_type);
 void     dwc3_ep0_stall(void);
 void     dwc3_set_address(uint8_t addr);

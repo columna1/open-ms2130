@@ -106,6 +106,28 @@ void dwc3_ep0_cfg(uint8_t ep, uint16_t mps, uint8_t modify) {
     }
 }
 
+void dwc3_ep_bulk_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t max_burst) {
+    /*
+     * Physical EP for Bulk IN = (usb_ep_num << 1) | 1 (e.g. EP 0x83 -> phys EP 7).
+     * DEPCFG: EPType=2 (Bulk, bits 2:1), MPS=[13:3], FIFONum=1 ([21:17]), BrstSiz=[25:22]
+     */
+    uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
+    uint32_t p0 = (2uL << 1)
+                | ((uint32_t)mps << 3)
+                | (1uL << 17)
+                | ((uint32_t)(max_burst & 0x0Fu) << 22);
+    uint32_t p1 = (1uL << 8) | ((uint32_t)phys_ep << 25);
+    uint32_t dalepena;
+
+    /* Reset resource allocation for non-EP0 endpoints (XferRscIdx = 2) */
+    dwc3_ep_cmd(0, DWC3_DEPCMD_DEPSTARTCFG | (2uL << 16), 0uL, 0uL, 0uL);
+    dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_DEPCFG, p0, p1, 0uL);
+    dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_DEPXFERCFG, 1uL, 0uL, 0uL);
+
+    dalepena = dwc3_reg_read(DWC3_DALEPENA);
+    dwc3_reg_write(DWC3_DALEPENA, dalepena | (1uL << phys_ep));
+}
+
 void dwc3_ep0_start_trb(uint8_t ep, uint16_t buf_addr, uint16_t len, uint32_t trb_type) {
     /* Write 16-byte TRB at DWC3_DMA_EP0_TRB (0xF800) */
     uint32_t ctrl = trb_type | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_LST
