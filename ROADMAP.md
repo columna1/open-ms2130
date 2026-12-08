@@ -2,19 +2,14 @@
 
 Planned features, compatibility work, and improvements over stock MS2130 firmware. Contributions and hardware test reports are welcome!
 
-## Completed
+
+## Compatibility & Core Parity
 - [x] **USB 3.0 UVC 1.10 (`1080p60` / `720p120` / `720p60` YUY2) + UAC 1.0 (48 kHz Stereo Audio)**
   - Hardware-accelerated video (`0xF12x`) and audio (`0xF10x`) DMA streaming at 0% 8051 CPU usage, with automatic pre/post scaling and HDMI ACR sample-rate detection into the hardware ASRC.
-- [x] **Native Low-Latency Tuning Out of the Box**
-  - Single-buffer SDRAM FRC mode (~17 ms latency saved), sharpening & range-lift bypass, and line-rate matched 60.01 Hz output timing (~34 ms end-to-end latency).
-- [x] **Firmware-Rendered Animated `NO SIGNAL` Screen**
-  - Pre-rendered DWC3 SRAM `NO SIGNAL` screen with a subtle animated status indicator when HDMI is disconnected, switching cleanly to/from live HDMI hardware DMA on exact frame boundaries.
 - [x] **Clean HDMI Hot-Unplug / Replug Recovery**
   - Debounced 5V + TMDS lock detection, video-to-USB bridge stall watchdog, and clean audio mute/unmute across unplug/replug cycles.
 - [x] **UVC 1.10 Processing Unit Controls (Brightness, Contrast, Hue, Saturation)**
   - Standard UVC Processing Unit (Unit ID 3) backed by hardware BCSH (`0xF6C0`–`0xF6C3`), with per-stage auto-bypass (`0xF6BE`/`0xF6BF`) that keeps bit-exact full-range passthrough whenever controls are at neutral default.
-
-## Compatibility & Core Parity
 - [ ] **HDMI AVI InfoFrame & Auto Color-Space Conversion (CSC)**
   - Parse HDMI RX AVI InfoFrame packets to detect RGB vs YCbCr 4:4:4 / 4:2:2, BT.601 vs BT.709, and Limited vs Full range, and automatically configure the MS2130 CSC so consoles, cameras, and media players always render accurate colors.
 - [ ] **Wider Input Resolutions & EDID Modes**
@@ -28,7 +23,12 @@ Planned features, compatibility work, and improvements over stock MS2130 firmwar
 - [ ] **MS2130S / MS2131 / MS2131S Support**
   - Map and support HDMI loop-through and GPIO differences across the wider MS213x stick family.
 
-## Killer Improvements Over Stock Firmware
+
+## Improvements Over Stock Firmware
+- [x] **Native Low-Latency Tuning Out of the Box**
+  - Single-buffer SDRAM FRC mode (~17 ms latency saved), sharpening & range-lift bypass, and line-rate matched 60.01 Hz output timing (~34 ms end-to-end latency).
+- [x] **Firmware-Rendered Animated `NO SIGNAL` Screen**
+  - Pre-rendered DWC3 SRAM `NO SIGNAL` screen with a subtle animated status indicator when HDMI is disconnected, switching cleanly to/from live HDMI hardware DMA on exact frame boundaries.
 - [ ] **Exact Input-to-Output Frame Rate Matching (Zero Cadence Judder)**
   - Dynamically trim output timing (`htot` / VPLL) to lock output cadence to exact detected HDMI input frame rates (`59.94 Hz`, `60.00 Hz`, `50.00 Hz`, `24.00 Hz`, `120.00 Hz`), eliminating periodic frame drops/dupes on consoles and cameras.
 - [ ] **Idle Power & Thermal Reduction**
