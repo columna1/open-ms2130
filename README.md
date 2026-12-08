@@ -10,7 +10,7 @@ Open-source 8051 C firmware and hardware register reference for MacroSilicon / U
 - **USB 3.0 SuperSpeed UVC 1.10 (`345f:2130`)**: Uncompressed YUY2 Bulk streaming on EP `0x83` via the MS2130 hardware video packetizer (`0xF120`–`0xF12F`) and Synopsys DWC3 circular 3-TRB DMA ring (**0% 8051 CPU usage** during live video streaming).
 - **USB UAC 1.0 HDMI Audio**: 48 kHz 16-bit stereo LPCM Isochronous IN streaming on EP `0x82` (IF 2 Audio Control with Master Mute + IF 3 Audio Streaming Alt 0/1) via the `0xF100`–`0xF109` hardware audio packetizer and automatic HDMI ACR (`N`/`CTS`) sample-rate detection + hardware ASRC (`0xF841`–`0xF847`), running simultaneously with 1080p60/720p120 video at **0% 8051 CPU usage**.
 - **Live HDMI RX Capture & Animated `NO SIGNAL` Screen**:
-  - Open-source 256-byte EDID (`1080p60`, `720p60`, `720p120`), Synopsys DWC HDMI RX + Gen3 TMDS PHY lock, and clean hot-unplug/replug recovery.
+  - Open-source 256-byte EDID (`1080p60`, `720p60`, `720p120`), Synopsys DWC HDMI RX + Gen3 TMDS PHY lock, live HDMI AVI InfoFrame color-space auto-CSC (`RGB` / `YCbCr 4:4:4` / `4:2:2` / `4:2:0` + DVI fallback), and clean hot-unplug/replug recovery.
   - Firmware-rendered **`NO SIGNAL`** screen with a subtle animated status indicator stored in DWC3 SRAM whenever HDMI is disconnected (switches seamlessly to/from live HDMI hardware DMA on exact frame boundaries).
 - **Supported UVC Modes & Hardware Scaling**:
   - `1920×1080` @ `60` / `50` / `30` fps (verified `60.01 fps`, 248 MB/s)
@@ -26,7 +26,7 @@ Open-source 8051 C firmware and hardware register reference for MacroSilicon / U
 ## Supported Hardware & Current Scope
 - **Tested on:** MS2130 USB 3.0 HDMI capture sticks (standard 25-series SPI NOR flash, USB 3.0 SuperSpeed & USB 2.0 High-Speed).
 - **Not yet tested on:** MS2130S / MS2131 / MS2131S variants (different loop-through/GPIO wiring — back up flash first before experimenting).
-- **Current scope:** Uncompressed YUY2 output (`1920×1080` and `1280×720`) and 48 kHz 16-bit stereo PCM audio (other HDMI sample rates are resampled to 48 kHz by the hardware ASRC). MJPEG and HDMI AVI InfoFrame auto-CSC are planned — see [ROADMAP.md](ROADMAP.md).
+- **Current scope:** Uncompressed YUY2 output (`1920×1080` and `1280×720`) and 48 kHz 16-bit stereo PCM audio (other HDMI sample rates are resampled to 48 kHz by the hardware ASRC). Wider EDID/input resolutions (480p–4K30), MJPEG, and additional improvements are planned — see [ROADMAP.md](ROADMAP.md).
 
 ## Toolchain
 Install **SDCC** (Small Device C Compiler) and Python 3:

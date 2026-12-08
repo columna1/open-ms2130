@@ -81,7 +81,10 @@ Autonomously streams UVC-headered 30 KB Bulk payloads from `0xF6xx` directly int
 * `0xF00B`: Active-low soft resets — bits 1:0 = USB, bit 5 = `0xF6xx` video proc, bit 6 = `0xF5xx` SDRAM controller, bit 7 = video-to-USB bridge FIFO
 * `0xF00C`: bit 0 = active-low YUY2/USB bridge reset (pulse low with `0xF00B` bit 7 to flush bridge FIFO cleanly between streams)
 * `0xF014`–`0xF015`: SDRAM clock divider/gate — set `0xF014 = 0x33` *before* releasing `0xF00B` bit 6, then `0xF014 = 0x23` and `0xF015` bit 0 = `0` (`|= 0x16`) for active SDRAM operation & auto-calibration (`0x32` / bit 0 = `1` puts SDRAM into idle/gated state)
-* `0xF030`–`0xF03E`: Video input routing (`F030|=0x10`, `F031|=0x01`, `F039=(&~0x0E)|0x04`, `F03A|=0x0A`, `F03B=0x01`, `F03E=0x01`)
+* `0xF030`–`0xF03E`: Video input routing & input CSC:
+  * `0xF038` (`REG_VID_IN_FMT`): bit 1 (`0x02`) = YCbCr input enable (`0` = RGB, `1` = YCbCr)
+  * `0xF039` (`REG_VID_ROUTE9`): bits 3:0 = `0x04 | mode` (`0x04` = RGB→YUY2 CSC, `0x05` = YCbCr 4:4:4, `0x06` = YCbCr 4:2:2, `0x07` = YCbCr 4:2:0)
+  * Static routing defaults: `F030|=0x10`, `F031|=0x01`, `F03A|=0x0A`, `F03B=0x01`, `F03E=0x01`
 * `0xF04C`: bit 1 = format select (`0` = YUY2, `1` = MJPEG), bit 0 = bridge enable
 * `0xF04D`: bits 6:5 (`0x60`) = bridge output enable
 * `0xF050`: bit 0 = bridge pause/reset (`0` = running, `1` = paused)
@@ -134,6 +137,7 @@ All `0xE000`–`0xEFFF` registers are 32-bit little-endian (writes commit on byt
 * `0xE14E`–`0xE151`: Detected `Htotal` (`0x0898` = 2200) & `Hactive` (`0x0780` = 1920)
 * `0xE168`–`0xE171`: Detected `Vactive` (`0x0438` = 1080) & `Vtotal` (`0x0465` = 1125)
 * `0xE2C0`–`0xE2D4`: Synopsys Gen3 PHY I2C master (`0xE2C8` reg, `0xE2CC` wr data, `0xE2D0` rd data, `0xE2D4` `1`=WR/`2`=RD; **must use RMW** on regs `0x0D`, `0x32`, `0x52`, `0x72`)
+* `0xE3A0` (`HDMI_PDEC_AVI_HB`) & `0xE3A4` (`HDMI_PDEC_AVI_PB`): Live CEA-861 AVI InfoFrame header & PB1..PB4 (`(PB >> 5) & 3` = color space `Y1:Y0`: `0`=RGB, `1`=YCbCr422, `2`=YCbCr444, `3`=YCbCr420; `(PB >> 18) & 3` = RGB quantization range; `(PB >> 24) & 0x7F` = VIC)
 * `0xE400`: bit 31 must remain `0` for live video output
 * `0xE800`: `HDMI_DMI_DISABLE_IF` — low bits `0..4` are active-high **disable** bits (`VID_DISABLE` etc.)! Must be `0x00005F00` (not `0x401F`!); pulse bit 15 (`0x0000DF00 -> 0x00005F00`) after PHY CDR settles (~20 ms)
 * `0xF900`–`0xF9FF`: 256-byte DDC EDID RAM (write while `0xF062` bit 7 = 1, then clear bit 7 to hand to DDC slave)

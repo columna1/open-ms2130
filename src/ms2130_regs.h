@@ -56,7 +56,8 @@ __xdata __at(0xF026) volatile uint8_t REG_PLL_PWR0;
 __xdata __at(0xF027) volatile uint8_t REG_PLL_PWR1;
 __xdata __at(0xF028) volatile uint8_t REG_PLL_RST;
 __xdata __at(0xF030) volatile uint8_t REG_VID_ROUTE0;
-__xdata __at(0xF039) volatile uint8_t REG_VID_ROUTE9;
+__xdata __at(0xF038) volatile uint8_t REG_VID_IN_FMT;  /* bit 1 = YCbCr input enable */
+__xdata __at(0xF039) volatile uint8_t REG_VID_ROUTE9;  /* bits 3:0 = 0x04 | CSC mode */
 __xdata __at(0xF082) volatile uint8_t REG_USB_MISC;
 
 /* PLL #1 (250 MHz USB3 system PLL, base 0xD110) */
@@ -125,7 +126,15 @@ __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
 #define HDMI_MD_VCTRL           0xE33Cu
 #define HDMI_PDEC_ACR_CTS       0xE390u  /* 20-bit ACR CTS */
 #define HDMI_PDEC_ACR_N         0xE394u  /* 20-bit ACR N */
+#define HDMI_PDEC_AVI_HB        0xE3A0u  /* AVI InfoFrame header (ver/len/csum) */
+#define HDMI_PDEC_AVI_PB        0xE3A4u  /* AVI InfoFrame PB1..PB4 (Y/C/Q/VIC) */
 #define HDMI_MISC_CTRL          0xE400u  /* bit 31 must remain 0 for live video */
+
+/* CEA-861 AVI InfoFrame Y1:Y0 color spaces (bits 6:5 of PB1) */
+#define HDMI_CS_RGB             0u
+#define HDMI_CS_YCBCR422        1u
+#define HDMI_CS_YCBCR444        2u
+#define HDMI_CS_YCBCR420        3u
 #define HDMI_DMI_DISABLE_IF     0xE800u  /* bits 0..4 = disable, bit 15 = DMI soft reset */
 #define HDMI_DMI_SW_RST         0xE808u
 

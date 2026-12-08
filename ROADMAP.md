@@ -10,8 +10,8 @@ Planned features, compatibility work, and improvements over stock MS2130 firmwar
   - Debounced 5V + TMDS lock detection, video-to-USB bridge stall watchdog, and clean audio mute/unmute across unplug/replug cycles.
 - [x] **UVC 1.10 Processing Unit Controls (Brightness, Contrast, Hue, Saturation)**
   - Standard UVC Processing Unit (Unit ID 3) backed by hardware BCSH (`0xF6C0`–`0xF6C3`), with per-stage auto-bypass (`0xF6BE`/`0xF6BF`) that keeps bit-exact full-range passthrough whenever controls are at neutral default.
-- [ ] **HDMI AVI InfoFrame & Auto Color-Space Conversion (CSC)**
-  - Parse HDMI RX AVI InfoFrame packets to detect RGB vs YCbCr 4:4:4 / 4:2:2, BT.601 vs BT.709, and Limited vs Full range, and automatically configure the MS2130 CSC so consoles, cameras, and media players always render accurate colors.
+- [x] **HDMI AVI InfoFrame & Auto Color-Space Conversion (CSC)**
+  - Parses HDMI RX AVI InfoFrame packets (`0xE3A0`/`0xE3A4`, with DVI fallback to RGB) to detect RGB vs YCbCr 4:4:4 / 4:2:2 / 4:2:0 and automatically configures the MS2130 input CSC (`0xF038`/`0xF039`) live on lock and mode changes.
 - [ ] **Wider Input Resolutions & EDID Modes**
   - Expand EDID & `hdmirx_get_input_size()` beyond 1080p/720p to support PC/BIOS/retro modes (`640×480`, `480p`, `576p`, `800×600`, `1024×768`) as well as **1440p60** and **4K30 (`3840×2160@30`)** downscaled via the hardware pre-scaler.
 - [ ] **Windows & macOS Descriptor Verification**

@@ -135,6 +135,26 @@ void video_set_bcsh(int8_t brightness, uint8_t contrast, uint8_t saturation, int
     XREG(REG_VID_LATCH) = 0x01;
 }
 
+void video_set_input_colorspace(uint8_t cs) {
+    uint8_t mode;
+    if (cs == HDMI_CS_YCBCR444) {
+        mode = 0x01u;
+    } else if (cs == HDMI_CS_YCBCR422) {
+        mode = 0x02u;
+    } else if (cs == HDMI_CS_YCBCR420) {
+        mode = 0x03u;
+    } else {
+        mode = 0x00u; /* RGB -> YUY2 CSC active */
+    }
+
+    if (mode == 0x00u) {
+        REG_VID_IN_FMT &= (uint8_t)~0x02u;
+    } else {
+        REG_VID_IN_FMT |= 0x02u;
+    }
+    REG_VID_ROUTE9 = (uint8_t)((REG_VID_ROUTE9 & (uint8_t)~0x0Fu) | 0x04u | mode);
+}
+
 static void video_configure_scaler(uint16_t out_w, uint16_t out_h) {
     uint16_t in_w = out_w;
     uint16_t in_h = out_h;

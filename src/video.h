@@ -24,6 +24,9 @@ void video_update_scaler(void);
 /* Apply hardware BCSH (Brightness, Contrast, Saturation, Hue) registers */
 void video_set_bcsh(int8_t brightness, uint8_t contrast, uint8_t saturation, int8_t hue);
 
+/* Configure MS2130 input color-space converter (HDMI_CS_RGB / YCBCR422 / YCBCR444 / YCBCR420) */
+void video_set_input_colorspace(uint8_t cs);
+
 /* Periodic watchdog: recover video-to-USB bridge if 0xF620 timing latch stalls */
 void video_watchdog_poll(void);
 

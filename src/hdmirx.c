@@ -214,11 +214,30 @@ static __xdata uint8_t  hdmi_stable_cnt = 0;
 static __xdata uint16_t hdmi_poll_div = 0;
 static __xdata uint16_t hdmi_last_w = 0;
 static __xdata uint16_t hdmi_last_h = 0;
+static __xdata uint8_t  hdmi_last_cs = HDMI_CS_RGB;
+
+static uint8_t hdmirx_read_avi_colorspace(void) {
+    uint32_t hb = dwc_hdmi_read32(HDMI_PDEC_AVI_HB);
+    /* DVI sources transmit no AVI InfoFrames -> default to RGB */
+    if ((hb & 0x00001FFFuL) == 0uL) {
+        return HDMI_CS_RGB;
+    }
+    return (uint8_t)((dwc_hdmi_read32(HDMI_PDEC_AVI_PB) >> 5) & 0x03uL);
+}
+
+static void hdmirx_update_colorspace(uint8_t force) {
+    uint8_t cs = hdmirx_read_avi_colorspace();
+    if (force || cs != hdmi_last_cs) {
+        hdmi_last_cs = cs;
+        video_set_input_colorspace(cs);
+    }
+}
 
 void hdmirx_init(void) {
     hdmi_locked = 0u;
     hdmi_stable_cnt = 0u;
     hdmi_poll_div = 0u;
+    hdmi_last_cs = HDMI_CS_RGB;
 
     /* 1. Enable HDMI RX clocks & DDC wrapper */
     hdmirx_phy_init();
@@ -301,7 +320,8 @@ void hdmirx_poll(void) {
             hdmi_locked = 1u;
             hdmi_last_w = 0u;
             hdmi_last_h = 0u;
-            /* Switch from hardware test pattern to live HDMI input */
+            /* Switch from hardware test pattern to live HDMI input & apply AVI CSC */
+            hdmirx_update_colorspace(1u);
             XREG(REG_PAT_EN) = 0x00;
             XREG(REG_VID_LATCH) = 0x01;
             /* Release HDMI RX audio FIFO & configure ASRC for detected sample rate */
@@ -320,6 +340,7 @@ void hdmirx_poll(void) {
                 hdmi_last_h = ih;
                 video_update_scaler();
             }
+            hdmirx_update_colorspace(0u);
             audio_poll_rate();
         }
     } else {
@@ -329,6 +350,8 @@ void hdmirx_poll(void) {
             hdmi_locked = 0u;
             hdmi_last_w = 0u;
             hdmi_last_h = 0u;
+            hdmi_last_cs = HDMI_CS_RGB;
+            video_set_input_colorspace(HDMI_CS_RGB);
             audio_on_hdmi_unlock();
             dwc_hdmi_mod32(HDMI_VIDEO_CTRL, HDMI_VIDEO_MUTE_MASK, HDMI_VIDEO_AVMUTE);
             video_update_scaler(); /* Restore 1:1 scaler for test pattern */
@@ -342,4 +365,8 @@ void hdmirx_poll(void) {
 
 uint8_t hdmirx_is_locked(void) {
     return hdmi_locked;
+}
+
+uint8_t hdmirx_get_colorspace(void) {
+    return hdmi_last_cs;
 }
