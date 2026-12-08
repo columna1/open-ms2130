@@ -35,5 +35,11 @@ Planned features, compatibility work, and improvements over stock MS2130 firmwar
   - Store user preferences (default latency mode, custom EDID, BCSH defaults) in a dedicated high SPI flash sector so settings persist across unplugs without recompiling.
 - [ ] **Live HDMI Signal Telemetry & Companion CLI (`open-ms2130-ctl`)**
   - Expose detected HDMI resolution, refresh rate, TMDS clock, color space, and audio sample rate over HID, paired with a small cross-platform CLI for telemetry, EDID switching, and configuration.
+- [ ] **Unique USB Serial Numbers from SPI Flash UID (Multi-Card Support)**
+  - Read the SPI NOR flash factory 64-bit Unique ID (`JEDEC 0x4B`) at boot to populate the USB serial string descriptor, so plugging in multiple MS2130 sticks gives each card a distinct persistent ID for OBS and Linux `udev` rules.
+- [ ] **Built-In Hardware Test-Pattern Generator Mode**
+  - Expose the MS2130's hardware test patterns (`0xF6EA`: color bars, grayscale ramp, solid black) via HID to turn any stick into an instant 1080p60/720p120 calibration source.
+- [ ] **Integer Scaling & Center-Crop Presets**
+  - Use the hardware pre/post scalers and active windows to offer crisp integer scaling or border-crop presets for letterboxed retro/handheld sources.
 - [ ] **GitHub Actions CI**
   - Automated SDCC build and `tools/pack_fw.py --verify` check on every push and pull request.
