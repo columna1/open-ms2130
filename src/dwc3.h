@@ -104,7 +104,7 @@ void     dwc3_ep_start_cfg(void);
 void     dwc3_ep_bulk_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t max_burst);
 void     dwc3_ep_bulk_in_start(uint8_t usb_ep_num, uint16_t buf_addr, uint16_t len);
 void     dwc3_ep_bulk_in_prepare_hw_ring(void);
-void     dwc3_ep_bulk_in_kick_hw_ring(uint8_t usb_ep_num);
+void     dwc3_ep_bulk_in_kick_hw_ring(uint8_t usb_ep_num, uint8_t start_trb);
 void     dwc3_ep_bulk_in_stop(uint8_t usb_ep_num);
 void     dwc3_ep_bulk_in_clear_halt(uint8_t usb_ep_num);
 uint8_t  dwc3_ep_bulk_in_is_ending(void);
@@ -115,6 +115,7 @@ void     dwc3_ep_bulk_in_reset_state(void);
 /* Isochronous IN (UAC Audio EP 0x82 / phys EP 5) */
 void     dwc3_ep_isoch_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t binterval);
 void     dwc3_ep_isoch_in_prepare_hw_ring(void);
+void     dwc3_ep_isoch_in_force_end_done(void);
 void     dwc3_ep_isoch_in_kick_hw_ring(uint8_t usb_ep_num, uint16_t cur_uframe);
 void     dwc3_ep_isoch_in_stop(uint8_t usb_ep_num);
 uint8_t  dwc3_ep_isoch_in_is_ending(void);

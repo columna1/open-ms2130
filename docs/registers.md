@@ -79,6 +79,8 @@ Autonomously streams UVC-headered 30 KB Bulk payloads from `0xF6xx` directly int
 * `0xF126`–`0xF127`: Single buffer half size (`0x7800` = 30 KB LE)
 * `0xF128`–`0xF129`: TRB ring base in DWC3 SRAM (`0xF830` LE)
 * `0xF12A`: Video packetizer FSM soft reset (`0x80` = hold reset/flush, `0x00` = normal; frame-synchronized — must be held across ≥ 1 VSYNC while `0xF120 = 0x89` and the video bridge are running, then cleared to `0x00`, which cleanly unsticks a wedged `0xF120` packetizer with zero EP 7 / EP 5 disruption)
+* `0xF130`: Packetizer status (`0x0C`–`0x0E` while frames flow; `0x00` while `0xF120 = 0x89` means it has never seen a frame start from the bridge)
+* `0xF134`–`0xF135` / `0xF136`–`0xF137`: Fill level of BUF0 / BUF1 (`0x000C` = only the 12-byte UVC header stamped, up to `0x7800`). They park at `0x000C`/`0x0660`/`0x7800` even while healthy, so they are **not** a usable progress signal. **The packetizer keeps its BUF0/BUF1 ping-pong position across `0xF120 = 0x80` stops** (neither `0xF120 = 0x00` nor an idle `0xF12A` pulse resets it): the half holding only a fresh header (`0x000C`) is the one it fills next, so DWC3 must be started on the matching TRB (`video_stream_start()` does this; starting at TRB0 regardless caused the ~every-other-STREAMON "no frame start" stall)
 * `0xF138`–`0xF13B`: 32-bit LE live UVC SCR/PTS clock counter
 
 ## Clocks, Soft Resets & Video Bridge (`0xF003`–`0xF065`)
@@ -177,3 +179,5 @@ All `0xE000`–`0xEFFF` registers are 32-bit little-endian (writes commit on byt
 | `0xF7` | Set/Get | SPI flash read: `F7 01 <a2> <a1> <a0> <len_hi> <len_lo>`, then `F7 00 00 00 00 <off_hi> <off_lo> 00` |
 | `0xF8` | Set | SPI flash write: `F8 01 <a2> <a1> <a0> <len_hi> <len_lo>`, then `F8 00 <6 bytes>` chunks |
 | `0xFE` | Set | SPI flash chip erase |
+| `0xD5` | Set+Get | *open-ms2130 debug, read-only:* DWC3 core register `D5 <hi> <lo>` → response `[D5, hi, lo, b0, b1, b2, b3]` (32-bit LE) |
+| `0xD9` | Set+Get | *open-ms2130 debug, read-only:* DWC3 SRAM word `D9 <hi> <lo>` (e.g. TRB rings `0xF830`/`0xF860`, event buffer `0xFA00`) → same layout as `0xD5` |

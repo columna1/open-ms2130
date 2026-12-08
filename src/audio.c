@@ -184,7 +184,23 @@ void audio_poll_rate(void) {
     }
 }
 
+__xdata uint8_t aud_dbg_end_timeouts = 0u; /* EP 5 End Transfers that never completed */
+static __xdata uint8_t aud_ending_ticks = 0u;
+
 void audio_watchdog_poll(void) {
+    /* EP 5 End Transfer is issued async (CmdIOC). If its EPCMDCMPLT never arrives
+     * within ~500 ms, drop the pending state so audio can re-arm below. */
+    if (dwc3_ep_isoch_in_is_ending()) {
+        if (++aud_ending_ticks >= 5u) {
+            aud_ending_ticks = 0u;
+            aud_dbg_end_timeouts++;
+            dwc3_ep_isoch_in_force_end_done();
+        } else {
+            return;
+        }
+    } else {
+        aud_ending_ticks = 0u;
+    }
     /* Self-healing safety net (runs at ~10 Hz regardless of HDMI lock): if host
      * has UAC alt 1 active but Isoch EP 5 is idle (e.g. missed XFERNOTREADY or
      * transient Bus Expiry), reset EP 5 via CLEARSTALL so DWC3 fires a fresh

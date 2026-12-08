@@ -82,15 +82,42 @@ void dwc3_mem_write_bytes(uint16_t addr, const uint8_t *src, uint16_t len) {
     }
 }
 
+/* Debug: DEPCMD completion instrumentation (read over HID, see docs/DEVELOPMENT.md).
+ * A command that never clears CmdAct blocks the whole main loop for ~1 s. */
+__xdata uint8_t  dwc3_dbg_cmd_timeouts = 0u;   /* wrap-around count of 50000-poll timeouts */
+__xdata uint8_t  dwc3_dbg_to_ep = 0u;          /* physical EP of the last timeout */
+__xdata uint8_t  dwc3_dbg_to_cmd = 0u;         /* DEPCMD bits 7:0 of the last timeout */
+__xdata uint8_t  dwc3_dbg_max_ep = 0u;         /* physical EP of the slowest completed cmd */
+__xdata uint8_t  dwc3_dbg_max_cmd = 0u;        /* DEPCMD bits 7:0 of the slowest completed cmd */
+__xdata uint16_t dwc3_dbg_max_polls = 0u;      /* polls needed by the slowest completed cmd */
+static __xdata uint16_t cmd_polls;
+
 void dwc3_ep_cmd(uint8_t ep, uint32_t cmd, uint32_t p0, uint32_t p1, uint32_t p2) {
     dwc3_reg_write(DWC3_DEPCMDPAR2(ep), p2);
     dwc3_reg_write(DWC3_DEPCMDPAR1(ep), p1);
     dwc3_reg_write(DWC3_DEPCMDPAR0(ep), p0);
     dwc3_reg_write(DWC3_DEPCMD(ep), cmd | DWC3_DEPCMD_CMDACT);
-    for (uint16_t t = 0; t < 50000u; t++) {
+    if ((cmd & 0x0FuL) == DWC3_DEPCMD_ENDTRANSFER && (cmd & DWC3_DEPCMD_CMDIOC)) {
+        /* Async End Transfer: completion is reported by EPCMDCMPLT and tracked via
+         * the *_ep_ending flags. Busy-waiting here is harmful: on Isoch EP 5 CmdAct
+         * was observed never to clear, blocking the main loop (USB/EP0/HID) for
+         * ~1 s per stop. Callers must not issue another command to this EP until
+         * EPCMDCMPLT (or the audio watchdog's ending timeout). */
+        return;
+    }
+    for (cmd_polls = 0u; cmd_polls < 50000u; cmd_polls++) {
         if ((dwc3_reg_read(DWC3_DEPCMD(ep)) & DWC3_DEPCMD_CMDACT) == 0uL) {
             break;
         }
+    }
+    if (cmd_polls >= 50000u) {
+        dwc3_dbg_cmd_timeouts++;
+        dwc3_dbg_to_ep = ep;
+        dwc3_dbg_to_cmd = (uint8_t)(cmd & 0xFFu);
+    } else if (cmd_polls > dwc3_dbg_max_polls) {
+        dwc3_dbg_max_polls = cmd_polls;
+        dwc3_dbg_max_ep = ep;
+        dwc3_dbg_max_cmd = (uint8_t)(cmd & 0xFFu);
     }
 }
 
@@ -279,13 +306,16 @@ void dwc3_ep_bulk_in_prepare_hw_ring(void) {
     dwc3_mem_write32(t2 + 12u, DWC3_TRBCTL_LINK | DWC3_TRB_CTRL_HWO);
 }
 
-void dwc3_ep_bulk_in_kick_hw_ring(uint8_t usb_ep_num) {
+void dwc3_ep_bulk_in_kick_hw_ring(uint8_t usb_ep_num, uint8_t start_trb) {
     uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
     uint32_t res;
 
     if (bulk_ep_ending || bulk_xfer_active) return;
 
-    dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_STARTTRANSFER, 0uL, (uint32_t)DWC3_DMA_BULK_TRB, 0uL);
+    /* start_trb (0 = BUF0, 1 = BUF1) must match the half the 0xF120 packetizer
+     * will fill next; the ring is TRB0 -> TRB1 -> LINK(TRB0) either way. */
+    dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_STARTTRANSFER, 0uL,
+                (uint32_t)(DWC3_DMA_BULK_TRB + (start_trb ? 16u : 0u)), 0uL);
     res = dwc3_reg_read(DWC3_DEPCMD(phys_ep));
     bulk_xfer_rsc = (uint8_t)((res >> 16) & 0x7Fu);
     bulk_xfer_active = 1u;
@@ -350,6 +380,13 @@ void dwc3_ep_isoch_in_stop(uint8_t usb_ep_num) {
 
 void dwc3_ep_isoch_in_on_cmd_complete(void) {
     isoch_ep_ending = 0u;
+}
+
+void dwc3_ep_isoch_in_force_end_done(void) {
+    /* EPCMDCMPLT for End Transfer never arrived: drop the pending state so the
+     * audio path can re-arm (see audio_watchdog_poll). */
+    isoch_ep_ending = 0u;
+    isoch_xfer_active = 0u;
 }
 
 void dwc3_ep_isoch_in_on_xfer_complete(void) {

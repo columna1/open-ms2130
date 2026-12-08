@@ -754,22 +754,59 @@ void video_init(void) {
     video_timing_configure(1920u, 1080u, 0u);
 }
 
-static __xdata uint32_t wd_last_sig = 0uL;
+static __xdata uint32_t wd_last_sig = 0xFFFFFFFFuL;
 static __xdata uint8_t  wd_stall_cnt = 0u;
+static __xdata uint8_t  wd_good_cnt = 0u;
 static __xdata uint8_t  wd_f12a_pulse = 0u;
 static __xdata uint8_t  wd_recover_phase = 0u;
+/* Debug counters & HID-triggered actions (readable/writable over HID 0xB5/0xB6,
+ * see docs/DEVELOPMENT.md). Non-static so they appear in build/open_ms2130.map. */
+__xdata uint8_t wd_dbg_pulse_cnt = 0u;  /* Phase-0 0xF12A pulses issued */
+__xdata uint8_t wd_dbg_rearm_cnt = 0u;  /* Phase-1 full EP7/0xF120 re-arms issued */
+__xdata uint8_t wd_dbg_vsync_cnt = 0u;  /* 0xF620 VSYNC-stall bridge resets issued */
+__xdata uint8_t wd_dbg_force = 0u;      /* 1 = force phase 0, 2 = force phase 1 on next tick */
+
+static __xdata uint8_t  wd_grace = 0u;
+
+static uint32_t video_pkt_progress(void) {
+    /* BUF0's 12-byte UVC header (BFH/PTS/SCR) is re-stamped by 0xF120 every time
+     * BUF0 is refilled, i.e. continuously while pixel data flows. Note: an 0xF12A
+     * reset also re-stamps it ONCE without any data flowing, which is why the
+     * escalation phase only resets after several consecutive changes.
+     * (0xF134 is NOT usable: it parks at 0x000C / 0x7800 even while healthy.) */
+    return dwc3_mem_read32(DWC3_DMA_VID_BUF0) ^ dwc3_mem_read32(DWC3_DMA_VID_BUF0 + 4u);
+}
+
+static void video_wd_escalate(void) {
+    if (!wd_recover_phase) {
+        /* Phase 0: hold 0xF12A=0x80 across one watchdog tick (>= 1 VSYNC while
+         * 0xF120=0x89 runs), cleared next tick. Fixes a wedged USB-side packetizer
+         * without disturbing EP7/EP5. */
+        wd_recover_phase = 1u;
+        wd_f12a_pulse = 1u;
+        wd_dbg_pulse_cnt++;
+        XREG(REG_VID_PKT_MODE) = 0x80u;
+    } else {
+        /* Phase 1: packetizer never sees a frame start from the bridge (0xF130=0,
+         * 0xF134 stuck at 0x000C); only a full EP7 + 0xF120 + bridge restart helps. */
+        wd_recover_phase = 0u;
+        wd_dbg_rearm_cnt++;
+        uvc_on_video_stall();
+    }
+}
 
 void video_watchdog_poll(void) {
     uint32_t sig;
+    uint8_t force;
     /* While streaming, 0xF620 bit 0 self-clears on each output VSYNC and 0xF120
-     * updates BUF0's UVC header/PTS every frame. Recover stalls in two stages:
-     *   Phase 0: non-blocking 0xF12A=0x80 pulse (~100 ms / >= 2 VSYNCs while
-     *            0xF120=0x89 is running) -> 0x00, unsticking wedged 0xF120 with
-     *            zero EP7/EP5 USB or audio disruption.
-     *   Phase 1: full EP7 + 0xF120 + EP5 re-arm via uvc_on_video_stall(). */
+     * re-stamps BUF0's UVC header continuously. Recover stalls in two
+     * stages (see video_wd_escalate). The escalation phase is only reset after
+     * sustained progress, so a phase-0 pulse that does not help escalates to phase 1. */
     if (!video_streaming) {
         wd_stall_cnt = 0u;
+        wd_good_cnt = 0u;
         wd_recover_phase = 0u;
+        wd_dbg_force = 0u;
         if (wd_f12a_pulse) {
             wd_f12a_pulse = 0u;
             XREG(REG_VID_PKT_MODE) = 0x00u;
@@ -782,7 +819,17 @@ void video_watchdog_poll(void) {
         XREG(REG_VID_PKT_MODE) = 0x00u;
         return;
     }
+    force = wd_dbg_force;
+    if (force) {
+        wd_dbg_force = 0u;
+        wd_stall_cnt = 0u;
+        wd_good_cnt = 0u;
+        wd_recover_phase = (force >= 2u) ? 1u : 0u;
+        video_wd_escalate();
+        return;
+    }
     if (XREG(REG_TG_LATCH_ADDR) & 0x01u) {
+        wd_dbg_vsync_cnt++;
         video_bridge_reset();
         delay_loops(500);
         XREG(0xF050) &= (uint8_t)~0x01;
@@ -800,25 +847,35 @@ void video_watchdog_poll(void) {
     }
     XREG(REG_TG_LATCH_ADDR) = 0x01;
 
-    sig = dwc3_mem_read32(DWC3_DMA_VID_BUF0) ^ dwc3_mem_read32(DWC3_DMA_VID_BUF0 + 4u);
+    sig = video_pkt_progress();
+    if (wd_grace) {
+        /* A fresh 0xF120 start needs ~300 ms before BUF0 is first refilled; do not
+         * mistake that for a stall (that caused a self-sustaining restart loop). */
+        wd_grace--;
+        wd_last_sig = sig;
+        wd_stall_cnt = 0u;
+        return;
+    }
     if (sig == wd_last_sig) {
+        wd_good_cnt = 0u;
         if (++wd_stall_cnt >= 2u) {
             wd_stall_cnt = 0u;
-            if (!wd_recover_phase) {
-                wd_recover_phase = 1u;
-                wd_f12a_pulse = 1u;
-                XREG(REG_VID_PKT_MODE) = 0x80u;
-            } else {
-                wd_recover_phase = 0u;
-                uvc_on_video_stall();
-            }
+            video_wd_escalate();
         }
     } else {
         wd_last_sig = sig;
         wd_stall_cnt = 0u;
-        wd_recover_phase = 0u;
+        if (++wd_good_cnt >= 3u) {
+            wd_good_cnt = 0u;
+            wd_recover_phase = 0u;
+        }
     }
 }
+
+static __xdata uint16_t pkt_fill0;
+static __xdata uint16_t pkt_fill1;
+__xdata uint8_t vid_dbg_start_trb = 0u;      /* DWC3 start TRB chosen by the last video_stream_start */
+__xdata uint8_t vid_dbg_start_cnt[2] = {0u, 0u}; /* starts at TRB0 / TRB1 (wrap-around) */
 
 void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval_100ns, uint8_t is_mjpeg) {
     uint8_t is_120hz = (!is_mjpeg && width == 1280u && frame_interval_100ns <= 100000uL) ? 1u : 0u;
@@ -877,12 +934,27 @@ void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval
     /* 4. Stamp 12-byte UVC headers & arm circular 3-TRB ring, then start 0xF120 + DWC3 */
     dwc3_mem_write32(DWC3_DMA_VID_BUF0, 0x00008C0CuL);
     dwc3_mem_write32(DWC3_DMA_VID_BUF1, 0x00008C0CuL);
-    wd_last_sig = dwc3_mem_read32(DWC3_DMA_VID_BUF0) ^ dwc3_mem_read32(DWC3_DMA_VID_BUF0 + 4u);
+    wd_last_sig = 0xFFFFFFFFuL;
+    wd_good_cnt = 0u;
+    wd_grace = 10u; /* ~1 s at the ~10 Hz watchdog tick */
     dwc3_ep_bulk_in_prepare_hw_ring();
+
+    /* 5. The 0xF120 packetizer keeps its BUF0/BUF1 ping-pong position across
+     *    0xF120=0x80 stops (neither 0xF120=0x00 nor an idle 0xF12A pulse resets it),
+     *    while DWC3 used to always restart at TRB0/BUF0. When the previous stream
+     *    stopped with BUF1 holding only its freshly stamped 12-byte header
+     *    (0xF136 == 0x000C) and BUF0 holding the previous frame's tail, the
+     *    packetizer resumes in BUF1: starting DWC3 at TRB0 then sent stale data and
+     *    wedged (0xF130 = 0, ~every other STREAMON) until a watchdog re-arm.
+     *    Start DWC3 on the half the packetizer will fill next instead. */
+    pkt_fill0 = (uint16_t)XREG(0xF134) | ((uint16_t)XREG(0xF135) << 8);
+    pkt_fill1 = (uint16_t)XREG(0xF136) | ((uint16_t)XREG(0xF137) << 8);
+    vid_dbg_start_trb = (pkt_fill1 == 0x000Cu && pkt_fill0 != 0x000Cu) ? 1u : 0u;
+    vid_dbg_start_cnt[vid_dbg_start_trb]++;
 
     video_streaming = 1u;
     XREG(REG_VID_PKT_CTRL) = VID_PKT_RUN;
-    dwc3_ep_bulk_in_kick_hw_ring(DWC3_EP_BULK_IN_NUM);
+    dwc3_ep_bulk_in_kick_hw_ring(DWC3_EP_BULK_IN_NUM, vid_dbg_start_trb);
 }
 
 void video_stream_stop(void) {

@@ -63,6 +63,31 @@ Because Interface 4 stays active even while video/audio are streaming (or stalle
 | **HDMI RX Lock & Timing** | `0xE088`, `0xE09C`, `0xE14E..0xE171`, `0xE160..0xE163` | `E088 & 0x07 == 0x07` (H/V/DE locked), `E160` = 24 MHz ticks per frame (`400000` @ 60 Hz) | Check `E14E`/`E150` (`Htotal`/`Hactive`) and `E168`/`E170` (`Vactive`/`Vtotal`) when debugging new input resolutions. |
 | **HDMI Audio & Packetizer** | `0xE25C..0xE25D`, `0xE260`, `0xF100`, `0xE390`, `0xE394` | Active audio: `F100=0x05`, `E25C ≈ 0x0100` (half-full FIFO), `E260` bits 10:1 = `0` (unmuted) | `E25C >= 0x01F0` indicates latched HDMI audio FIFO overflow (requires muted FIFO reset pulse on `0xE240`/`0xFC3B`). |
 
+### Debug Tool (`ms2130_reg` in llmon) & Watchdog Counters
+`ms2130_reg` (built from `llmon/tools/ms2130_reg.c`: `cc -O2 tools/ms2130_reg.c -o build/ms2130_reg $(pkg-config --cflags --libs libusb-1.0)`) talks to the HID interface and works while llmon/OBS are streaming:
+```bash
+ms2130_reg dump F120 20                      # XDATA hex dump (address and length are hex)
+ms2130_reg vidstat ~/projects/open-ms2130/build   # decoded 0xF120 packetizer + firmware/watchdog variables
+ms2130_reg usbstate                          # DSTS, EP5/EP7 DEPCMD, decoded EP7/EP5 TRB rings (needs 0xD5/0xD9 ops)
+ms2130_reg dwc3reg C800 80                   # raw DWC3 registers;  dwc3mem FA00 100 = event buffer
+```
+`vidstat` resolves variables from the build directory (`.map` for globals, `.rst` for statics), so it must point at the build that is **actually flashed**.
+
+Watchdog debug variables in `src/video.c` (find addresses with `grep wd_dbg build/open_ms2130.map`):
+- `wd_dbg_pulse_cnt` / `wd_dbg_rearm_cnt` / `wd_dbg_vsync_cnt`: wrap-around counts of phase-0 `0xF12A` pulses, phase-1 full EP7/`0xF120` re-arms, and `0xF620` VSYNC-stall bridge resets. Read them before and after a stress run.
+- `wd_dbg_force`: write `1` (force a phase-0 pulse) or `2` (force a phase-1 full re-arm) with `ms2130_reg write <addr> 02` to exercise recovery paths on demand during a live stream.
+- `vid_dbg_start_trb` / `vid_dbg_start_cnt[2]`: DWC3 TRB chosen by the last `video_stream_start()` and how many starts used TRB0/TRB1 (packetizer phase alignment).
+- `dwc3_dbg_cmd_timeouts` / `dwc3_dbg_to_ep` / `dwc3_dbg_to_cmd`: DEPCMDs whose CmdAct never cleared within 50000 polls (each one blocks the main loop, EP0 and HID for ~1 s). `dwc3_dbg_max_*`: slowest completed command.
+- `aud_dbg_end_timeouts`: EP 5 async End Transfers whose EPCMDCMPLT never arrived (cleared by `audio_watchdog_poll()` after ~500 ms).
+
+All of these are shown by `ms2130_reg vidstat <build_dir>`. A healthy stress run leaves every counter except `vid_dbg_start_cnt` at 0.
+
+### Firmware Gotchas Found on Silicon
+- **XINIT:** SDCC's stock startup copies initialized `__xdata` variables with `movx @r0` paged by P2; the MS2130 core does not page `@Ri` through P2, so the copy lands in XDATA `0x00xx`. `main()` calls `xinit_fixup()` first to redo it with `movx @dptr`. Check with `ms2130_reg codeverify build/open_ms2130.ihx` (code RAM) and by comparing `dump 140C 80` with the XINIT bytes right after boot.
+- **Async End Transfer:** never busy-wait on `ENDTRANSFER | CmdIOC` (EP 5 Isoch never clears CmdAct); wait for EPCMDCMPLT via the `*_ep_ending` flags.
+- **Packetizer phase:** see `0xF134`/`0xF136` in [registers.md](registers.md).
+- **HID polling during a long main-loop block** (e.g. a 1 s DEPCMD timeout) makes host control transfers time out and can leave EP0 dead until replug; keep the main loop non-blocking.
+
 ### Live-Poking Tip
 You can test register hypotheses (e.g. VPLL dividers, `0xF039` CSC bits, `0xF6E9`/`0xF6EA` patterns, `0xF62E..0xF651` active windows) directly via HID writes *without* reflashing, then bake verified values into C once confirmed on silicon.
 
@@ -137,7 +162,7 @@ Require **0 errors and 0 warnings** (including both block 0 and block 1 checksum
 
 | Symptom | Likely Root Cause | Where to Look |
 | :--- | :--- | :--- |
-| **0 fps / black screen after mode switch** | `0xF120` / DWC3 EP 7 deadlock or `0xF620` VSYNC stall | Read `0xF620` (write `1`, re-read after 50 ms), `0xF120`, `0xF04C`. Check `video_watchdog_poll()` and `uvc_on_video_stall()`. |
+| **0 fps / black screen after mode switch** | `0xF120` / DWC3 EP 7 deadlock or `0xF620` VSYNC stall | Run `ms2130_reg vidstat <build>` and `usbstate`. `F130 != 0` with `F134` frozen mid-buffer = USB-side wedge (phase-0 `0xF12A` pulse fixes it). `F130 = 0` with `F134 = 0x000C` = packetizer never saw a frame start (needs phase-1 re-arm; a host STREAMOFF/STREAMON also clears it). Check the `wd_dbg_*` counters to see whether the watchdog is escalating. |
 | **MJPEG 2× vertical squish or 5 JPEGs/frame** | `VPLL` not running at `2 × output_pixel_clock` (e.g. `172 MHz` for `160 MHz` 1080p60) | Read `0xF006`, `0xD145`, `0xD148..0xD14B`, `0xD156`. Ensure `video_apply_pixel_clock()` sets VPLL = `960 MHz / (F006 + 1)`. |
 | **MJPEG crisp top half, green/slipped bottom half** | `VPLL` slightly off `2.000×` or `0xF80A..0xF80B` MCU count wrong | Verify fractional VPLL (`2560 MHz` VCO) and `mcu_m1 = (w * h) / 128 - 1`. |
 | **MJPEG colors look washed out** | MS2130 outputs BT.601 limited-range YCbCr (`16..235`); viewer decoded as full-range `0..255` or double-compressed `YUVJ422P → YUV420P` | Measure raw Y percentiles with `ffmpeg -pix_fmt yuv422p`; ensure viewer does not double-compress range. |

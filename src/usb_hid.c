@@ -59,6 +59,9 @@
 #define HID_OP_WRITE_XDATA      0xB6u
 #define HID_OP_READ_SFR         0xC5u
 #define HID_OP_WRITE_SFR        0xC6u
+#define HID_OP_DBG_DWC3_REG     0xD5u  /* open-ms2130 debug: D5 hi lo -> resp[3..6] = DWC3 reg (LE) */
+#define HID_OP_DBG_DWC3_MEM     0xD9u  /* open-ms2130 debug: D9 hi lo -> resp[3..6] = DWC3 SRAM word (LE) */
+#define HID_OP_DBG_CODE         0xDCu  /* open-ms2130 debug: DC hi lo -> resp[3..7] = 5 CODE bytes (MOVC) */
 #define HID_OP_FLASH_READ       0xF7u
 #define HID_OP_FLASH_WRITE      0xF8u
 #define HID_OP_FLASH_ERASE      0xFEu
@@ -225,6 +228,29 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
             write_sfr_by_addr(cmd[1], cmd[2]);
             break;
 
+        case HID_OP_DBG_DWC3_REG: /* Read-only debug: 32-bit DWC3 core register */
+        case HID_OP_DBG_DWC3_MEM: /* Read-only debug: 32-bit word of DWC3 SRAM (TRBs, events, buffers) */
+            addr16 = ((uint16_t)cmd[1] << 8) | cmd[2];
+            addr24 = (op == HID_OP_DBG_DWC3_REG) ? dwc3_reg_read(addr16) : dwc3_mem_read32(addr16);
+            hid_resp_buf[0] = op;
+            hid_resp_buf[1] = cmd[1];
+            hid_resp_buf[2] = cmd[2];
+            hid_resp_buf[3] = (uint8_t)(addr24 & 0xFFu);
+            hid_resp_buf[4] = (uint8_t)((addr24 >> 8) & 0xFFu);
+            hid_resp_buf[5] = (uint8_t)((addr24 >> 16) & 0xFFu);
+            hid_resp_buf[6] = (uint8_t)(addr24 >> 24);
+            break;
+
+        case HID_OP_DBG_CODE: /* Read-only debug: 5 bytes of 8051 CODE memory as the CPU sees it */
+            addr16 = ((uint16_t)cmd[1] << 8) | cmd[2];
+            hid_resp_buf[0] = op;
+            hid_resp_buf[1] = cmd[1];
+            hid_resp_buf[2] = cmd[2];
+            for (uint8_t i = 0; i < 5u; i++) {
+                hid_resp_buf[3u + i] = ((const __code uint8_t *)0)[(uint16_t)(addr16 + i)];
+            }
+            break;
+
         case HID_OP_FLASH_READ: /* Read SPI flash */
             if (cmd[1] == 0x01) {
                 addr24 = ((uint32_t)cmd[2] << 16) | ((uint32_t)cmd[3] << 8) | cmd[4];
@@ -377,7 +403,11 @@ static void ep0_handle_setup(void) {
                     dwc3_ep_bulk_in_clear_halt(DWC3_EP_BULK_IN_NUM);
                 } else if ((bmReq & USB_RT_RECIP_MASK) == USB_RT_RECIP_EP && wIdx == USB_EP_AUDIO_IN) {
                     audio_stream_stop();
-                    dwc3_ep_cmd(DWC3_EP_ISOCH_IN_PHYS, DWC3_DEPCMD_CLEARSTALL, 0uL, 0uL, 0uL);
+                    /* Never issue a command while the async End Transfer is pending;
+                     * the EPCMDCMPLT handler issues CLEARSTALL / re-arms instead. */
+                    if (!dwc3_ep_isoch_in_is_ending()) {
+                        dwc3_ep_cmd(DWC3_EP_ISOCH_IN_PHYS, DWC3_DEPCMD_CLEARSTALL, 0uL, 0uL, 0uL);
+                    }
                 }
                 ep0_state = EP0_STATUS2_IN_WAIT;
                 return;
