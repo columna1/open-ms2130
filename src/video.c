@@ -756,14 +756,30 @@ void video_init(void) {
 
 static __xdata uint32_t wd_last_sig = 0uL;
 static __xdata uint8_t  wd_stall_cnt = 0u;
+static __xdata uint8_t  wd_f12a_pulse = 0u;
+static __xdata uint8_t  wd_recover_phase = 0u;
 
 void video_watchdog_poll(void) {
     uint32_t sig;
     /* While streaming, 0xF620 bit 0 self-clears on each output VSYNC and 0xF120
-     * updates BUF0's UVC header/PTS every frame. Detect either a bridge VSYNC stall
-     * or a 0xF120/EP7 packetizer deadlock (~300 ms) and recover automatically. */
+     * updates BUF0's UVC header/PTS every frame. Recover stalls in two stages:
+     *   Phase 0: non-blocking 0xF12A=0x80 pulse (~100 ms / >= 2 VSYNCs while
+     *            0xF120=0x89 is running) -> 0x00, unsticking wedged 0xF120 with
+     *            zero EP7/EP5 USB or audio disruption.
+     *   Phase 1: full EP7 + 0xF120 + EP5 re-arm via uvc_on_video_stall(). */
     if (!video_streaming) {
         wd_stall_cnt = 0u;
+        wd_recover_phase = 0u;
+        if (wd_f12a_pulse) {
+            wd_f12a_pulse = 0u;
+            XREG(REG_VID_PKT_MODE) = 0x00u;
+        }
+        return;
+    }
+    if (wd_f12a_pulse) {
+        wd_f12a_pulse = 0u;
+        wd_stall_cnt = 0u;
+        XREG(REG_VID_PKT_MODE) = 0x00u;
         return;
     }
     if (XREG(REG_TG_LATCH_ADDR) & 0x01u) {
@@ -788,11 +804,19 @@ void video_watchdog_poll(void) {
     if (sig == wd_last_sig) {
         if (++wd_stall_cnt >= 2u) {
             wd_stall_cnt = 0u;
-            uvc_on_video_stall();
+            if (!wd_recover_phase) {
+                wd_recover_phase = 1u;
+                wd_f12a_pulse = 1u;
+                XREG(REG_VID_PKT_MODE) = 0x80u;
+            } else {
+                wd_recover_phase = 0u;
+                uvc_on_video_stall();
+            }
         }
     } else {
         wd_last_sig = sig;
         wd_stall_cnt = 0u;
+        wd_recover_phase = 0u;
     }
 }
 
@@ -800,13 +824,14 @@ void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval
     uint8_t is_120hz = (!is_mjpeg && width == 1280u && frame_interval_100ns <= 100000uL) ? 1u : 0u;
     video_aborted = 0u;
     wd_stall_cnt = 0u;
+    wd_f12a_pulse = 0u;
+    wd_recover_phase = 0u;
     cur_is_mjpeg = is_mjpeg;
 
-    /* 0. Pre-compute frame-rate matched timing, halt & soft-reset video packetizer (0xF12A=0x80),
-     *    halt JPEG & hold video-to-USB bridge in reset. */
+    /* 0. Pre-compute frame-rate matched timing, halt packetizer & JPEG, hold bridge in reset */
     video_compute_matched_timing(width, height, is_120hz);
     XREG(REG_VID_PKT_CTRL)   = VID_PKT_STOP;
-    XREG(REG_VID_PKT_MODE)   = 0x80u;
+    XREG(REG_VID_PKT_MODE)   = 0x00u;
     XREG(REG_JPEG_CTRL + 3u) = 0x00u;
     XREG(REG_JPEG_RST)       = 0x02u;
     XREG(0xF04C) &= (uint8_t)~0x02u;
@@ -852,6 +877,7 @@ void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval
     /* 4. Stamp 12-byte UVC headers & arm circular 3-TRB ring, then start 0xF120 + DWC3 */
     dwc3_mem_write32(DWC3_DMA_VID_BUF0, 0x00008C0CuL);
     dwc3_mem_write32(DWC3_DMA_VID_BUF1, 0x00008C0CuL);
+    wd_last_sig = dwc3_mem_read32(DWC3_DMA_VID_BUF0) ^ dwc3_mem_read32(DWC3_DMA_VID_BUF0 + 4u);
     dwc3_ep_bulk_in_prepare_hw_ring();
 
     video_streaming = 1u;
@@ -863,7 +889,10 @@ void video_stream_stop(void) {
     video_streaming = 0u;
     video_aborted = 1u;
     wd_stall_cnt = 0u;
+    wd_f12a_pulse = 0u;
+    wd_recover_phase = 0u;
     XREG(REG_VID_PKT_CTRL)   = VID_PKT_STOP;
+    XREG(REG_VID_PKT_MODE)   = 0x00u;
     XREG(REG_JPEG_CTRL + 3u) = 0x00u;
     XREG(REG_JPEG_RST)       = 0x02u;
     XREG(0xF04C) &= (uint8_t)~0x02u;

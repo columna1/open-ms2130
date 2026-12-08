@@ -78,7 +78,7 @@ Autonomously streams UVC-headered 30 KB Bulk payloads from `0xF6xx` directly int
 * `0xF124`–`0xF125`: Total ping-pong size (`0xF000` = 60 KB LE)
 * `0xF126`–`0xF127`: Single buffer half size (`0x7800` = 30 KB LE)
 * `0xF128`–`0xF129`: TRB ring base in DWC3 SRAM (`0xF830` LE)
-* `0xF12A`: Video packetizer FSM soft reset (`0x80` = hold reset/flush, `0x00` = normal; pulsing `0x80 → 0x00` before `0xF120 = 0x89` cleanly resets a wedged `0xF120` packetizer without dropping EP 5 audio or re-enumerating)
+* `0xF12A`: Video packetizer FSM soft reset (`0x80` = hold reset/flush, `0x00` = normal; frame-synchronized — must be held across ≥ 1 VSYNC while `0xF120 = 0x89` and the video bridge are running, then cleared to `0x00`, which cleanly unsticks a wedged `0xF120` packetizer with zero EP 7 / EP 5 disruption)
 * `0xF138`–`0xF13B`: 32-bit LE live UVC SCR/PTS clock counter
 
 ## Clocks, Soft Resets & Video Bridge (`0xF003`–`0xF065`)
