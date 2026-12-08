@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 #include "audio.h"
 #include "dwc3.h"
 #include "usb_hid.h"
@@ -39,12 +40,12 @@ static void delay_ms_approx(uint8_t ms) {
 }
 
 /*
- * Program MS2130 hardware audio resampler (0xF841..0xF847, stock 0x8369 + 0x9778).
- * Stock writes input rate (e.g. 48,000 Hz = 0x00BB80) to 0xF842..0xF844 and
+ * Program MS2130 hardware audio resampler (0xF841..0xF847).
+ * Writes input rate (e.g. 48,000 Hz = 0x00BB80) to 0xF842..0xF844 and
  * 192,000 (0x02EE00 = 48 kHz * 4 B/frame) to 0xF845..0xF847.
  */
 static void audio_asrc_configure(uint32_t in_rate_hz) {
-    const uint32_t out_rate = 192000uL; /* 0x02EE00, stock 0x9778 & 0x12F7 */
+    const uint32_t out_rate = 192000uL; /* 0x02EE00 = 48 kHz * 4 B/frame */
 
     XREG(0xF842) = (uint8_t)(in_rate_hz & 0xFFu);
     XREG(0xF843) = (uint8_t)((in_rate_hz >> 8) & 0xFFu);
@@ -97,7 +98,7 @@ void audio_init(void) {
     audio_muted = 0u;
     audio_streaming = 0u;
 
-    /* 1. Initialize MS2130 audio I2S/FIFO bridge (stock 0x9758 -> 0x9BD1 + 0xB9CE) */
+    /* 1. Initialize MS2130 audio I2S/FIFO bridge (0xF0A0..0xF0B6) */
     XREG(0xF0B1) |= 0xF3;
     XREG(0xF0B2)  = 0x0F;
     XREG(0xF0B3)  = 0x00;
@@ -114,7 +115,7 @@ void audio_init(void) {
     XREG(0xF0A4)  = 0x08;
     XREG(0xF0A5)  = 0x00;
 
-    /* 2. Enable audio clocks & HDMI->USB audio routing (stock 0x9763..0x9777, 0x9797) */
+    /* 2. Enable audio clocks & HDMI->USB audio routing */
     XREG(0xF00D) |= 0x04;
     XREG(0xF061) |= 0x40;
     XREG(0xF098) |= 0x11;
@@ -135,7 +136,7 @@ void audio_init(void) {
 void audio_on_hdmi_lock(void) {
     uint32_t rate;
 
-    /* Pulse HDMI RX audio FIFO reset & enable audio wrapper clock (stock 0xB47B) */
+    /* Pulse HDMI RX audio FIFO reset & enable audio wrapper clock */
     mod_hdmi32(0xE240u, 0x00000001uL, 0x00000001uL);
     XREG(0xFC3B) &= (uint8_t)~0x01;
     delay_ms_approx(2u);
@@ -147,7 +148,7 @@ void audio_on_hdmi_lock(void) {
     audio_last_rate = rate;
     audio_asrc_configure(rate);
 
-    /* Apply current UAC mute state (stock 0xBA11) */
+    /* Apply current UAC mute state */
     audio_set_mute(audio_muted);
 }
 
@@ -170,7 +171,7 @@ void audio_stream_start(uint16_t cur_uframe) {
 
     audio_streaming = 1u;
 
-    /* 1. Reset & configure Hardware Audio Packetizer (0xF100..0xF109, stock 0x31BC..0x3203) */
+    /* 1. Reset & configure Hardware Audio Packetizer (0xF100..0xF109) */
     XREG(0xF10C) = 0x00;
     XREG(0xF10D) = 0xFA; /* DWC3 Event Buffer base 0xFA00 */
     XREG(0xF100) = 0x00; /* Stop/reset audio packetizer while setting up TRBs */
@@ -200,7 +201,7 @@ void audio_stream_stop(void) {
 
 void audio_set_mute(uint8_t muted) {
     audio_muted = muted ? 1u : 0u;
-    /* 0xE260 bits 10:1 (0x07FE): 0 = unmuted, 0x07FE = muted (stock 0xBA11) */
+    /* 0xE260 bits 10:1 (0x07FE): 0 = unmuted, 0x07FE = muted */
     mod_hdmi32(0xE260u, 0x000007FEuL, audio_muted ? 0x000007FEuL : 0x00000000uL);
 }
 

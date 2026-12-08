@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 #ifndef SPI_FLASH_H
 #define SPI_FLASH_H
 

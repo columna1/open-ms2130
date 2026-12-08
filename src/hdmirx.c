@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 #include "hdmirx.h"
 #include "ms2130_regs.h"
 #include "video.h"
@@ -100,7 +101,7 @@ static void hdmirx_set_hpd(uint8_t high) {
     }
 }
 
-/* Upload 256-byte EDID to XDATA 0xF900..0xF9FF with valid block checksums (stock 0xB202) */
+/* Upload 256-byte EDID to XDATA 0xF900..0xF9FF with valid block checksums */
 static void hdmirx_load_edid(void) {
     uint8_t sum0 = 0, sum1 = 0;
 
@@ -124,7 +125,7 @@ static void hdmirx_load_edid(void) {
     XREG(0xF062) &= (uint8_t)~0x80; /* Hand EDID RAM to DDC slave */
 }
 
-/* Configure HDMI RX TMDS PHY/PLL wrapper (0xFC00..0xFC3B, stock 0xA674 + live 1080p60 values) */
+/* Configure HDMI RX TMDS PHY/PLL wrapper (0xFC00..0xFC3B) */
 static void hdmirx_phy_init(void) {
     XREG(0xFC22) = 0x00;
     XREG(0xFC23) = 0x03;
@@ -169,7 +170,7 @@ static void dwc_phy_i2c_write_rst(uint8_t reg, uint16_t val) {
 }
 
 static void hdmirx_phy_tmds_lock(void) {
-    /* 1. Lock TMDS analog PHY PLL (0xFC00..0xFC10, stock 0x526E..0x52E6) */
+    /* 1. Lock TMDS analog PHY PLL (0xFC00..0xFC10) */
     XREG(0xFC01) &= (uint8_t)~0x40; /* Clear PHY powerdown bit 6 */
     XREG(0xFC00) |= 0x07;           /* Assert PHY PLL reset */
     XREG(0xF063) &= (uint8_t)~0x04;
@@ -189,7 +190,7 @@ static void hdmirx_phy_tmds_lock(void) {
     XREG(0xFC01) |= 0x02;
     XREG(0xFC10)  = 0x01;
 
-    /* 2. Enable Synopsys Gen3 PHY MPLL + CH0/1/2 CDR & EQ (stock 0x150F + 0x4A26 + 0x4AF3) */
+    /* 2. Enable Synopsys Gen3 PHY MPLL + CH0/1/2 CDR & EQ */
     dwc_phy_i2c_write_rst(0x08u, 0x0020u);
     dwc_phy_i2c_write_rst(0x31u, 0x001Fu);
     dwc_phy_i2c_write_rst(0x51u, 0x001Fu);
@@ -199,7 +200,7 @@ static void hdmirx_phy_tmds_lock(void) {
     dwc_phy_i2c_mod(0x72u, 0x0007u, 0x0004u);
     delay_ms_approx(20u);
 
-    /* 3. HDMI/DVI live video unmute (stock 0xBAF6(1) -> 0xB1D9(1): 0x10000000),
+    /* 3. Unmute HDMI/DVI live video (0xE090 = 0x10000000),
      *    ensure 0xE400 bit 31 is clear, & pulse DMI soft reset (0xE800 bit 15) */
     dwc_hdmi_mod32(0xE090u, 0x30000000uL, 0x10000000uL);
     dwc_hdmi_mod32(0xE400u, 0x80000000uL, 0x00000000uL);
@@ -219,12 +220,12 @@ void hdmirx_init(void) {
     hdmi_stable_cnt = 0u;
     hdmi_poll_div = 0u;
 
-    /* 1. Enable HDMI RX clocks & DDC wrapper (stock 0x58AD + 0xA674) */
+    /* 1. Enable HDMI RX clocks & DDC wrapper */
     hdmirx_phy_init();
     XREG(0xF060) |= 0x03;
     XREG(0xF065) |= 0x08;
 
-    /* 2. Synopsys DWC HDMI RX controller init (stock 0x58AD) */
+    /* 2. Synopsys DWC HDMI RX controller init */
     dwc_hdmi_write32(0xE094u, 0x0112FFF0uL); /* HDMI_MODE_RECOVER */
     dwc_hdmi_write32(0xE098u, 0xFFFF0800uL); /* HDMI_CKM_EVLTM */
     dwc_hdmi_write32(0xE080u, 0x30110000uL); /* HDMI_SYNC_CTRL */
@@ -233,14 +234,14 @@ void hdmirx_init(void) {
     dwc_hdmi_write32(0xE16Cu, 0x00000A92uL); /* HDMI_PDEC_ASP_CTRL */
     dwc_hdmi_mod32(0xE330u, 0x0000001CuL, 0x00000014uL); /* HDMI_MD_HCTRL1 */
     dwc_hdmi_mod32(0xE258u, 0x00000060uL, 0x00000000uL); /* HDMI_AUD_SAO_CTRL */
-    dwc_hdmi_mod32(0xE260u, 0x000007FEuL, 0x00000000uL); /* stock 0xBA11(1) */
+    dwc_hdmi_mod32(0xE260u, 0x000007FEuL, 0x00000000uL); /* Unmute HDMI audio */
     dwc_hdmi_mod32(0xE0A8u, 0x0000003CuL, 0x00000008uL); /* HDMI_CKM_F */
     dwc_hdmi_mod32(0xE33Cu, 0x00000FFFuL, 0x00000FFFuL); /* HDMI_MD_VCTRL */
     dwc_hdmi_mod32(0xE808u, 0x00000001uL, 0x00000001uL); /* HDMI_DMI_SW_RST */
-    /* HDMI_DMI_DISABLE_IF (stock 0xB0DE 0x1F00 + 0xBA52 0x4000; clear low disable bits 0..4) */
+    /* HDMI_DMI_DISABLE_IF: enable DMI clocks & keep active-high disable bits 0..4 cleared */
     dwc_hdmi_mod32(0xE800u, 0x00005F1FuL, 0x00005F00uL);
 
-    /* 3. Synopsys HDMI RX PHY Gen3 I2C init (stock 0x826F + 0xA1AB) */
+    /* 3. Synopsys HDMI RX PHY Gen3 I2C init */
     XREG(0xE2E0) = 0x28;
     XREG(0xE2E1) = 0x2F;
     dwc_hdmi_write32(0xE2C0u, 0x00000042uL);
@@ -283,7 +284,7 @@ void hdmirx_poll(void) {
     if (++hdmi_poll_div < 4000u) return;
     hdmi_poll_div = 0u;
 
-    /* Check video-to-USB bridge watchdog (stock 0x60B4/0xB1B0) */
+    /* Check video-to-USB bridge watchdog */
     video_watchdog_poll();
 
     has_5v   = (uint8_t)((dwc_hdmi_read32(0xE000u) >> 24) & 0x0FuL);

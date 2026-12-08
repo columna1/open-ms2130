@@ -1,9 +1,9 @@
+/* SPDX-License-Identifier: MIT */
 #include "spi_flash.h"
 #include "ms2130_regs.h"
 
 /*
- * Hardware SPI NOR flash driver for MS2130 (25-series flash).
- * Verified against stock routines at 0xBD17 / 0xBBF6 / 0xBDE3 / 0xA583 / 0x645B:
+ * Hardware SPI NOR flash driver for MS2130 (25-series SPI flash):
  *   - CS#  : P2.2 (SFR bit 0xA2, 0 = active, 1 = idle)
  *   - Data : SFR 0xC9 (SPIDAT)
  *   - Done : SFR 0xC8 bit 7 (SPIF = bit 0xCF, write 1 to clear)

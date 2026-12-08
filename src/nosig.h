@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 #ifndef NOSIG_H
 #define NOSIG_H
 

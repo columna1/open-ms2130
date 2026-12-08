@@ -1,5 +1,7 @@
+# SPDX-License-Identifier: MIT
 SDCC ?= sdcc
 PYTHON ?= python3
+MS213X_FLASH ?= ms213x_flash
 
 CFLAGS = -mmcs51 --model-large --opt-code-size --std-c99 -Isrc
 LDFLAGS = -mmcs51 --model-large --code-loc 0x0000 --code-size 0xFC00 --xram-loc 0x1000 --xram-size 0x1000
@@ -22,7 +24,13 @@ build/open_ms2130.bin: build/open_ms2130.ihx tools/pack_fw.py
 	$(PYTHON) tools/pack_fw.py $< $@
 	$(PYTHON) tools/pack_fw.py --verify $@
 
+verify: build/open_ms2130.bin
+	$(PYTHON) tools/pack_fw.py --verify $<
+
+flash: build/open_ms2130.bin
+	$(MS213X_FLASH) -w $<
+
 clean:
 	rm -rf build
 
-.PHONY: all clean
+.PHONY: all verify flash clean

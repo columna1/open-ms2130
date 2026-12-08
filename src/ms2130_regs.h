@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 #ifndef MS2130_REGS_H
 #define MS2130_REGS_H
 
@@ -22,14 +23,14 @@ __sfr  __at(0xB1) P3_DIR;
 __sbit __at(0xB1) P3_1;
 __sfr  __at(0xD0) PSW;
 
-/* Hardware SPI Controller SFRs (verified from 0xBD17 / 0xBBF6 / 0x5CF2) */
+/* Hardware SPI Controller SFRs */
 __sfr  __at(0xC7) SPI_CTRL2;
 __sfr  __at(0xC8) SPICON;   /* Bit 7 (0xCF) = SPIF (write 1 to clear) */
 __sbit __at(0xCF) SPIF;
 __sfr  __at(0xC9) SPIDAT;   /* Hardware SPI shift/FIFO data register */
 __sfr  __at(0xCA) SPICFG;   /* Bits 7:6 = 4-byte burst mode (0 = 1-byte mode) */
 
-/* Synopsys DWC3 Register Bridge SFRs (verified from 0x38E1 / 0xA08E / 0xAFB6) */
+/* Synopsys DWC3 Register Bridge SFRs */
 __sfr  __at(0xD1) DWC3_REG_D0;
 __sfr  __at(0xD2) DWC3_REG_D1;
 __sfr  __at(0xD3) DWC3_REG_D2;
@@ -37,7 +38,7 @@ __sfr  __at(0xD4) DWC3_REG_D3;
 __sfr  __at(0xD5) DWC3_REG_ADDR_L;
 __sfr  __at(0xD6) DWC3_REG_ADDR_H;
 
-/* Synopsys DWC3 DMA RAM Bridge SFRs (verified from 0x38D4 / 0x8461 / 0x91C6) */
+/* Synopsys DWC3 DMA RAM Bridge SFRs */
 __sfr  __at(0xD9) DWC3_MEM_D0;
 __sfr  __at(0xDA) DWC3_MEM_D1;
 __sfr  __at(0xDB) DWC3_MEM_D2;

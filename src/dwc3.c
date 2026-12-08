@@ -1,10 +1,9 @@
+/* SPDX-License-Identifier: MIT */
 #include "dwc3.h"
 #include "ms2130_regs.h"
 
 /*
- * Synopsys DWC3 low-level driver for MS2130.
- * All SFR bridges, DMA RAM addresses, and PHY/clock sequences verified
- * against MS2130_undated_backup_25ce_b559.bin.
+ * Synopsys DWC3 USB 3.0 / 2.0 device controller driver for MS2130.
  */
 
 uint32_t dwc3_reg_read(uint16_t addr) {
@@ -290,7 +289,7 @@ void dwc3_ep_isoch_in_prepare_hw_ring(void) {
     uint16_t t1 = DWC3_DMA_AUDIO_TRB + 16u;
     uint16_t t2 = DWC3_DMA_AUDIO_TRB + 32u;
 
-    /* Populate circular 3-TRB Isoch IN ring while 0xF100 = 0x00 (stock 0x3206..0x3225) */
+    /* Populate circular 3-TRB Isoch IN ring while 0xF100 = 0x00 */
     dwc3_mem_write32(t0 + 0u,  0xF000uL);
     dwc3_mem_write32(t0 + 4u,  0uL);
     dwc3_mem_write32(t0 + 8u,  0x00C0uL); /* 192 bytes (1 ms @ 48 kHz 16b 2ch) */
@@ -314,7 +313,7 @@ void dwc3_ep_isoch_in_kick_hw_ring(uint8_t usb_ep_num, uint16_t cur_uframe) {
 
     if (isoch_ep_ending || isoch_xfer_active) return;
 
-    /* Retry on CMDSTS == 3 (Bus Expiry), matching stock 0x32B0..0x3307 */
+    /* Retry on CMDSTS == 3 (Bus Expiry) by advancing target microframe */
     for (uint8_t tries = 0; tries < 20u; tries++) {
         dwc3_ep_cmd(phys_ep,
                     DWC3_DEPCMD_STARTTRANSFER | ((uint32_t)target_uf << 16),
@@ -378,9 +377,6 @@ static void delay_short(uint16_t loops) {
 static void ms2130_usb_pll1_init(void) {
     /*
      * Bring up PLL #1 (250 MHz USB3 clock, base 0xD110).
-     * Exact register sequence & live-verified 250 MHz constants from
-     * stock 0x7CD6(1) / 0x3E80(1, 25000) / 0xABB4(1) and live D110 dump:
-     *   D110..D11B = 11 02 01 2e f2 02 00 2c 90 10 04 03
      */
     REG_PLL_RST  |= 0x01;
     delay_short(2000);
@@ -417,7 +413,7 @@ static void ms2130_usb_pll1_init(void) {
 }
 
 static void ms2130_dwc3_sram_init(void) {
-    /* Replicates stock 0xB036..0xB05F DWC3 SRAM init */
+    /* Pre-stamp video UVC ping-pong headers & zero audio ping-pong buffers */
     dwc3_mem_write32(0x0000u, 0x00008C0CuL);
     dwc3_mem_write32(0x7800u, 0x00008C0CuL);
     for (uint8_t i = 0; i < 0x30u; i++) {
@@ -440,7 +436,7 @@ void dwc3_core_init(void) {
     REG_USBPHY_09 = 0x02;
     REG_USBPHY_21 = 0x03;
 
-    /* 2. Device Core Soft Reset (DCTL bit 30 = CSFTRST), matching stock 0x7E6D */
+    /* 2. Device Core Soft Reset (DCTL bit 30 = CSFTRST) */
     r = dwc3_reg_read(DWC3_DCTL);
     dwc3_reg_write(DWC3_DCTL, r | (1uL << 30));
     while (dwc3_reg_read(DWC3_DCTL) & (1uL << 30)) {
@@ -452,7 +448,7 @@ void dwc3_core_init(void) {
     dwc3_reg_write(DWC3_GEVNTSIZ0, (uint32_t)DWC3_DMA_EVT_SIZE);
     dwc3_reg_write(DWC3_GEVNTCOUNT0, 0uL);
 
-    /* 4. Global & PHY config (verified verbatim from 0x7E9D..0x7EE1, 0xAF35) */
+    /* 4. Global & USB 2.0 PHY configuration */
     r = dwc3_reg_read(DWC3_GFLADJ);
     dwc3_reg_write(DWC3_GFLADJ, r | (1uL << 14));
 
@@ -477,13 +473,13 @@ void dwc3_core_init(void) {
     dwc3_ep0_cfg(1, 512u, 0);
     dwc3_reg_write(DWC3_DALEPENA, 0x00000003uL);
 
-    /* 7. Enable Device Events (verified from 0xB90E: 0x00000C56) */
+    /* 7. Enable Device Events (USBRST, CONNECTDONE, ULSTCHNG, etc.) */
     dwc3_reg_write(DWC3_DEVTEN, 0x00000C56uL);
 
     /* 8. Arm initial EP0 SETUP TRB */
     dwc3_ep0_start_trb(0, DWC3_DMA_EP0_SETUP, 8u, DWC3_TRBCTL_CONTROL_SETUP);
 
-    /* 9. GUSB3PIPECTL + final MS2130 PHY wrapper writes (0xB254, 0xB069..0xB088) */
+    /* 9. GUSB3PIPECTL + final MS2130 USB3 PHY wrapper configuration */
     r = dwc3_reg_read(DWC3_GUSB3PIPECTL0);
     dwc3_reg_write(DWC3_GUSB3PIPECTL0, r | 0x01020000uL);
 

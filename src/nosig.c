@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 #include "nosig.h"
 #include "dwc3.h"
 #include "usb_hid.h"

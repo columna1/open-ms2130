@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 #ifndef VIDEO_H
 #define VIDEO_H
 
@@ -20,7 +21,7 @@ void video_stream_stop(void);
 /* Recompute pre/post scaler ratios when HDMI input resolution changes */
 void video_update_scaler(void);
 
-/* Periodic watchdog: recover video-to-USB bridge if 0xF620 stalls (stock 0x60B4/0xB1B0) */
+/* Periodic watchdog: recover video-to-USB bridge if 0xF620 timing latch stalls */
 void video_watchdog_poll(void);
 
 #endif /* VIDEO_H */

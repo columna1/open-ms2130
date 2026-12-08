@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 #include "uvc.h"
 #include "dwc3.h"
 #include "video.h"
@@ -5,15 +6,15 @@
 #include "nosig.h"
 
 /*
- * UVC 1.1 Descriptors & VS_PROBE/VS_COMMIT control state for open-ms2130.
+ * UVC 1.10 / UAC 1.0 USB Descriptors & VS_PROBE/VS_COMMIT stream state for open-ms2130.
  *
  * Exposes:
- *   IF 0: Video Control (Input Terminal 1 -> Output Terminal 2)
- *   IF 1: Video Streaming (YUY2 uncompressed, Bulk EP 0x83)
- *           Frame #1: 1920x1080 @ 60, 50, 30 fps
- *           Frame #2: 1280x720  @ 120, 60, 50, 30 fps
- *   IF 2..3: Placeholders (reserved for UAC Audio)
- *   IF 4: HID Vendor interface (ms213x_flash / ms2130_reg)
+ *   IF 0:    UVC Video Control (Input Terminal 1 -> Output Terminal 2)
+ *   IF 1:    UVC Video Streaming (YUY2 uncompressed, Bulk EP 0x83)
+ *              Frame #1: 1920x1080 @ 60, 50, 30 fps
+ *              Frame #2: 1280x720  @ 120, 60, 50, 30 fps
+ *   IF 2..3: UAC 1.0 Audio Control + Streaming (48 kHz 16-bit stereo, Isoch EP 0x82)
+ *   IF 4:    HID Vendor interface (ms213x_flash / register access)
  */
 
 #define UVC_COMMON_VC_AND_VS_BODY \

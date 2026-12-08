@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 #include "video.h"
 #include "ms2130_regs.h"
 #include "dwc3.h"
@@ -19,7 +20,6 @@ static void delay_loops(uint16_t n) {
 
 /*
  * PLL #2 (0xD120..0xD12B): SDRAM / Video System PLL.
- * Live-verified stock values: 00 03 01 4a f4 02 00 2c 90 10 04 00.
  */
 static void video_pll2_init(void) {
     REG_PLL_RST  |= 0x02;
@@ -55,31 +55,27 @@ static void video_pll2_init(void) {
 }
 
 /*
- * PLL #3 / VPLL (0xD140..0xD156): Fractional Output Pixel Clock PLL.
- * Exact formula from stock 0x5085..0x51B6 (24 MHz reference):
- *   f_vco = 24 MHz * int_div = 2376 MHz (int_div = 99 = 0x63, frac = 0)
- *   post_div_idx = 3 (div 16) -> 148.50 MHz (1080p60 / 720p120)
- *   post_div_idx = 4 (div 32) ->  74.25 MHz (720p60)
+ * PLL #3 / VPLL (0xD140..0xD156): Fractional Video Clock PLL (24 MHz reference).
  */
 static __xdata uint8_t current_vpll_div = 0xFF;
 
 static void video_vpll_set(uint8_t post_div_idx) {
     if (post_div_idx == current_vpll_div) return;
 
-    /* Power down / gate VPLL before reconfiguring (stock 0xAB19(0)) */
+    /* Power down / gate VPLL before reconfiguring */
     XREG(0xD141) &= (uint8_t)~0x40;
     XREG(0xD140)  = (XREG(0xD140) & (uint8_t)~0x07) | 0x07;
     REG_PLL_GATE &= (uint8_t)~0x01;
     XREG(0xD141) &= (uint8_t)~0x02;
 
-    /* Integer multiplier = 115 (0x73), fractional = 0 -> ~60.0 fps @ 1080p with post_div=3, F006=3 */
+    /* Integer multiplier = 115 (0x73), fractional = 0 */
     XREG(0xD148)  = 0x73;
     XREG(0xD149)  = 0x00;
     XREG(0xD14A)  = 0x00;
     XREG(0xD14B)  = 0x00;
     XREG(0xD147) &= (uint8_t)~0x01; /* frac_en = 0 */
 
-    /* Loop filter / charge pump for 2.376 GHz VCO (stock 0xC891 entry 1) */
+    /* Loop filter / charge pump */
     XREG(0xD140)  = (XREG(0xD140) & 0x0F) | 0x20;
     XREG(0xD143)  = 0x02;
 
@@ -87,7 +83,7 @@ static void video_vpll_set(uint8_t post_div_idx) {
     XREG(0xD145)  = post_div_idx;
     XREG(0xD14F)  = 0x00;
 
-    /* Power up & ungate VPLL (stock 0xAB19(1), ~10 ms settle) */
+    /* Power up & ungate VPLL (~10 ms settle) */
     XREG(0xD140) &= (uint8_t)~0x07;
     for (uint8_t d = 0; d < 20u; d++) {
         delay_loops(2000);
@@ -96,7 +92,7 @@ static void video_vpll_set(uint8_t post_div_idx) {
     XREG(0xD141) |= 0x02;
     XREG(0xD150)  = 0x01; /* latch */
 
-    /* Wait for lock (stock 0xACB1: 0xD156 & 0x07 == 0x07) */
+    /* Wait for VPLL lock (0xD156 bits 2:0 == 0x07) */
     for (uint16_t t = 0; t < 50000u; t++) {
         if ((XREG(0xD156) & 0x07) == 0x07) break;
     }
@@ -127,7 +123,7 @@ static void video_configure_scaler(uint16_t out_w, uint16_t out_h) {
         mem_h = out_h;
     }
 
-    /* Pre-scaler (input -> SDRAM; filter config from stock 0xA164 / 0xA509) */
+    /* Pre-scaler (input -> SDRAM) */
     XREG(0xF601) = (in_w > mem_w) ? 0x4Bu : 0x47u;
     write_u16le(0xF602, pre_h);
     write_u16le(0xF604, in_w);
@@ -219,7 +215,7 @@ static void video_timing_configure(uint16_t width, uint16_t height, uint8_t is_1
     /* Sharpening & luma/chroma range-lift bypass (native low-latency tuning) */
     XREG(0xF6B0) = 0x00;
     XREG(0xF6B4) = 0x7A;
-    XREG(0xF6B5) = 0x00; /* stock 0x92F5 clears bit 1 */
+    XREG(0xF6B5) = 0x00; /* Clear bit 1 to disable range lift */
     XREG(0xF6BE) = 0x11;
     XREG(0xF6BF) = 0x11;
 
@@ -243,7 +239,7 @@ static void video_timing_configure(uint16_t width, uint16_t height, uint8_t is_1
 }
 
 static void video_bridge_reset(void) {
-    /* Flush & assert soft reset on video-to-USB bridge (stock 0x3908 + 0xB1B3) */
+    /* Flush & assert soft reset on video-to-USB bridge */
     XREG(0xF04D) &= (uint8_t)~0x60;
     XREG(0xF007) &= (uint8_t)~0x03;
     XREG(0xF04C) &= (uint8_t)~0x01;
@@ -253,7 +249,7 @@ static void video_bridge_reset(void) {
 }
 
 static void video_bridge_enable(void) {
-    /* Release video-to-USB bridge soft reset & enable YUY2 path (stock 0x399F + 0x3966) */
+    /* Release video-to-USB bridge soft reset & enable YUY2 path */
     XREG(0xF050) &= (uint8_t)~0x01;
     XREG(0xF00B) |= 0x80;
     XREG(0xF00C) |= 0x01;
@@ -263,12 +259,12 @@ static void video_bridge_enable(void) {
 }
 
 /*
- * SDRAM & FRC init (stock 0x62FF + 0x81F0 + 0xB0B4 + 0xAAE4 + 0x6A8E)
- * configured natively in single-buffer low-latency mode
- * (Buffer 1 = Buffer 0 = 0x000000..0x0FFFFF, saving ~17 ms latency).
+ * SDRAM & Frame Rate Converter (FRC) initialization, configured natively in
+ * single-buffer low-latency mode (Buffer 1 = Buffer 0 = 0x000000..0x0FFFFF,
+ * saving ~17 ms end-to-end latency).
  */
 static void video_sdram_frc_init(void) {
-    /* 1. Set SDRAM clock divider before releasing SDRAM reset (stock 0x62FF..0x6318) */
+    /* 1. Set SDRAM clock divider before releasing SDRAM reset */
     XREG(0xF00B) &= (uint8_t)~0x40;
     XREG(0xF014)  = 0x33;
     XREG(0xF015)  = (XREG(0xF015) & (uint8_t)~0x01) | 0x16;
@@ -277,7 +273,7 @@ static void video_sdram_frc_init(void) {
     XREG(0xF00B) |= 0x40;
     XREG(0xF014)  = 0x23;
 
-    /* 2. SDRAM controller timing (stock 0x81F0(0, 2)) */
+    /* 2. SDRAM controller timing */
     XREG(0xF5EA) &= (uint8_t)~0x06;
     XREG(0xF5E5)  = 0x51;
     XREG(0xF508) &= (uint8_t)~0x70;
@@ -286,7 +282,7 @@ static void video_sdram_frc_init(void) {
     XREG(0xF510)  = 0x19;
     XREG(0xF514) &= (uint8_t)~0x02;
 
-    /* 3. Power up SDRAM & release refresh/write inhibit (stock 0xB0B4(1) + F5C1=0) */
+    /* 3. Power up SDRAM & release refresh/write inhibit */
     XREG(0xF5ED) |= 0x01;
     for (uint8_t d = 0; d < 20u; d++) {
         delay_loops(2000);
@@ -294,16 +290,16 @@ static void video_sdram_frc_init(void) {
     XREG(0xF5CF) &= (uint8_t)~0x20;
     XREG(0xF5C1)  = 0x00;
 
-    /* 4. Run SDRAM auto-calibration (stock 0xAAE4) */
+    /* 4. Run SDRAM auto-calibration BIST */
     XREG(0xF5E0)  = 0x80;
     XREG(0xF5E0)  = 0x81;
     for (uint8_t d = 0; d < 25u; d++) {
         delay_loops(2000);
     }
     XREG(0xF5E0)  = 0x00;
-    XREG(0xF5C0) |= 0x01; /* Clear BIST status bit (W1C, stock 0xBD64) */
+    XREG(0xF5C0) |= 0x01; /* Clear BIST status bit (W1C) */
 
-    /* 5. FRC memory map (stock 0x6A8E, single-buffer low-latency) */
+    /* 5. FRC memory map (single-buffer low-latency) */
     XREG(0xF583)  = 0x10;
     XREG(0xF58C)  = 0x25;
     XREG(0xF056) |= 0x01;
@@ -326,7 +322,7 @@ static void video_sdram_frc_init(void) {
 
     XREG(0xF581) |= 0x21;
     XREG(0xF58B) |= 0x80;
-    XREG(0xF500) |= 0x01; /* Trigger SDRAM init once (stock 0x731A) */
+    XREG(0xF500) |= 0x01; /* Trigger SDRAM init once */
 }
 
 void video_init(void) {
@@ -374,9 +370,9 @@ void video_init(void) {
 }
 
 void video_watchdog_poll(void) {
-    /* Stock 0x60B4..0x60E3: while streaming, 0xF620 bit 0 must self-clear on each
-     * output VSYNC. If it stayed set since the last poll (~100 ms), the video-to-USB
-     * bridge FIFO stalled (e.g. during HDMI hot-unplug) -> pulse bridge reset (0xB1B0). */
+    /* While streaming, 0xF620 bit 0 self-clears on each output VSYNC.
+     * If it stayed set since the last poll (~100 ms), the video-to-USB
+     * bridge FIFO stalled (e.g. during HDMI hot-unplug) -> pulse bridge reset. */
     if (!video_streaming) return;
     if (XREG(0xF620) & 0x01u) {
         video_bridge_reset();
@@ -389,7 +385,7 @@ void video_watchdog_poll(void) {
 void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval_100ns) {
     uint8_t is_120hz = (width == 1280u && frame_interval_100ns <= 100000uL) ? 1u : 0u;
 
-    /* 0. Reset video-to-USB bridge FIFO cleanly before starting new stream (stock 0xB1B0) */
+    /* 0. Reset video-to-USB bridge FIFO cleanly before starting new stream */
     XREG(0xF120) = 0x80;
     video_bridge_reset();
     delay_loops(500);

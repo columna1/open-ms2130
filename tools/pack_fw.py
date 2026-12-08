@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Pack Intel HEX (.ihx) or raw 8051 binary into MS2130 SPI flash format (3C C3)."""
 import argparse
 import struct
@@ -58,7 +59,7 @@ def pack_image(code: bytes) -> bytes:
     hdr[1] = 0xC3
     hdr[2] = (len(code) >> 8) & 0xFF
     hdr[3] = len(code) & 0xFF
-    # Standard MS2130 boot flags at 0x08..0x0B (matches stock dumps)
+    # MS2130 ROM bootloader flags at 0x08..0x0B
     hdr[8] = 0x80
     hdr[9] = 0x00
     hdr[10] = 0x00

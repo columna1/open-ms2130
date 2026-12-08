@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 #ifndef UVC_H
 #define UVC_H
 

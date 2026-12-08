@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 #ifndef DWC3_H
 #define DWC3_H
 
@@ -50,7 +51,7 @@
 #define DWC3_TRBCTL_ISOCHRONOUS_FIRST (6uL << 4)
 #define DWC3_TRBCTL_LINK            (8uL << 4)
 
-/* MS2130 DWC3 DMA RAM map (verified from 0x9D56 / 0xBB09 / 0xB27D / 0x31BC) */
+/* MS2130 DWC3 DMA SRAM map (64 KB) */
 #define DWC3_DMA_AUDIO_BUF  0xF000u  /* 1 KB Audio Isoch IN ping-pong buffer (0xF000 & 0xF200) */
 #define DWC3_DMA_EP0_TRB    0xF800u  /* 16-byte EP0 TRB */
 #define DWC3_DMA_BULK_TRB   0xF830u  /* 48-byte Bulk IN EP 0x83 circular 3-TRB ring */

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 #ifndef HDMIRX_H
 #define HDMIRX_H
 

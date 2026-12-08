@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 #include "usb_hid.h"
 #include "dwc3.h"
 #include "ms2130_regs.h"
@@ -6,12 +7,12 @@
 #include "audio.h"
 
 /*
- * Stage 1 USB 2.0/3.0 UVC 1.1 + ms213x_flash-compatible HID firmware.
+ * USB 2.0/3.0 EP0 control engine, DWC3 event dispatcher, and HID flash/register server.
  *
  * Enumerates as VID 0x345F PID 0x2130 with:
- *   IF 0..1: UVC 1.1 Video Control + Video Streaming (YUY2 1080p60 / 720p120, Bulk EP 0x83)
- *   IF 2..3: Placeholders (reserved for UAC Audio)
- *   IF 4:    HID vendor interface (ms213x_flash / ms2130_reg)
+ *   IF 0..1: UVC 1.10 Video Control + Video Streaming (YUY2 1080p60 / 720p120, Bulk EP 0x83)
+ *   IF 2..3: UAC 1.0 Audio Control + Audio Streaming (48 kHz 16-bit stereo, Isoch EP 0x82)
+ *   IF 4:    HID vendor interface (ms213x_flash / register access)
  */
 
 /* --- USB Descriptors (stored in 8051 CODE flash) --- */
@@ -495,7 +496,7 @@ static void handle_dwc3_event(uint32_t ev) {
         }
 
         if (ep == 7u) {
-            if (ev_type == 7u) { /* EPCMDCMPLT (stock 0x770D: DEPENDXFER finished) */
+            if (ev_type == 7u) { /* EPCMDCMPLT: async DEPENDXFER finished */
                 uint8_t cmd_type = (uint8_t)((ev >> 24) & 0x0Fu);
                 if (cmd_type == (uint8_t)DWC3_DEPCMD_ENDTRANSFER) {
                     dwc3_ep_bulk_in_on_cmd_complete(3u);
@@ -506,7 +507,7 @@ static void handle_dwc3_event(uint32_t ev) {
                         uvc_on_ep7_cmd_complete();
                     }
                 }
-            } else if (ev_type == 3u) { /* XFERNOTREADY on Bulk IN EP 0x83 (stock 0xA6EC) */
+            } else if (ev_type == 3u) { /* XFERNOTREADY on Bulk IN EP 0x83 */
                 if (dwc3_ep_bulk_in_is_ending()) {
                     ep7_start_pending = 1u;
                 } else {

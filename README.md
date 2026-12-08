@@ -1,20 +1,31 @@
 # open-ms2130
 
-100% open-source 8051 C firmware and hardware register reference for MacroSilicon / UltraSemi **MS2130** USB 3.0 HDMI capture sticks, written from scratch with SDCC.
+Open-source 8051 C firmware and hardware register reference for MacroSilicon / UltraSemi **MS2130** USB 3.0 HDMI capture sticks, written from scratch with SDCC.
+
+> [!WARNING]
+> **Always back up your existing SPI flash before flashing:** `ms213x_flash -r backup.bin`.
+> Flashing custom firmware is at your own risk. While `open-ms2130` initializes the USB HID flasher before video/HDMI so updates stay over USB 3.0, a bad or interrupted flash requires an external SPI programmer (e.g. CH341A + SOIC8 clip) to recover.
 
 ## Hardware-Verified Capabilities
-- **USB 3.0 SuperSpeed UVC 1.10 (`345f:2130`)**: Uncompressed YUY2 Bulk streaming on EP `0x83` via the MS2130 hardware video packetizer (`0xF120`–`0xF12F`) and Synopsys DWC3 circular 3-TRB DMA ring (**0% 8051 CPU usage** during streaming).
+- **USB 3.0 SuperSpeed UVC 1.10 (`345f:2130`)**: Uncompressed YUY2 Bulk streaming on EP `0x83` via the MS2130 hardware video packetizer (`0xF120`–`0xF12F`) and Synopsys DWC3 circular 3-TRB DMA ring (**0% 8051 CPU usage** during live video streaming).
 - **USB UAC 1.0 HDMI Audio**: 48 kHz 16-bit stereo LPCM Isochronous IN streaming on EP `0x82` (IF 2 Audio Control with Master Mute + IF 3 Audio Streaming Alt 0/1) via the `0xF100`–`0xF109` hardware audio packetizer and automatic HDMI ACR (`N`/`CTS`) sample-rate detection + hardware ASRC (`0xF841`–`0xF847`), running simultaneously with 1080p60/720p120 video at **0% 8051 CPU usage**.
-- **Live HDMI RX Capture & Animated `NO SIGNAL` Indicator**: Open-source 256-byte EDID (`1080p60`, `720p60`, `720p120`), Synopsys DWC HDMI RX + Gen3 TMDS PHY lock with clean hot-unplug/replug recovery, and a crisp firmware-rendered **`NO SIGNAL`** screen with a live animated status bar in DWC3 SRAM whenever HDMI is disconnected (seamlessly hands over to hardware DMA on exact frame boundaries when HDMI locks).
+- **Live HDMI RX Capture & Animated `NO SIGNAL` Screen**:
+  - Open-source 256-byte EDID (`1080p60`, `720p60`, `720p120`), Synopsys DWC HDMI RX + Gen3 TMDS PHY lock, and clean hot-unplug/replug recovery.
+  - Firmware-rendered **`NO SIGNAL`** screen with a subtle animated status indicator stored in DWC3 SRAM whenever HDMI is disconnected (switches seamlessly to/from live HDMI hardware DMA on exact frame boundaries).
 - **Supported UVC Modes & Hardware Scaling**:
-  - `1920×1080` @ `60` / `50` / `30` fps (verified `60.01 fps`, 248 MB/s, **34 ms** end-to-end latency in `llmon`)
+  - `1920×1080` @ `60` / `50` / `30` fps (verified `60.01 fps`, 248 MB/s)
   - `1280×720` @ `120` / `60` / `50` / `30` fps (verified `119.99 fps` & `59.99 fps`)
   - Automatic hardware pre-scaler (downscale, e.g. 1080p HDMI → 720p120 UVC) and post-scaler (upscale, e.g. 720p HDMI → 1080p60 UVC), updated live on HDMI resolution changes.
 - **Native Low-Latency Tuning Out of the Box**:
   - Single-buffer SDRAM FRC mode (`0xF596=0x00, 0xF589=0x0F`, saving ~17 ms end-to-end latency)
   - Sharpening and luma/chroma range-lift bypassed (`0xF6B0=0x00, 0xF6BE=0x11, 0xF6BF=0x11`)
-  - Exact 60.01 Hz / 67.51 kHz line-rate matched output timing at 1080p60
-- **Always USB-Reflashable**: Full `ms213x_flash` / `ms2130_reg` HID vendor protocol on Interface 4 (`0xB5`/`0xB6`/`0xC5`/`0xC6`/`0xF7`/`0xF8`/`0xFE`), initialized before video/HDMI so firmware updates always stay over USB 3.0.
+  - Exact 60.01 Hz / 67.51 kHz line-rate matched output timing at 1080p60 (~34 ms end-to-end glass-to-glass latency measured in low-latency viewers)
+- **Always USB-Reflashable**: Full [`ms213x_flash`](https://github.com/steve-m/ms213x_flash)-compatible HID vendor protocol on Interface 4 (`0xB5`/`0xB6`/`0xC5`/`0xC6`/`0xF7`/`0xF8`/`0xFE`), initialized before video/HDMI so firmware updates stay over USB 3.0.
+
+## Supported Hardware & Current Scope
+- **Tested on:** MS2130 USB 3.0 HDMI capture sticks (standard 25-series SPI NOR flash, USB 3.0 SuperSpeed & USB 2.0 High-Speed).
+- **Not yet tested on:** MS2130S / MS2131 / MS2131S variants (different loop-through/GPIO wiring — back up flash first before experimenting).
+- **Current scope:** Uncompressed YUY2 output (`1920×1080` and `1280×720`) and 48 kHz 16-bit stereo PCM audio (other HDMI sample rates are resampled to 48 kHz by the hardware ASRC). MJPEG and UVC Processing Unit controls (brightness/contrast/hue/saturation) are not implemented yet.
 
 ## Toolchain
 Install **SDCC** (Small Device C Compiler) and Python 3:
@@ -30,24 +41,30 @@ sudo apt install sdcc python3
 ```bash
 make
 ```
-Compiles the 8051 C firmware (~23.5 KB) with `sdcc` and packs `build/open_ms2130.bin` in the MS2130 `3C C3` flash image format with verified header and code checksums.
+Compiles the 8051 C firmware (~23.5 KB) with `sdcc` and packs `build/open_ms2130.bin` in the MS2130 `3C C3` flash image format with verified header and code checksums (`make verify` re-checks an existing image).
 
-Flash over USB 3.0 using [`ms213x_flash`](https://github.com/steve-m/ms213x_flash) (always back up your stock flash first with `-r backup.bin`):
+Back up your existing firmware and flash over USB 3.0 using [`ms213x_flash`](https://github.com/steve-m/ms213x_flash):
 ```bash
-ms213x_flash -w build/open_ms2130.bin
+ms213x_flash -r backup.bin
+make flash   # or: ms213x_flash -w build/open_ms2130.bin
 ```
 Unplug and replug the stick to boot the new firmware.
 
 ## Repository Layout
-- `src/main.c` — Boot sequence and non-blocking USB + HDMI poll loop
+- `src/main.c` — Safe-boot initialization order and non-blocking USB + HDMI poll loop
 - `src/spi_flash.c` / `.h` — Hardware SPI NOR flash controller (`SFR 0xC7`–`0xCA`, `P2.2`)
-- `src/dwc3.c` / `.h` — Synopsys DWC3 USB 3.0 core driver & async `DEPENDXFER` state machine
+- `src/dwc3.c` / `.h` — Synopsys DWC3 USB 3.0/2.0 core driver & async `DEPENDXFER` state machine
 - `src/usb_hid.c` / `.h` — USB 3.0/2.0 enumeration, EP0 control engine, HID flasher/register server
-- `src/uvc.c` / `.h` — UVC 1.10 descriptors and `VS_PROBE`/`VS_COMMIT` negotiation
+- `src/uvc.c` / `.h` — UVC 1.10 / UAC 1.0 descriptors, `VS_PROBE`/`VS_COMMIT`, live ↔ no-signal switching
 - `src/video.c` / `.h` — PLL2/VPLL, SDRAM auto-calibration & single-buffer FRC, hardware scaler, timing generator, `0xF12x` packetizer
 - `src/nosig.c` / `.h` — Pre-rendered DWC3 SRAM **`NO SIGNAL`** screen with animated live indicator & clean EOF handover to hardware DMA
 - `src/audio.c` / `.h` — HDMI RX audio extraction, ACR sample-rate detection, `0xF84x` hardware ASRC & `0xF10x` Isoch IN audio packetizer
-- `src/hdmirx.c` / `.h` — Open-source EDID, Synopsys DWC HDMI RX, Gen3 TMDS PHY I2C lock & resolution detection
+- `src/hdmirx.c` / `.h` — Open-source EDID, Synopsys DWC HDMI RX, Gen3 TMDS PHY I2C lock & hot-plug detection
 - `src/ms2130_regs.h` — MS2130 SFR & XDATA register definitions
 - `tools/pack_fw.py` — Packs Intel HEX into MS2130 `3C C3` flash image and verifies checksums
 - `docs/registers.md` — Hardware-verified MS2130 register map and architecture notes
+
+## Disclaimer & License
+`open-ms2130` is an independent open-source project and is **not affiliated with, endorsed by, or associated with MacroSilicon or UltraSemi**. USB VID:PID `345f:2130` is used strictly for compatibility with existing MS2130 hardware, OS UVC/UAC drivers, and `ms213x_flash`.
+
+Released under the **MIT License** — see [LICENSE](LICENSE). Built with [SDCC](https://sdcc.sourceforge.net/) and tested with [`ms213x_flash`](https://github.com/steve-m/ms213x_flash).
