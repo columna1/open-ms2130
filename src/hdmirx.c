@@ -370,8 +370,9 @@ void hdmirx_poll(void) {
     if (++hdmi_poll_div < 4000u) return;
     hdmi_poll_div = 0u;
 
-    /* Check video-to-USB bridge watchdog */
+    /* Check video-to-USB bridge & audio Isoch EP watchdogs */
     video_watchdog_poll();
+    audio_watchdog_poll();
 
     has_5v   = (uint8_t)((dwc_hdmi_read32(HDMI_SETUP_CTRL) >> 24) & 0x0FuL);
     ckm      = dwc_hdmi_read32(HDMI_CKM_RESULT);

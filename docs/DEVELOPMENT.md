@@ -1,0 +1,146 @@
+# Developing, Debugging & Testing `open-ms2130`
+
+This guide documents the complete workflow, tools, live-register debugging techniques, and verification recipes used to develop and test `open-ms2130` on live MacroSilicon **MS2130** silicon.
+
+---
+
+## 1. Prerequisites & Tools
+
+### Required Toolchain
+- **SDCC** (`sdcc >= 4.2`) — 8051 C compiler (`--model-large`)
+- **Python 3** — used by `tools/pack_fw.py` and test scripts
+- **[`ms213x_flash`](https://github.com/steve-m/ms213x_flash)** — USB HID SPI NOR flasher (`ms213x_flash -r` / `-w`)
+
+### Recommended Linux Testing & Debug Tools
+- **`v4l2-ctl`** (`v4l-utils`) — UVC format/control inspection, frame-rate & `bytesused` verification
+- **`ffmpeg`** — MJPEG bitstream validation (`-v warning -f null -`) and PNG frame dumps
+- **`arecord`** (`alsa-utils`) — UAC 1.0 audio capture & dropout/silence checking
+- **`edid-decode`** — strict verification of the 256-byte HDMI EDID block in `src/hdmirx.c`
+- **USB HID Register Tool** (any 8-byte feature-report client talking to HID Interface 4 Report ID 1 using `0xB5`/`0xB6`/`0xC5`/`0xC6` — see [docs/registers.md](registers.md))
+
+---
+
+## 2. Build, Memory Budget & Safety Rules
+
+### Building & Verifying the Image
+```bash
+make clean all
+```
+This compiles all `src/*.c` modules with SDCC, links `build/open_ms2130.ihx`, packs `build/open_ms2130.bin` with the `3C C3` header and checksums, and runs `tools/pack_fw.py --verify`.
+
+### Checking the 8051 Memory Map (`build/open_ms2130.mem`)
+Always inspect `build/open_ms2130.mem` after significant changes:
+- **Internal RAM / Stack:** Keep `Stack starts at:` well below `0x80` (ideally `>= 120 bytes` available; currently `~177 bytes`). Because `--model-large` places variables in XDATA, keep large temporaries and 32-bit intermediates in `static __xdata` rather than function-local stack variables.
+- **External RAM (XDATA):** `0x1000..0x1FFF` (`4096 B` max).
+- **ROM / Flash:** `0x0000..0xFBFF` (`64512 B` max; leave headroom below `0xFC00`).
+- **SDCC 8051 Non-Reentrancy:** Functions in SDCC are **not reentrant** by default. Never call `usb_hid_poll()` recursively from inside a DWC3 event callback (guarded by `in_usb_poll`), and mask interrupts (`EA = 0`) around 4-byte DWC3 SFR bridge accesses and `0xF800`–`0xF827` JPEG encoder programming.
+
+### Safe Flashing Rules
+1. **Always keep a clean stock backup:** `ms213x_flash -r stock_backup.bin` before your first flash.
+2. **Close all video/audio capture apps** (`llmon`, OBS, `ffplay`, `v4l2-ctl`, etc.) before running `ms213x_flash`. Active bulk/isoch traffic can cause SPI erase/write timeouts.
+3. **Flash & replug:**
+   ```bash
+   ms213x_flash -w build/open_ms2130.bin
+   ```
+   *(Note: `ms213x_flash` prints `Successfully written and verified flash` and exits with status `8` on success in some versions.)* Unplug and replug the stick to boot the new SPI image.
+4. **Keep HID alive first:** `main.c` initializes `spi_flash_init()` and `usb_hid_init()` *before* video/HDMI so USB reflashing always survives video/HDMI bugs. If a flash is interrupted mid-erase, replugging drops the chip into the MS2130 mask ROM bootloader, which `ms213x_flash` can still reflash. Keep a CH341A + SOIC8 clip only as a last-resort backup.
+
+---
+
+## 3. Live Debugging Over USB HID (No Reflash Needed)
+
+Because Interface 4 stays active even while video/audio are streaming (or stalled!), you can read and write any XDATA register (`0xB5`/`0xB6`) or 8051 SFR (`0xC5`/`0xC6`) in real time to isolate faults before touching firmware code.
+
+### Key Live-Debug Registers
+
+| Subsystem | Registers | Healthy Live State | What to Check When Broken |
+| :--- | :--- | :--- | :--- |
+| **Output Pixel Clock & VPLL** | `0xF006`, `0xD145`, `0xD148..0xD14B`, `0xD156` | `0xD156 == 0x07` (locked); `VPLL == 2 × (480 MHz / (0xF006 + 1))` (`D145=2/3/4` for `F006=0x02/0x05/0x0B`) | If `0xD156 != 0x07`, VPLL failed to lock. If `VPLL != 2 × pclk`, MJPEG will squish vertically or slip MCUs. |
+| **Output VSYNC / Timing Gen** | `0xF620`, `0xF622..0xF625` | Writing `0xF620 = 0x01` self-clears to `0x00` within `16.7 ms` (60 Hz) | If `0xF620` stays `0x01` after `50 ms`, the output timing generator or bridge clock is stopped. |
+| **Video Bridge & Format Mux** | `0xF04C`, `0xF04D`, `0xF007`, `0xF050`, `0xF00B`, `0xF00C` | Streaming YUY2: `F04C=0x01`, `F04D=0x60`, `F007=0x03`, `F050=0x00`, `F00B=0xFF`, `F00C=0x01`. Streaming MJPEG: `F04C=0x03`. | `F04C` bit 1 (`0x02`) selects MJPEG vs YUY2 and **must** be set before `0xF120 = 0x89`. |
+| **Video Packetizer (`0xF12x`)** | `0xF120..0xF12F` | Streaming: `F120=0x89`, `F121=0x07`, `F124..F127=00 F0 00 78`, `F128..F129=30 F8`, `F12A=0x00`, `F12C=0x0C` | Idle/stopped: `F120=0x80`. If streaming has `F120=0x89` and `F620` clears, but host sees `0 fps`, EP 7 / `0xF120` is deadlocked. |
+| **Built-In Test Patterns** | `0xF6E9`, `0xF6EA` | `F6E9=0x00` (live HDMI) | Write `F6EA=0x01; F6E9=0x01` (color bars) or `F6EA=0x05; F6E9=0x01` (grid) live to separate HDMI RX issues from output/MJPEG/USB issues. |
+| **HDMI RX Lock & Timing** | `0xE088`, `0xE09C`, `0xE14E..0xE171`, `0xE160..0xE163` | `E088 & 0x07 == 0x07` (H/V/DE locked), `E160` = 24 MHz ticks per frame (`400000` @ 60 Hz) | Check `E14E`/`E150` (`Htotal`/`Hactive`) and `E168`/`E170` (`Vactive`/`Vtotal`) when debugging new input resolutions. |
+| **HDMI Audio & Packetizer** | `0xE25C..0xE25D`, `0xE260`, `0xF100`, `0xE390`, `0xE394` | Active audio: `F100=0x05`, `E25C ≈ 0x0100` (half-full FIFO), `E260` bits 10:1 = `0` (unmuted) | `E25C >= 0x01F0` indicates latched HDMI audio FIFO overflow (requires muted FIFO reset pulse on `0xE240`/`0xFC3B`). |
+
+### Live-Poking Tip
+You can test register hypotheses (e.g. VPLL dividers, `0xF039` CSC bits, `0xF6E9`/`0xF6EA` patterns, `0xF62E..0xF651` active windows) directly via HID writes *without* reflashing, then bake verified values into C once confirmed on silicon.
+
+---
+
+## 4. Verification & Stress-Test Suite
+
+### 1. Inspect Enumerated Formats & Controls
+```bash
+v4l2-ctl -d /dev/video0 --list-formats-ext
+v4l2-ctl -d /dev/video0 --list-ctrls
+```
+Verify both `YUYV` and `MJPG` enumerate at `1920×1080`, `1280×720`, `1024×768`, and `640×480`, and Processing Unit controls (`brightness`, `contrast`, `saturation`, `hue`, `backlight_compensation`) are present.
+
+### 2. Verify Steady-State FPS, Payload Size & Zero Errors
+```bash
+v4l2-ctl -d /dev/video0 --set-fmt-video=width=1920,height=1080,pixelformat=YUYV --set-parm=60
+v4l2-ctl -d /dev/video0 --stream-mmap=4 --stream-count=60 --verbose
+```
+Check that:
+- `bytesused` is exact (`4147200` for 1080p YUYV, `1843200` for 720p, `1572864` for 1024×768, `614400` for 640×480).
+- `delta` is stable (`~16.67 ms` @ 60 Hz, `~8.33 ms` @ 120 Hz) with zero `(error` flags.
+
+### 3. Validate MJPEG Bitstream Integrity (SOI/EOI & Zero Decode Errors)
+Capture 30 MJPEG frames and verify every JPEG frame decodes with zero `ffmpeg` warnings/errors:
+```bash
+v4l2-ctl -d /dev/video0 --set-fmt-video=width=1920,height=1080,pixelformat=MJPG --set-parm=60
+v4l2-ctl -d /dev/video0 --stream-mmap=4 --stream-count=30 --stream-to=/tmp/test.mjpg
+python3 -c '
+import subprocess
+buf = open("/tmp/test.mjpg", "rb").read()
+parts = buf.split(b"\xff\xd8\xff\xdb")[1:]
+clean = 0
+for i, p in enumerate(parts):
+    jpg = b"\xff\xd8\xff\xdb" + p
+    e = jpg.find(b"\xff\xd9")
+    if e != -1: jpg = jpg[:e+2]
+    open("/tmp/f.jpg", "wb").write(jpg)
+    r = subprocess.run(["ffmpeg", "-y", "-v", "warning", "-i", "/tmp/f.jpg", "-f", "null", "-"],
+                       capture_output=True, text=True)
+    if not r.stderr.strip(): clean += 1
+    else: print(f"frame {i} ({len(jpg)} B): {r.stderr.strip()}")
+print(f"SOIs={len(parts)}/30, CLEAN={clean}/{len(parts)}")
+'
+```
+Decode a frame to PNG (`ffmpeg -y -i /tmp/f.jpg /tmp/check.png`) and visually inspect for pillarboxing/letterboxing, aspect ratio, color accuracy, and sharpness.
+
+### 4. Stress-Test `MJPG ↔ YUYV` & Multi-Resolution Mode Switching
+Always test rapid back-to-back switching across formats and resolutions (`1080p60 MJPG ↔ 1080p60 YUYV`, `720p60 MJPG ↔ 720p120 YUYV`, `1024×768`, `640×480`), plus live `backlight_compensation=0/1` toggling:
+```bash
+v4l2-ctl -d /dev/video0 -c backlight_compensation=0
+v4l2-ctl -d /dev/video0 -c backlight_compensation=1
+```
+
+### 5. Verify UAC Audio Continuity (Simultaneous with Video)
+Find the `open-ms2130` ALSA capture card with `arecord -l`, then record while streaming video and switching modes:
+```bash
+arecord -D plughw:<CARD>,0 -f S16_LE -r 48000 -c 2 -d 5 /tmp/test_audio.wav
+```
+Check 10 ms chunks (`1920 B` each) for unexpected all-zero silent dropouts or clipping.
+
+### 6. Validate EDID Changes
+Whenever editing `edid_256` in `src/hdmirx.c`, dump the 256-byte array and run:
+```bash
+edid-decode /tmp/edid.bin
+```
+Require **0 errors and 0 warnings** (including both block 0 and block 1 checksums and CEA-861 DTD offsets).
+
+---
+
+## 5. Common Failure Signatures & Triage
+
+| Symptom | Likely Root Cause | Where to Look |
+| :--- | :--- | :--- |
+| **0 fps / black screen after mode switch** | `0xF120` / DWC3 EP 7 deadlock or `0xF620` VSYNC stall | Read `0xF620` (write `1`, re-read after 50 ms), `0xF120`, `0xF04C`. Check `video_watchdog_poll()` and `uvc_on_video_stall()`. |
+| **MJPEG 2× vertical squish or 5 JPEGs/frame** | `VPLL` not running at `2 × output_pixel_clock` (e.g. `172 MHz` for `160 MHz` 1080p60) | Read `0xF006`, `0xD145`, `0xD148..0xD14B`, `0xD156`. Ensure `video_apply_pixel_clock()` sets VPLL = `960 MHz / (F006 + 1)`. |
+| **MJPEG crisp top half, green/slipped bottom half** | `VPLL` slightly off `2.000×` or `0xF80A..0xF80B` MCU count wrong | Verify fractional VPLL (`2560 MHz` VCO) and `mcu_m1 = (w * h) / 128 - 1`. |
+| **MJPEG colors look washed out** | MS2130 outputs BT.601 limited-range YCbCr (`16..235`); viewer decoded as full-range `0..255` or double-compressed `YUVJ422P → YUV420P` | Measure raw Y percentiles with `ffmpeg -pix_fmt yuv422p`; ensure viewer does not double-compress range. |
+| **`v4l2-ctl` control returns `Broken pipe` (EPIPE)** | EP0 STALL — control selector missing from `UVC_SET_CUR` / `UVC_GET_*` whitelist | Check `src/usb_hid.c` `USB_IF_UVC_VC` handler and `src/uvc.c` `uvc_pu_get()`/`uvc_pu_set()`. |
+| **Audio silent or clicking after HDMI mode switch** | Latched HDMI audio FIFO overflow (`0xE25C >= 0x01F0`) or DWC3 Isoch EP 5 Bus Expiry | Check `0xE25C`, `0xF100`, `audio_poll_rate()`, and `dwc3_ep_isoch_in_kick_hw_ring()`. |
+| **Wide input (`1440p60` / `4K30`) garbled/rolling** | Exceeds MS2130 pre-scaler/SDRAM write rate (`~160 Mpx/s`) | Ensure `0xF038` bit 5 is set and `mem_w <= in_w / 2` (`pre_h >= 2.0x`) in `video_configure_scaler()`. |

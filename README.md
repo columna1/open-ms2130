@@ -7,15 +7,14 @@ Open-source 8051 C firmware and hardware register reference for MacroSilicon / U
 > Flashing custom firmware is at your own risk. While `open-ms2130` initializes the USB HID flasher before video/HDMI so updates stay over USB 3.0, a bad or interrupted flash requires an external SPI programmer (e.g. CH341A + SOIC8 clip) to recover.
 
 ## Hardware-Verified Capabilities
-- **USB 3.0 SuperSpeed UVC 1.10 (`345f:2130`)**: Uncompressed YUY2 Bulk streaming on EP `0x83` via the MS2130 hardware video packetizer (`0xF120`–`0xF12F`) and Synopsys DWC3 circular 3-TRB DMA ring (**0% 8051 CPU usage** during live video streaming).
+- **USB 3.0 SuperSpeed & USB 2.0 High-Speed UVC 1.10 (`345f:2130`)**: Both uncompressed **YUY2** and hardware-encoded **MJPEG** (`0xF800`–`0xF827`, baseline YUV 4:2:2, ITU-T T.81 Q=75) Bulk streaming on EP `0x83` via the MS2130 hardware video packetizer (`0xF120`–`0xF12F`) and Synopsys DWC3 circular 3-TRB DMA ring (**0% 8051 CPU usage** during live video streaming).
 - **USB UAC 1.0 HDMI Audio**: 48 kHz 16-bit stereo LPCM Isochronous IN streaming on EP `0x82` (IF 2 Audio Control with Master Mute + IF 3 Audio Streaming Alt 0/1) via the `0xF100`–`0xF109` hardware audio packetizer and automatic HDMI ACR (`N`/`CTS`) sample-rate detection + hardware ASRC (`0xF841`–`0xF847`), running simultaneously with 1080p60/720p120 video at **0% 8051 CPU usage**.
 - **Live HDMI RX Capture & Animated `NO SIGNAL` Screen**:
   - Open-source 256-byte EDID (`640×480`, `480p`, `576p`, `800×600`, `1024×768`, `720p60/120`, `1280×800`, `1280×1024`, `1440×900`, `1600×900`, `1080p24/30/50/60`, `2560×1440@60`, `3840×2160@30`), Synopsys DWC HDMI RX + multi-band Gen3 TMDS PHY lock, live HDMI AVI InfoFrame color-space auto-CSC (`RGB` / `YCbCr 4:4:4` / `4:2:2` / `4:2:0` + DVI fallback), and clean hot-unplug/replug recovery.
   - Firmware-rendered **`NO SIGNAL`** screen with a subtle animated status indicator stored in DWC3 SRAM whenever HDMI is disconnected (switches seamlessly to/from live HDMI hardware DMA on exact frame boundaries).
 - **Supported UVC Modes & Hardware Scaling**:
-  - `1920×1080` @ `60` / `50` / `30` fps (verified `60.01 fps`, 248 MB/s)
-  - `1280×720` @ `120` / `60` / `50` / `30` fps (verified `119.99 fps` & `59.99 fps`)
-  - `1024×768` @ `60` / `30` fps and `640×480` @ `60` / `30` fps (native 4:3 YUY2 modes)
+  - **YUY2**: `1920×1080` @ `60`/`50`/`30` fps (248 MB/s), `1280×720` @ `120`/`60`/`50`/`30` fps, `1024×768` @ `60`/`30` fps, and `640×480` @ `60`/`30` fps
+  - **Hardware MJPEG**: `1920×1080` @ `60`/`50`/`30` fps (~12–15 MB/s — USB 2.0 High-Speed friendly), `1280×720` @ `60`/`50`/`30` fps, `1024×768` @ `60`/`30` fps, and `640×480` @ `60`/`30` fps
   - Automatic hardware pre-scaler (downscale, e.g. `4K30` / `1440p60` → `1080p`, `1080p` → `720p120`) and post-scaler (upscale, e.g. `480p` / `720p` → `1080p60`), with hardware aspect-ratio pillarboxing/letterboxing (`0xF62E`/`0xF646` inside `0xF63A`) and live stretch toggle via UVC Backlight Compensation (`0` = Stretch, `1` = Pillarbox/Letterbox).
 - **UVC 1.10 Processing Unit Controls**: Live hardware Brightness (`-128..127`), Contrast (`0..255`), Saturation (`0..255`), Hue (`-128..127`), and Backlight Compensation (`0..1` = Stretch / Aspect-Ratio Pillarbox) via standard V4L2/OBS/UVC controls, with automatic per-stage BCSH bypass (`0xF6BE`/`0xF6BF`) preserving bit-exact full-range passthrough when neutral.
 - **Native Low-Latency Tuning & Exact Frame-Rate Matching Out of the Box**:
@@ -27,7 +26,7 @@ Open-source 8051 C firmware and hardware register reference for MacroSilicon / U
 ## Supported Hardware & Current Scope
 - **Tested on:** MS2130 USB 3.0 HDMI capture sticks (standard 25-series SPI NOR flash, USB 3.0 SuperSpeed & USB 2.0 High-Speed).
 - **Not yet tested on:** MS2130S / MS2131 / MS2131S variants (different loop-through/GPIO wiring — back up flash first before experimenting).
-- **Current scope:** Uncompressed YUY2 output (`1920×1080` and `1280×720`, scaling HDMI inputs from `640×480` up to `3840×2160@30`) and 48 kHz 16-bit stereo PCM audio (other HDMI sample rates are resampled to 48 kHz by the hardware ASRC). USB 2.0 MJPEG, 4:3 pillarboxing, idle power reduction, and additional improvements are planned — see [ROADMAP.md](ROADMAP.md).
+- **Current scope:** Uncompressed YUY2 and hardware-encoded MJPEG output (`1920×1080`, `1280×720`, `1024×768`, `640×480`, scaling HDMI inputs from `640×480` up to `3840×2160@30`) and 48 kHz 16-bit stereo PCM audio (other HDMI sample rates are resampled to 48 kHz by the hardware ASRC). Idle power reduction, live EDID upload, and additional improvements are planned — see [ROADMAP.md](ROADMAP.md).
 
 ## Toolchain
 Install **SDCC** (Small Device C Compiler) and Python 3:
@@ -65,6 +64,7 @@ Unplug and replug the stick to boot the new firmware.
 - `src/ms2130_regs.h` — MS2130 SFR & XDATA register definitions
 - `tools/pack_fw.py` — Packs Intel HEX into MS2130 `3C C3` flash image and verifies checksums
 - `docs/registers.md` — Hardware-verified MS2130 register map and architecture notes
+- `docs/DEVELOPMENT.md` — Contributor workflow: building, safe flashing, live HID register debugging, and V4L2/FFmpeg/ALSA verification recipes
 - `ROADMAP.md` — Planned features, compatibility goals, and future improvements
 
 ## Disclaimer & License

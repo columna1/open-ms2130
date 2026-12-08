@@ -203,6 +203,17 @@ __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
 #define REG_PAT_EN              0xF6E9u
 #define REG_PAT_SEL             0xF6EAu
 
+/* MS2130 Hardware MJPEG Encoder (0xF800..0xF827) */
+#define REG_JPEG_CTRL           0xF800u  /* 4-byte LE start/stop (0x00000001 = run) */
+#define REG_JPEG_HEIGHT_BE      0xF804u  /* 16-bit BE frame height */
+#define REG_JPEG_MCU_M1_BE      0xF80Au  /* 16-bit BE (w*h)/128 - 1 YUV422 MCU count */
+#define REG_JPEG_WIDTH_BE       0xF80Cu  /* 16-bit BE frame width */
+#define REG_JPEG_RST            0xF820u  /* 0x02 = reset, 0x01 = enable */
+#define REG_JPEG_WIDTH_LE       0xF821u  /* 16-bit LE SOF0 width */
+#define REG_JPEG_HEIGHT_LE      0xF823u  /* 16-bit LE SOF0 height */
+#define REG_JPEG_QTAB_ADDR      0xF826u  /* Quantization table write index (auto-inc) */
+#define REG_JPEG_QTAB_DATA      0xF827u  /* Quantization table data port (128 bytes) */
+
 /* MS2130 Hardware Audio Resampler (ASRC) & DDC EDID RAM */
 #define REG_ASRC_CTRL           0xF841u  /* bit 0 = enable, bit 3 = bypass */
 #define REG_ASRC_IN_RATE        0xF842u  /* 24-bit LE input rate in Hz */

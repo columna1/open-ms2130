@@ -4,6 +4,7 @@
 #include "dwc3.h"
 #include "hdmirx.h"
 #include "uvc.h"
+#include "audio.h"
 
 /* Helper to write XDATA registers directly */
 #define XREG(addr) (*((volatile __xdata uint8_t *)(addr)))
@@ -69,12 +70,16 @@ static void video_vpll_set(uint8_t post_div_idx) {
     REG_PLL_GATE &= (uint8_t)~0x01;
     XREG(0xD141) &= (uint8_t)~0x02;
 
-    /* Integer multiplier = 115 (0x73), fractional = 0 */
-    XREG(0xD148)  = 0x73;
-    XREG(0xD149)  = 0x00;
-    XREG(0xD14A)  = 0x00;
-    XREG(0xD14B)  = 0x00;
-    XREG(0xD147) &= (uint8_t)~0x01; /* frac_en = 0 */
+    /* VCO = 24 MHz * (106 + 2/3) = 2560.000 MHz (0x0AAAAB / 2^20 = 2/3).
+     * Post-dividers give exact 2.000x output pixel clock for all 0xF006 dividers:
+     *   idx 2 (/8)  = 320.0 MHz (for 0xF006=0x02, 160 MHz pclk)
+     *   idx 3 (/16) = 160.0 MHz (for 0xF006=0x05,  80 MHz pclk)
+     *   idx 4 (/32) =  80.0 MHz (for 0xF006=0x0B,  40 MHz pclk) */
+    XREG(0xD148)  = 0x6A;
+    XREG(0xD149)  = 0xAB;
+    XREG(0xD14A)  = 0xAA;
+    XREG(0xD14B)  = 0x0A;
+    XREG(0xD147) |= 0x01; /* frac_en = 1 */
 
     /* Loop filter / charge pump */
     XREG(0xD140)  = (XREG(0xD140) & 0x0F) | 0x20;
@@ -100,9 +105,28 @@ static void video_vpll_set(uint8_t post_div_idx) {
     current_vpll_div = post_div_idx;
 }
 
+/*
+ * Program output pixel clock divider (0xF006) together with VPLL = 2 * pixel_clk
+ * (required by the MS2130 hardware MJPEG encoder & output serializer).
+ */
+static void video_apply_pixel_clock(uint8_t f006_val) {
+    uint8_t vpll_idx = 2u; /* 0x02 (160 MHz) -> VPLL 320 MHz */
+    if (f006_val == 0x05u) {
+        vpll_idx = 3u;     /* 0x05 ( 80 MHz) -> VPLL 160 MHz */
+    } else if (f006_val >= 0x0Bu) {
+        vpll_idx = 4u;     /* 0x0B ( 40 MHz) -> VPLL  80 MHz */
+    }
+    if (vpll_idx != current_vpll_div) {
+        XREG(0xF006) = 0xF0u; /* hold output clock slow while VPLL relocks */
+        video_vpll_set(vpll_idx);
+    }
+    XREG(0xF006) = f006_val;
+}
+
 static __xdata uint16_t cur_out_w = 1920u;
 static __xdata uint16_t cur_out_h = 1080u;
 static __xdata uint8_t  cur_is_120hz = 0u;
+static __xdata uint8_t  cur_is_mjpeg = 0u;
 static __xdata uint8_t  cur_f006 = 0x02u;
 static __xdata uint16_t cur_htot = 2370u;
 static __xdata uint16_t cur_vtot = 1125u;
@@ -349,7 +373,7 @@ static void video_compute_matched_timing(uint16_t width, uint16_t height, uint8_
         } else if (width == 1024u) {
             match_f006 = 0x05u; match_htot = 1666u; match_vtot = 800u;
         } else {
-            match_f006 = 0x05u; match_htot = 2540u; match_vtot = 525u;
+            match_f006 = 0x0Bu; match_htot = 1270u; match_vtot = 525u;
         }
         return;
     }
@@ -370,8 +394,8 @@ static void video_compute_matched_timing(uint16_t width, uint16_t height, uint8_
         match_tmp <<= 1;
     }
 
-    /* 0xF006: 2 -> div 3 (160 MHz), 5 -> div 6 (80 MHz), 11 -> div 12 (40 MHz for 640x480@30) */
-    if (width < 1024u && match_tmp > 660000uL) {
+    /* 0xF006: 2 -> div 3 (160 MHz), 5 -> div 6 (80 MHz), 11 -> div 12 (40 MHz for 640x480) */
+    if (width < 1024u) {
         match_f006 = 0x0Bu;
     } else if ((width < 1920u && !is_120hz) || (match_tmp > 660000uL)) {
         match_f006 = 0x05u;
@@ -426,18 +450,41 @@ static void video_compute_matched_timing(uint16_t width, uint16_t height, uint8_
     }
 }
 
+static void video_bridge_reset(void);
+static void video_mjpeg_configure(uint16_t width, uint16_t height);
+
 void video_update_framerate(void) {
+    uint8_t f006_changed;
     if (!video_streaming) return;
     video_compute_matched_timing(cur_out_w, cur_out_h, cur_is_120hz);
     if (!video_streaming) return;
     if (match_f006 != cur_f006 || match_htot != cur_htot || match_vtot != cur_vtot) {
+        f006_changed = (match_f006 != cur_f006) ? 1u : 0u;
         cur_f006 = match_f006;
         cur_htot = match_htot;
         cur_vtot = match_vtot;
-        XREG(0xF006) = cur_f006;
+        if (f006_changed) {
+            video_apply_pixel_clock(cur_f006);
+        }
         write_u16le(REG_TG_HTOT, cur_htot);
         write_u16le(REG_TG_VTOT, cur_vtot);
         XREG(REG_TG_LATCH_ADDR) = 0x01;
+        if (f006_changed && cur_is_mjpeg) {
+            /* VPLL relock paused JPEG clock; cleanly re-sync encoder */
+            uint8_t ea_save;
+            video_bridge_reset();
+            delay_loops(500);
+            XREG(0xF050) &= (uint8_t)~0x01;
+            XREG(0xF00B) |= 0x80;
+            XREG(0xF00C) |= 0x01;
+            ea_save = EA;
+            EA = 0;
+            video_mjpeg_configure(cur_out_w, cur_out_h);
+            EA = ea_save;
+            XREG(0xF04C) |= 0x01;
+            XREG(0xF007) |= 0x03;
+            XREG(0xF04D) |= 0x60;
+        }
     }
 }
 
@@ -453,7 +500,7 @@ static void video_timing_configure(uint16_t width, uint16_t height, uint8_t is_1
     cur_f006 = match_f006;
     cur_htot = match_htot;
     cur_vtot = match_vtot;
-    XREG(0xF006) = cur_f006;
+    video_apply_pixel_clock(cur_f006);
 
     /* Pre/post scaler, active windows (pillarbox/letterbox), & FRC stride */
     video_configure_scaler(width, height);
@@ -499,12 +546,92 @@ static void video_bridge_reset(void) {
     XREG(0xF00C) &= (uint8_t)~0x01;
 }
 
+/*
+ * ITU-T T.81 Annex K.1/K.2 zig-zag quantization tables scaled to IJG Quality 75
+ * (64 B luma + 64 B chroma = 128 bytes written to 0xF826/0xF827).
+ */
+static const __code uint8_t jpeg_qtab_q75[128] = {
+    /* Luma (K.1 * 0.50, zig-zag order) */
+    0x08, 0x06, 0x06, 0x07, 0x06, 0x05, 0x08, 0x07, 0x07, 0x07, 0x09, 0x09, 0x08, 0x0A, 0x0C, 0x14,
+    0x0D, 0x0C, 0x0B, 0x0B, 0x0C, 0x19, 0x12, 0x13, 0x0F, 0x14, 0x1D, 0x1A, 0x1F, 0x1E, 0x1D, 0x1A,
+    0x1C, 0x1C, 0x20, 0x24, 0x2E, 0x27, 0x20, 0x22, 0x2C, 0x23, 0x1C, 0x1C, 0x28, 0x37, 0x29, 0x2C,
+    0x30, 0x31, 0x34, 0x34, 0x34, 0x1F, 0x27, 0x39, 0x3D, 0x38, 0x32, 0x3C, 0x2E, 0x33, 0x34, 0x32,
+    /* Chroma (K.2 * 0.50, zig-zag order; hardware inserts DQT table ID 0x01 automatically) */
+    0x09, 0x09, 0x09, 0x0C, 0x0B, 0x0C, 0x18, 0x0D, 0x0D, 0x18, 0x32, 0x21, 0x1C, 0x21, 0x32, 0x32,
+    0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
+    0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
+    0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32
+};
+
+static __xdata uint32_t jpeg_mcu_tmp;
+
+static void video_mjpeg_load_qtables(void) {
+    XREG(REG_JPEG_QTAB_ADDR) = 0x00u;
+    for (uint8_t i = 0; i < 128u; i++) {
+        XREG(REG_JPEG_QTAB_DATA) = jpeg_qtab_q75[i];
+    }
+}
+
+/*
+ * Program MS2130 hardware baseline YUV422 MJPEG encoder (0xF800..0xF827).
+ * Width must be a multiple of 16 and height a multiple of 8 (16x8 YUV422 MCUs).
+ */
+static void video_mjpeg_configure(uint16_t width, uint16_t height) {
+    uint16_t mcu_m1;
+
+    jpeg_mcu_tmp = ((uint32_t)width * (uint32_t)height) >> 7;
+    mcu_m1 = (uint16_t)(jpeg_mcu_tmp - 1uL);
+
+    /* Soft-reset and release hardware JPEG encoder */
+    XREG(REG_JPEG_RST) = 0x02u;
+    __asm nop __endasm; __asm nop __endasm; __asm nop __endasm; __asm nop __endasm;
+    __asm nop __endasm; __asm nop __endasm; __asm nop __endasm; __asm nop __endasm;
+    XREG(REG_JPEG_RST) = 0x00u;
+    XREG(REG_JPEG_RST) = 0x01u;
+
+    /* Halt encoder & load Q-tables while stopped */
+    XREG(REG_JPEG_CTRL + 0u) = 0x00u;
+    XREG(REG_JPEG_CTRL + 1u) = 0x00u;
+    XREG(REG_JPEG_CTRL + 2u) = 0x00u;
+    XREG(REG_JPEG_CTRL + 3u) = 0x00u;
+    video_mjpeg_load_qtables();
+
+    /* Frame height (BE), encoder mode/flags, MCU count - 1 (BE), frame width (BE) */
+    XREG(REG_JPEG_HEIGHT_BE + 0u) = (uint8_t)(height >> 8);
+    XREG(REG_JPEG_HEIGHT_BE + 1u) = (uint8_t)(height & 0xFFu);
+    XREG(0xF806) = 0x01u;
+    XREG(0xF807) = 0xE2u;
+    XREG(0xF808) = 0x00u;
+    XREG(0xF809) = 0x00u;
+    XREG(REG_JPEG_MCU_M1_BE + 0u) = (uint8_t)(mcu_m1 >> 8);
+    XREG(REG_JPEG_MCU_M1_BE + 1u) = (uint8_t)(mcu_m1 & 0xFFu);
+    XREG(REG_JPEG_WIDTH_BE + 0u)  = (uint8_t)(width >> 8);
+    XREG(REG_JPEG_WIDTH_BE + 1u)  = (uint8_t)(width & 0xFFu);
+
+    /* YUV 4:2:2 component sampling factors (Y=2x1, Cb=1x1, Cr=1x1) */
+    XREG(0xF80E) = 0x00u; XREG(0xF80F) = 0x01u; XREG(0xF810) = 0x00u; XREG(0xF811) = 0x00u;
+    XREG(0xF812) = 0x21u; XREG(0xF813) = 0x10u; XREG(0xF814) = 0x00u; XREG(0xF815) = 0x00u;
+    XREG(0xF816) = 0x11u; XREG(0xF817) = 0x07u; XREG(0xF818) = 0x00u; XREG(0xF819) = 0x00u;
+    XREG(0xF81A) = 0x11u; XREG(0xF81B) = 0x07u; XREG(0xF81C) = 0x00u; XREG(0xF81D) = 0x00u;
+    XREG(0xF81E) = 0x00u; XREG(0xF81F) = 0x01u;
+
+    /* SOF0 frame dimensions (LE) */
+    write_u16le(REG_JPEG_WIDTH_LE, width);
+    write_u16le(REG_JPEG_HEIGHT_LE, height);
+
+    /* Start hardware JPEG encoder */
+    XREG(REG_JPEG_CTRL + 0u) = 0x00u;
+    XREG(REG_JPEG_CTRL + 1u) = 0x00u;
+    XREG(REG_JPEG_CTRL + 2u) = 0x00u;
+    XREG(REG_JPEG_CTRL + 3u) = 0x01u;
+}
+
 static void video_bridge_enable(void) {
-    /* Release video-to-USB bridge soft reset & enable YUY2 path */
+    /* Release video-to-USB bridge soft reset & enable active YUY2/MJPEG path */
     XREG(0xF050) &= (uint8_t)~0x01;
     XREG(0xF00B) |= 0x80;
     XREG(0xF00C) |= 0x01;
-    XREG(0xF04C)  = (XREG(0xF04C) & (uint8_t)~0x02) | 0x01;
+    XREG(0xF04C) |= 0x01;
     XREG(0xF007) |= 0x03;
     XREG(0xF04D) |= 0x60;
 }
@@ -585,12 +712,12 @@ void video_init(void) {
     bcsh_hue        = 0;
     aspect_pillarbox = 1u;
 
-    /* 1. Bring up PLL2 (video/SDRAM clock) and VPLL */
+    /* 1. Bring up PLL2 (video/SDRAM clock) and VPLL (320 MHz for default 1080p60) */
     video_pll2_init();
     REG_PLL_PWR0 |= 0x04;
     REG_PLL_PWR1 |= 0x04;
     REG_PLL_RST  &= (uint8_t)~0x04;
-    video_vpll_set(3u);
+    video_vpll_set(2u);
 
     /* 2. Enable video pipeline clocks & release soft resets (keep F00B bit 6 for SDRAM init) */
     XREG(0xF003)  = 0xBF;
@@ -620,40 +747,92 @@ void video_init(void) {
     /* 3. Initialize SDRAM & FRC in native single-buffer low-latency mode */
     video_sdram_frc_init();
 
-    /* 4. Enable video-to-USB bridge & pre-configure 1080p60 timing */
+    /* 4. Pre-load JPEG Q-tables, enable video-to-USB bridge (YUY2 default) & pre-configure 1080p60 */
+    XREG(0xF04C) &= (uint8_t)~0x02;
     video_bridge_enable();
+    video_mjpeg_load_qtables();
     video_timing_configure(1920u, 1080u, 0u);
 }
 
+static __xdata uint32_t wd_last_sig = 0uL;
+static __xdata uint8_t  wd_stall_cnt = 0u;
+
 void video_watchdog_poll(void) {
-    /* While streaming, 0xF620 bit 0 self-clears on each output VSYNC.
-     * If it stayed set since the last poll (~100 ms), the video-to-USB
-     * bridge FIFO stalled (e.g. during HDMI hot-unplug) -> pulse bridge reset. */
-    if (!video_streaming) return;
+    uint32_t sig;
+    /* While streaming, 0xF620 bit 0 self-clears on each output VSYNC and 0xF120
+     * updates BUF0's UVC header/PTS every frame. Detect either a bridge VSYNC stall
+     * or a 0xF120/EP7 packetizer deadlock (~300 ms) and recover automatically. */
+    if (!video_streaming) {
+        wd_stall_cnt = 0u;
+        return;
+    }
     if (XREG(REG_TG_LATCH_ADDR) & 0x01u) {
         video_bridge_reset();
         delay_loops(500);
-        video_bridge_enable();
+        XREG(0xF050) &= (uint8_t)~0x01;
+        XREG(0xF00B) |= 0x80;
+        XREG(0xF00C) |= 0x01;
+        if (cur_is_mjpeg) {
+            uint8_t ea_save = EA;
+            EA = 0;
+            video_mjpeg_configure(cur_out_w, cur_out_h);
+            EA = ea_save;
+        }
+        XREG(0xF04C) |= 0x01;
+        XREG(0xF007) |= 0x03;
+        XREG(0xF04D) |= 0x60;
     }
     XREG(REG_TG_LATCH_ADDR) = 0x01;
+
+    sig = dwc3_mem_read32(DWC3_DMA_VID_BUF0) ^ dwc3_mem_read32(DWC3_DMA_VID_BUF0 + 4u);
+    if (sig == wd_last_sig) {
+        if (++wd_stall_cnt >= 2u) {
+            wd_stall_cnt = 0u;
+            uvc_on_video_stall();
+        }
+    } else {
+        wd_last_sig = sig;
+        wd_stall_cnt = 0u;
+    }
 }
 
-void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval_100ns) {
-    uint8_t is_120hz = (width == 1280u && frame_interval_100ns <= 100000uL) ? 1u : 0u;
+void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval_100ns, uint8_t is_mjpeg) {
+    uint8_t is_120hz = (!is_mjpeg && width == 1280u && frame_interval_100ns <= 100000uL) ? 1u : 0u;
     video_aborted = 0u;
+    wd_stall_cnt = 0u;
+    cur_is_mjpeg = is_mjpeg;
 
-    /* 0. Pre-compute frame-rate matched timing & reset video-to-USB bridge FIFO */
+    /* 0. Pre-compute frame-rate matched timing, halt JPEG & hold video-to-USB bridge in reset */
     video_compute_matched_timing(width, height, is_120hz);
-    XREG(REG_VID_PKT_CTRL) = VID_PKT_STOP;
+    XREG(REG_VID_PKT_CTRL)   = VID_PKT_STOP;
+    XREG(REG_JPEG_CTRL + 3u) = 0x00u;
+    XREG(REG_JPEG_RST)       = 0x02u;
+    XREG(0xF04C) &= (uint8_t)~0x02u;
     video_bridge_reset();
     delay_loops(500);
-    video_bridge_enable();
 
-    /* 1. Apply frame-rate matched clock divider (0xF006) & Timing Gen (cached, instant) */
+    /* 1. Apply frame-rate matched VPLL/pixel clock (0xF006) & Timing Gen */
     video_timing_configure(width, height, is_120hz);
     if (video_aborted) return;
 
-    /* 2. Configure Hardware Video Packetizer (0xF10C..0xF12F) while stopped (0xF120=0x80) */
+    /* 2. Release bridge reset, select MJPEG vs YUY2 mode (0xF04C bit 1), init JPEG if
+     *    needed, and enable bridge output right at VBLANK BEFORE arming 0xF120 + DWC3
+     *    (matches stock 0x4555 so DWC3 TRB0 and 0xF120 BUF0 always start in phase). */
+    XREG(0xF050) &= (uint8_t)~0x01;
+    XREG(0xF00B) |= 0x80;
+    XREG(0xF00C) |= 0x01;
+    if (is_mjpeg) {
+        uint8_t ea_save = EA;
+        XREG(0xF04C) |= 0x02;
+        EA = 0;
+        video_mjpeg_configure(width, height);
+        EA = ea_save;
+    }
+    XREG(0xF04C) |= 0x01;
+    XREG(0xF007) |= 0x03;
+    XREG(0xF04D) |= 0x60;
+
+    /* 3. Configure Hardware Video Packetizer (0xF10C..0xF12F) while stopped (0xF120=0x80) */
     XREG(REG_PKT_EVT_BASE_L)  = (uint8_t)(DWC3_DMA_EVT_BUF & 0xFFu);
     XREG(REG_PKT_EVT_BASE_H)  = (uint8_t)(DWC3_DMA_EVT_BUF >> 8);
     XREG(REG_VID_PKT_CTRL)    = VID_PKT_STOP;
@@ -668,13 +847,11 @@ void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval
     XREG(REG_VID_PKT_TRB_H)   = (uint8_t)(DWC3_DMA_BULK_TRB >> 8);
     XREG(REG_VID_PKT_MODE)    = 0x00;
 
-    /* 3. Stamp 12-byte UVC headers & pre-populate circular 3-TRB ring WHILE 0xF120=0x80
-     *    so 8051 TRB writes never race with the hardware packetizer! */
+    /* 4. Stamp 12-byte UVC headers & arm circular 3-TRB ring, then start 0xF120 + DWC3 */
     dwc3_mem_write32(DWC3_DMA_VID_BUF0, 0x00008C0CuL);
     dwc3_mem_write32(DWC3_DMA_VID_BUF1, 0x00008C0CuL);
     dwc3_ep_bulk_in_prepare_hw_ring();
 
-    /* 4. Enable hardware packetizer & immediately kick DWC3 DEPSTRTXFER back-to-back */
     video_streaming = 1u;
     XREG(REG_VID_PKT_CTRL) = VID_PKT_RUN;
     dwc3_ep_bulk_in_kick_hw_ring(DWC3_EP_BULK_IN_NUM);
@@ -683,7 +860,11 @@ void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval
 void video_stream_stop(void) {
     video_streaming = 0u;
     video_aborted = 1u;
-    XREG(REG_VID_PKT_CTRL) = VID_PKT_STOP;
+    wd_stall_cnt = 0u;
+    XREG(REG_VID_PKT_CTRL)   = VID_PKT_STOP;
+    XREG(REG_JPEG_CTRL + 3u) = 0x00u;
+    XREG(REG_JPEG_RST)       = 0x02u;
+    XREG(0xF04C) &= (uint8_t)~0x02u;
     video_bridge_reset(); /* Flush video-to-USB bridge FIFO */
     dwc3_ep_bulk_in_stop(DWC3_EP_BULK_IN_NUM);
 }

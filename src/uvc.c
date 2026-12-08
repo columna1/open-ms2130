@@ -4,6 +4,7 @@
 #include "video.h"
 #include "hdmirx.h"
 #include "nosig.h"
+#include "audio.h"
 
 /*
  * UVC 1.10 / UAC 1.0 USB Descriptors & VS_PROBE/VS_COMMIT stream state for open-ms2130.
@@ -34,8 +35,8 @@
     9, 0x24, 0x03, 2, 0x01, 0x01, 0, UVC_PU_UNIT_ID, 0, \
     /* IF 1: Video Streaming Interface (9 B; Bulk EP 0x83) */ \
     9, 0x04, 1, 0, 1, 0x0E, 0x02, 0x00, 0, \
-    /* CS_INTERFACE: VS_INPUT_HEADER (14 B; wTotalLength = 14+27+38+42+34+34+6 = 195) */ \
-    14, 0x24, 0x01, 1, 195, 0, 0x83, 0, 2, 0, 0, 0, 1, 0, \
+    /* CS_INTERFACE: VS_INPUT_HEADER (15 B; 2 formats: YUY2 + MJPEG, wTotalLength = 15+181+161 = 357) */ \
+    15, 0x24, 0x01, 2, 0x65, 0x01, 0x83, 0, 2, 0, 0, 0, 1, 0, 0, \
     /* CS_INTERFACE: VS_FORMAT_UNCOMPRESSED #1 (YUY2, 16bpp, 4 frames) (27 B) */ \
     27, 0x24, 0x04, 1, 4, \
     'Y','U','Y','2', 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71, \
@@ -78,6 +79,52 @@
     0x80, 0x02, 0xE0, 0x01, /* 640 x 480 */ \
     0x00, 0x00, 0xCA, 0x08, /* dwMinBitRate = 147,456,000 */ \
     0x00, 0x00, 0x94, 0x11, /* dwMaxBitRate = 294,912,000 */ \
+    0x00, 0x60, 0x09, 0x00, /* dwMaxVideoFrameBufferSize = 614,400 */ \
+    0x0A, 0x8B, 0x02, 0x00, /* dwDefaultFrameInterval = 166,666 (60 fps) */ \
+    2,                      /* 2 discrete intervals */ \
+    0x0A, 0x8B, 0x02, 0x00, /* 60 fps */ \
+    0x15, 0x16, 0x05, 0x00, /* 30 fps */ \
+    /* CS_INTERFACE: VS_COLORFORMAT (6 B; BT.709) */ \
+    6, 0x24, 0x0D, 1, 1, 1, \
+    /* CS_INTERFACE: VS_FORMAT_MJPEG #2 (4 frames) (11 B) */ \
+    11, 0x24, 0x06, 2, 4, 0x01, 1, 0, 0, 0, 0, \
+    /* CS_INTERFACE: VS_FRAME_MJPEG #1: 1920x1080 @ 60/50/30 fps (38 B) */ \
+    38, 0x24, 0x07, 1, 0x00, \
+    0x80, 0x07, 0x38, 0x04, /* 1920 x 1080 */ \
+    0x00, 0x80, 0x53, 0x3B, /* dwMinBitRate */ \
+    0x00, 0x00, 0xA7, 0x76, /* dwMaxBitRate */ \
+    0x00, 0x48, 0x3F, 0x00, /* dwMaxVideoFrameBufferSize = 4,147,200 */ \
+    0x0A, 0x8B, 0x02, 0x00, /* dwDefaultFrameInterval = 166,666 (60 fps) */ \
+    3,                      /* 3 discrete intervals */ \
+    0x0A, 0x8B, 0x02, 0x00, /* 60 fps */ \
+    0x40, 0x0D, 0x03, 0x00, /* 50 fps */ \
+    0x15, 0x16, 0x05, 0x00, /* 30 fps */ \
+    /* CS_INTERFACE: VS_FRAME_MJPEG #2: 1280x720 @ 60/50/30 fps (38 B) */ \
+    38, 0x24, 0x07, 2, 0x00, \
+    0x00, 0x05, 0xD0, 0x02, /* 1280 x 720 */ \
+    0x00, 0x00, 0x5E, 0x1A, /* dwMinBitRate */ \
+    0x00, 0x00, 0xBC, 0x34, /* dwMaxBitRate */ \
+    0x00, 0x20, 0x1C, 0x00, /* dwMaxVideoFrameBufferSize = 1,843,200 */ \
+    0x0A, 0x8B, 0x02, 0x00, /* dwDefaultFrameInterval = 166,666 (60 fps) */ \
+    3,                      /* 3 discrete intervals */ \
+    0x0A, 0x8B, 0x02, 0x00, /* 60 fps */ \
+    0x40, 0x0D, 0x03, 0x00, /* 50 fps */ \
+    0x15, 0x16, 0x05, 0x00, /* 30 fps */ \
+    /* CS_INTERFACE: VS_FRAME_MJPEG #3: 1024x768 @ 60/30 fps (34 B) */ \
+    34, 0x24, 0x07, 3, 0x00, \
+    0x00, 0x04, 0x00, 0x03, /* 1024 x 768 */ \
+    0x00, 0x00, 0x80, 0x16, /* dwMinBitRate */ \
+    0x00, 0x00, 0x00, 0x2D, /* dwMaxBitRate */ \
+    0x00, 0x00, 0x18, 0x00, /* dwMaxVideoFrameBufferSize = 1,572,864 */ \
+    0x0A, 0x8B, 0x02, 0x00, /* dwDefaultFrameInterval = 166,666 (60 fps) */ \
+    2,                      /* 2 discrete intervals */ \
+    0x0A, 0x8B, 0x02, 0x00, /* 60 fps */ \
+    0x15, 0x16, 0x05, 0x00, /* 30 fps */ \
+    /* CS_INTERFACE: VS_FRAME_MJPEG #4: 640x480 @ 60/30 fps (34 B) */ \
+    34, 0x24, 0x07, 4, 0x00, \
+    0x80, 0x02, 0xE0, 0x01, /* 640 x 480 */ \
+    0x00, 0x00, 0xCA, 0x08, /* dwMinBitRate */ \
+    0x00, 0x00, 0x94, 0x11, /* dwMaxBitRate */ \
     0x00, 0x60, 0x09, 0x00, /* dwMaxVideoFrameBufferSize = 614,400 */ \
     0x0A, 0x8B, 0x02, 0x00, /* dwDefaultFrameInterval = 166,666 (60 fps) */ \
     2,                      /* 2 discrete intervals */ \
@@ -195,22 +242,24 @@ void uvc_init(void) {
 }
 
 void uvc_fill_probe(__xdata uint8_t *buf, uint8_t req_code) {
+    uint8_t fmt  = uvc_state.format_index;
     uint8_t fidx = uvc_state.frame_index;
     uint32_t ival = uvc_state.frame_interval;
 
     for (uint8_t i = 0; i < UVC_PROBE_LEN; i++) buf[i] = 0u;
 
     if (req_code == UVC_GET_MIN) {
-        ival = (fidx == 2u) ? UVC_IVAL_120FPS : UVC_IVAL_60FPS;
+        ival = (fmt == 1u && fidx == 2u) ? UVC_IVAL_120FPS : UVC_IVAL_60FPS;
     } else if (req_code == UVC_GET_MAX) {
         ival = UVC_IVAL_30FPS;
     } else if (req_code == UVC_GET_DEF) {
+        fmt  = 1u;
         fidx = 1u;
         ival = UVC_IVAL_60FPS;
     }
 
     buf[0] = 0x01; /* bmHint = dwFrameInterval */
-    buf[2] = 1u;   /* bFormatIndex = 1 (YUY2) */
+    buf[2] = fmt;  /* bFormatIndex: 1 = YUY2, 2 = MJPEG */
     buf[3] = fidx; /* bFrameIndex */
     put_u32le(buf + 4, ival);
     put_u32le(buf + 18, frame_size_for_idx(fidx));
@@ -218,13 +267,15 @@ void uvc_fill_probe(__xdata uint8_t *buf, uint8_t req_code) {
 }
 
 void uvc_apply_probe(const __xdata uint8_t *buf, uint8_t is_commit) {
+    uint8_t fmt  = buf[2];
     uint8_t fidx = buf[3];
     uint32_t ival = get_u32le(buf + 4);
 
+    if (fmt < 1u || fmt > 2u) fmt = 1u;
     if (fidx < 1u || fidx > 4u) fidx = 1u;
-    if (ival == 0uL) ival = (fidx == 2u) ? UVC_IVAL_120FPS : UVC_IVAL_60FPS;
+    if (ival == 0uL) ival = (fmt == 1u && fidx == 2u) ? UVC_IVAL_120FPS : UVC_IVAL_60FPS;
 
-    uvc_state.format_index   = 1u;
+    uvc_state.format_index   = fmt;
     uvc_state.frame_index    = fidx;
     uvc_state.frame_interval = ival;
     uvc_state.max_frame_size = frame_size_for_idx(fidx);
@@ -334,13 +385,17 @@ uint8_t uvc_pu_set(uint8_t cs, const __xdata uint8_t *buf) {
 
 void uvc_stream_start(void) {
     uint16_t w, h;
+    uint8_t is_mjpeg;
     if (stream_active) return;
     uvc_get_frame_dims(uvc_state.frame_index, &w, &h);
+    is_mjpeg = (uvc_state.format_index == 2u) ? 1u : 0u;
     stream_active = 1u;
     switch_to_nosig = 0u;
-    if (hdmirx_is_locked()) {
+    /* MJPEG always uses the hardware pipeline (encodes built-in color bars when unlocked);
+     * YUY2 uses the pre-rendered DWC3 SRAM animated NO SIGNAL screen when unlocked. */
+    if (hdmirx_is_locked() || is_mjpeg) {
         nosig_invalidate_sram();
-        video_stream_start(w, h, uvc_state.frame_interval);
+        video_stream_start(w, h, uvc_state.frame_interval, is_mjpeg);
     } else {
         nosig_stream_start(w, h);
     }
@@ -356,24 +411,26 @@ void uvc_stream_stop(void) {
 
 void uvc_stream_on_xfer_complete(void) {
     uint16_t w, h;
+    uint8_t is_mjpeg;
     dwc3_ep_bulk_in_on_xfer_complete();
     if (!stream_active) return;
+    is_mjpeg = (uvc_state.format_index == 2u) ? 1u : 0u;
     if (nosig_is_active()) {
         if (nosig_on_xfer_complete()) {
             /* Clean EOF handover from NO SIGNAL -> live HDMI hardware DMA */
             uvc_get_frame_dims(uvc_state.frame_index, &w, &h);
-            if (hdmirx_is_locked()) {
+            if (hdmirx_is_locked() || is_mjpeg) {
                 nosig_invalidate_sram();
-                video_stream_start(w, h, uvc_state.frame_interval);
+                video_stream_start(w, h, uvc_state.frame_interval, is_mjpeg);
             } else {
                 nosig_stream_start(w, h);
             }
         }
-    } else if (hdmirx_is_locked()) {
+    } else if (hdmirx_is_locked() || is_mjpeg) {
         /* Unexpected XFERCOMPLETE on infinite HW ring (e.g. ZLP race on live restart):
          * re-arm 0xF120 + EP 7 circular TRB ring immediately. */
         uvc_get_frame_dims(uvc_state.frame_index, &w, &h);
-        video_stream_start(w, h, uvc_state.frame_interval);
+        video_stream_start(w, h, uvc_state.frame_interval, is_mjpeg);
     }
 }
 
@@ -386,6 +443,8 @@ void uvc_on_hdmi_locked(void) {
 
 void uvc_on_hdmi_unlocked(void) {
     if (!stream_active) return;
+    /* In MJPEG mode, keep hardware encoder running (REG_PAT_EN shows color bars cleanly) */
+    if (uvc_state.format_index == 2u) return;
     if (!nosig_is_active()) {
         /* Stop hardware 0xF120 DMA & wait for DEPENDXFER EPCMDCMPLT, then launch NO SIGNAL */
         switch_to_nosig = 1u;
@@ -402,13 +461,30 @@ void uvc_on_hdmi_unlocked(void) {
 void uvc_on_ep7_cmd_complete(void) {
     if (switch_to_nosig && stream_active) {
         uint16_t w, h;
+        uint8_t is_mjpeg = (uvc_state.format_index == 2u) ? 1u : 0u;
         uvc_get_frame_dims(uvc_state.frame_index, &w, &h);
         switch_to_nosig = 0u;
-        if (hdmirx_is_locked()) {
+        if (hdmirx_is_locked() || is_mjpeg) {
             nosig_invalidate_sram();
-            video_stream_start(w, h, uvc_state.frame_interval);
+            video_stream_start(w, h, uvc_state.frame_interval, is_mjpeg);
         } else {
             nosig_stream_start(w, h);
         }
+    }
+}
+
+void uvc_on_video_stall(void) {
+    if (!stream_active || nosig_is_active()) return;
+    /* Cleanly tear down stalled 0xF120 + EP7 transfer and re-arm on EPCMDCMPLT;
+     * also re-arm Isoch EP 5 since a 0xF120 packetizer stall can stall 0xF100 too. */
+    switch_to_nosig = 1u;
+    video_stream_stop();
+    audio_stream_stop();
+    if (!dwc3_ep_bulk_in_is_ending()) {
+        uint16_t w, h;
+        uint8_t is_mjpeg = (uvc_state.format_index == 2u) ? 1u : 0u;
+        uvc_get_frame_dims(uvc_state.frame_index, &w, &h);
+        switch_to_nosig = 0u;
+        video_stream_start(w, h, uvc_state.frame_interval, is_mjpeg);
     }
 }

@@ -184,6 +184,16 @@ void audio_poll_rate(void) {
     }
 }
 
+void audio_watchdog_poll(void) {
+    /* Self-healing safety net (runs at ~10 Hz regardless of HDMI lock): if host
+     * has UAC alt 1 active but Isoch EP 5 is idle (e.g. missed XFERNOTREADY or
+     * transient Bus Expiry), reset EP 5 via CLEARSTALL so DWC3 fires a fresh
+     * 16-bit uFrame XFERNOTREADY on the next 1 ms poll. */
+    if (usb_hid_audio_alt() == 1u && !dwc3_ep_isoch_in_is_active() && !dwc3_ep_isoch_in_is_ending()) {
+        dwc3_ep_cmd(DWC3_EP_ISOCH_IN_PHYS, DWC3_DEPCMD_CLEARSTALL, 0uL, 0uL, 0uL);
+    }
+}
+
 void audio_stream_start(uint16_t cur_uframe) {
     if (audio_streaming) return;
     if (dwc3_ep_isoch_in_is_ending()) return;

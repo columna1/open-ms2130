@@ -321,7 +321,7 @@ void dwc3_ep_isoch_in_kick_hw_ring(uint8_t usb_ep_num, uint16_t cur_uframe) {
     if (isoch_ep_ending || isoch_xfer_active) return;
 
     /* Retry on CMDSTS == 3 (Bus Expiry) by advancing target microframe */
-    for (uint8_t tries = 0; tries < 20u; tries++) {
+    for (uint8_t tries = 0; tries < 64u; tries++) {
         dwc3_ep_cmd(phys_ep,
                     DWC3_DEPCMD_STARTTRANSFER | ((uint32_t)target_uf << 16),
                     0uL, (uint32_t)DWC3_DMA_AUDIO_TRB, 0uL);

@@ -85,8 +85,8 @@
 #define DWC3_DMA_EVT_BUF    0xFA00u  /* 256-byte Event Buffer 0 (64 x 4B) */
 #define DWC3_DMA_EVT_SIZE   0x0100u
 #define DWC3_DMA_EP0_SETUP  0xFB00u  /* 8-byte SETUP packet buffer */
-#define DWC3_DMA_EP0_DATA   0xFC00u  /* 512-byte EP0 IN/OUT data buffer */
-#define DWC3_DMA_EP0_MAXLEN 512u
+#define DWC3_DMA_EP0_DATA   0xFC00u  /* 1024-byte EP0 IN/OUT data buffer (0xFC00..0xFFFF) */
+#define DWC3_DMA_EP0_MAXLEN 1024u
 
 /* Low-level DWC3 register & DMA RAM access */
 uint32_t dwc3_reg_read(uint16_t addr);

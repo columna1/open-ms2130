@@ -12,8 +12,8 @@
 /* Initialize PLL2, video clocks/routing, and default 0xF6xx timing/pattern */
 void video_init(void);
 
-/* Configure output timing + VPLL and start hardware DMA streaming on EP 0x83 */
-void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval_100ns);
+/* Configure output timing + VPLL (and optional MJPEG encoder) and start DMA streaming on EP 0x83 */
+void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval_100ns, uint8_t is_mjpeg);
 
 /* Stop hardware video packetizer */
 void video_stream_stop(void);

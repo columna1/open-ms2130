@@ -24,7 +24,15 @@ Hardware-verified on live MacroSilicon **MS2130** silicon (`open-ms2130` firmwar
 * `0xF00E` (`PLL_GATE`): bit 0 = VPLL gate, bit 1 = PLL2 gate, bit 2 = PLL1 gate.
 * **PLL1 (`0xD110`–`0xD11B`)**: 250 MHz USB 3.0 clock (`11 02 01 2e f2 02 00 2c 90 10 04 03`, lock = `0xD11B & 0x01`).
 * **PLL2 (`0xD120`–`0xD12B`)**: Video/SDRAM system clock (`11 03 01 4a f4 02 00 2c 90 10 04 03`, lock = `0xD12B & 0x01`).
-* **PLL3 / VPLL (`0xD140`–`0xD156`)**: Fractional video PLL (`0xD148` integer mult, `0xD145` post-div index `[2,4,8,16,32,64,128,256]`, `0xD150=0x01` latch, lock = `(0xD156 & 0x07) == 0x07`).
+* **PLL3 / VPLL (`0xD140`–`0xD156`)**: Fractional video / JPEG encoder PLL (24 MHz reference, VCO >= 2.5 GHz):
+  * `0xD140`: bits 2:0 = powerdown (`0x07` = off, `0x00` = on), bits 7:4 = charge pump (`0x20`)
+  * `0xD141`: bit 6 = bypass/reset, bit 1 = output enable
+  * `0xD143`: loop filter (`0x02`)
+  * `0xD145`: post-divider index `idx` → `post_div = 2 << idx` (`[2, 4, 8, 16, 32, 64, 128, 256]`)
+  * `0xD147`: bit 0 = fractional mode enable (`1` = fractional, `0` = integer)
+  * `0xD148`: integer multiplier (`M`); `0xD149`–`0xD14B`: 20-bit LE fractional multiplier (`F / 2^20`), `f_VCO = 24 MHz * (M + F / 2^20)`
+  * `0xD14F`: `0x00`; `0xD150`: write `0x01` to latch; `0xD156`: lock status (`(val & 0x07) == 0x07`)
+  * **Hardware constraint:** VPLL **must** track **`2 × output_pixel_clock` (`960 MHz / (0xF006 + 1)`)** for the hardware MJPEG encoder to lock cleanly without vertical squishing or MCU slips. Setting `M = 106 (0x6A)`, `F = 0x0AAAAB` (`VCO = 2560.000 MHz`) yields exact `2×` across all standard dividers via `0xD145` alone: `idx 2` (`/8`) = `320 MHz` (`0xF006=0x02`, 160 MHz pclk), `idx 3` (`/16`) = `160 MHz` (`0xF006=0x05`, 80 MHz pclk), `idx 4` (`/32`) = `80 MHz` (`0xF006=0x0B`, 40 MHz pclk). Hold `0xF006 = 0xF0` while re-locking VPLL.
 
 ## Synopsys DWC3 USB 3.0 Core (SFR Bridges `0xD1`–`0xD6` & `0xD9`–`0xDE`)
 * **DWC3 Register Bridge (32-bit LE):** `SFR 0xD5`/`0xD6` (`addr_lo`/`hi`), `SFR 0xD1`..`0xD4` (data). Standard Synopsys DWC3 offsets (`0xC110` `GCTL`, `0xC200` `GUSB2PHYCFG0`, `0xC2C0` `GUSB3PIPECTL0`, `0xC400`–`0xC40C` `GEVNT*`, `0xC700` `DCFG`, `0xC704` `DCTL`, `0xC708` `DEVTEN`, `0xC70C` `DSTS`, `0xC720` `DALEPENA`, `0xC800+ep*0x10` `DEPCMD*`). Always mask `EA` during 4-byte access.
@@ -38,7 +46,7 @@ Hardware-verified on live MacroSilicon **MS2130** silicon (`open-ms2130` firmwar
   * `0xF860`..`0xF88F`: Isochronous IN EP `0x82` (phys EP 5) circular 3-TRB ring (`t0 -> 0xF000`, `t1 -> 0xF200`, `t2 -> LINK 0xF860`; `ISOCHRONOUS_FIRST|CSP|HWO`, `len=192`)
   * `0xFA00`..`0xFAFF`: Event Buffer 0 (256 B = 64 × 4-byte events)
   * `0xFB00`..`0xFB07`: EP0 SETUP 8-byte buffer
-  * `0xFC00`..`0xFDFF`: EP0 control IN/OUT data buffer
+  * `0xFC00`..`0xFFFF`: EP0 control IN/OUT data buffer (1024 B, holds full SS/HS UVC+UAC+HID config descriptors)
 * **Endpoint Resource & TX FIFO Allocation:**
   * Issue `DEPSTARTCFG(XferRscIdx = 2)` **once** in `SET_CONFIGURATION` before configuring all non-EP0 endpoints: Bulk IN EP `0x83` (`phys_ep 7`, TX FIFO 1, gets `XferRscIdx 2`) and Isoch IN EP `0x82` (`phys_ep 5`, TX FIFO 2, gets `XferRscIdx 3`).
 * **Clean stream stop/restart on Bulk IN EP 7 (`0x83`):**
@@ -76,7 +84,7 @@ Autonomously streams UVC-headered 30 KB Bulk payloads from `0xF6xx` directly int
 * `0xF003`: Video/SDRAM clock enables (bit 6 = SDRAM clock, `0xFF` all enabled)
 * `0xF004`: bit 0 = video clock enable
 * `0xF005`: bit 6 = USB clock enable
-* `0xF006`: Output pixel clock divider from 480 MHz (`f_pix = 480 MHz / (val + 1)`; `0x00` gates clock off! `0x02` = 160 MHz for 1080p60/720p120, `0x05` = 80 MHz for 720p60)
+* `0xF006`: Output pixel clock divider from 480 MHz (`f_pix = 480 MHz / (val + 1)`; `0x00` gates clock off, `0xF0` slows clock during VPLL relock; `0x02` = 160 MHz for 1080p60/720p120, `0x05` = 80 MHz for 720p60/1024×768, `0x0B` = 40 MHz for 640×480)
 * `0xF007`: bits 1:0 = YUY2/bridge clock enables
 * `0xF00B`: Active-low soft resets — bits 1:0 = USB, bit 5 = `0xF6xx` video proc, bit 6 = `0xF5xx` SDRAM controller, bit 7 = video-to-USB bridge FIFO
 * `0xF00C`: bit 0 = active-low YUY2/USB bridge reset (pulse low with `0xF00B` bit 7 to flush bridge FIFO cleanly between streams)
@@ -85,11 +93,25 @@ Autonomously streams UVC-headered 30 KB Bulk payloads from `0xF6xx` directly int
   * `0xF038` (`REG_VID_IN_FMT`): bit 1 (`0x02`) = YCbCr input enable (`0` = RGB, `1` = YCbCr); bit 5 (`0x20`) = wide-input (`in_w > 1920`, e.g. 1440p60 / 4K30) or YCbCr 4:2:0 half-clock mode (requires capping pre-scaler SDRAM width `mem_w <= in_w / 2`, i.e. `pre_h >= 2.0x`)
   * `0xF039` (`REG_VID_ROUTE9`): bits 3:0 = `0x04 | mode` (`0x04` = RGB→YUY2 CSC, `0x05` = YCbCr 4:4:4, `0x06` = YCbCr 4:2:2, `0x07` = YCbCr 4:2:0)
   * Static routing defaults: `F030|=0x10`, `F031|=0x01`, `F03A|=0x0A`, `F03B=0x01`, `F03E=0x01`
-* `0xF04C`: bit 1 = format select (`0` = YUY2, `1` = MJPEG), bit 0 = bridge enable
+* `0xF04C`: bit 1 = format select (`0` = YUY2, `1` = MJPEG; **must** be set before `0xF120 = 0x89` as the packetizer latches the framing mode on start), bit 0 = bridge enable
 * `0xF04D`: bits 6:5 (`0x60`) = bridge output enable
 * `0xF050`: bit 0 = bridge pause/reset (`0` = running, `1` = paused)
 * `0xF056`: bit 0 = FRC/bridge enable
 * `0xF060`–`0xF065`: HDMI RX / DDC wrapper — `0xF062` bit 7 = CPU EDID RAM access (`0xF900`–`0xF9FF`), `0xF063` bit 3 (`0x08`) = HPD high
+
+## Hardware Baseline MJPEG Encoder (`0xF800`–`0xF827`)
+Autonomously encodes baseline YUV 4:2:2 (16×8 MCU) JPEG frames with full `SOI`/`DQT`/`SOF0`/`DHT`/`SOS`/`EOI` framing directly into the `0xF12x` UVC Bulk packetizer at **0% 8051 CPU usage**. Registers `0xF800`–`0xF827` are **write-only** (read back `0x00`). Width must be a multiple of 16 and height a multiple of 8.
+* `0xF820` (`REG_JPEG_RST`): Soft reset — write `0x02`, wait ≥ 8 NOPs, write `0x00`, then `0x01` to release (hold `0x02` when idle / YUY2).
+* `0xF800`–`0xF803` (`REG_JPEG_CTRL`): 32-bit BE run control — write `00 00 00 00` to halt before programming, `00 00 00 01` to start encoding.
+* `0xF826` (`REG_JPEG_QTAB_ADDR`) & `0xF827` (`REG_JPEG_QTAB_DATA`): Quantization table port — write `0xF826 = 0x00`, then write **128 bytes** sequentially to `0xF827` (64-byte Luma Q-table + 64-byte Chroma Q-table in ITU-T T.81 zig-zag order; hardware emits `DQT` markers and table IDs `0x00`/`0x01` automatically).
+* `0xF804`–`0xF805`: Frame height (**big-endian**).
+* `0xF806`–`0xF809`: Encoder mode/header flags (`0x01, 0xE2, 0x00, 0x00`).
+* `0xF80A`–`0xF80B`: Total 16×8 MCU count minus 1 (`(width * height) / 128 - 1`, **big-endian**).
+* `0xF80C`–`0xF80D`: Frame width (**big-endian**).
+* `0xF80E`–`0xF81F`: YUV 4:2:2 component sampling factors (`Y=2×1, Cb=1×1, Cr=1×1`): `00 01 00 00 21 10 00 00 11 07 00 00 11 07 00 00 00 01`.
+* `0xF821`–`0xF822`: SOF0 frame width (**little-endian**).
+* `0xF823`–`0xF824`: SOF0 frame height (**little-endian**).
+* **Initialization sequence:** Halt JPEG (`0xF803=0, 0xF820=2`) and clear `0xF04C` bit 1 before bridge reset, configure output timing (`0xF006` + `VPLL = 2 × pixel_clk` + `0xF6xx`), wait for `0xF620` VSYNC latch, release bridge resets (`0xF050`/`0xF00B`/`0xF00C`), set `0xF04C |= 0x02`, program `0xF800`–`0xF827` with interrupts masked (`EA = 0`), enable bridge output (`0xF04C |= 0x01`, `0xF007 |= 0x03`, `0xF04D |= 0x60`), then arm `0xF120 = 0x89` + DWC3 EP7 TRB ring.
 
 ## SDRAM Controller & Frame Rate Converter (`0xF500`–`0xF5EF`)
 * `0xF500`: bit 0 = one-shot SDRAM init trigger (self-clears `0xE1 -> 0xE0`; trigger once after init, do not re-trigger while FRC is active)

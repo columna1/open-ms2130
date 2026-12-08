@@ -15,6 +15,7 @@ void    audio_init(void);
 void    audio_on_hdmi_lock(void);
 void    audio_on_hdmi_unlock(void);
 void    audio_poll_rate(void);
+void    audio_watchdog_poll(void);
 void    audio_stream_start(uint16_t cur_uframe);
 void    audio_stream_stop(void);
 void    audio_on_xfer_complete(void);

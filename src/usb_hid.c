@@ -168,6 +168,9 @@ static __xdata uint8_t ep0_pu_cs = 0;
 static __xdata uint8_t usb_is_ss = 0;
 static __xdata uint8_t usb_config_val = 0;
 static __xdata uint8_t audio_alt = 0;
+static __xdata uint8_t ep7_start_pending = 0;
+static __xdata uint8_t ep5_start_pending = 0;
+static __xdata uint16_t ep5_pending_uframe = 0;
 static __xdata uint8_t setup_pkt[8];
 
 static uint8_t read_sfr_by_addr(uint8_t addr) {
@@ -383,7 +386,10 @@ static void ep0_handle_setup(void) {
                     uint8_t new_alt = (uint8_t)(wVal & 0xFFu);
                     audio_alt = new_alt;
                     if (new_alt == 0u) {
+                        ep5_start_pending = 0u;
                         audio_stream_stop();
+                    } else if (!dwc3_ep_isoch_in_is_active() && !dwc3_ep_isoch_in_is_ending()) {
+                        dwc3_ep_cmd(DWC3_EP_ISOCH_IN_PHYS, DWC3_DEPCMD_CLEARSTALL, 0uL, 0uL, 0uL);
                     }
                 }
                 ep0_state = EP0_STATUS2_IN_WAIT;
@@ -509,10 +515,6 @@ stall:
     ep0_arm_setup();
 }
 
-static __xdata uint8_t ep7_start_pending = 0;
-static __xdata uint8_t ep5_start_pending = 0;
-static __xdata uint16_t ep5_pending_uframe = 0;
-
 static void handle_dwc3_event(uint32_t ev) {
     if (ev & 1uL) {
         /* Device Event */
@@ -547,12 +549,27 @@ static void handle_dwc3_event(uint32_t ev) {
                 uint8_t cmd_type = (uint8_t)((ev >> 24) & 0x0Fu);
                 if (cmd_type == (uint8_t)DWC3_DEPCMD_ENDTRANSFER) {
                     dwc3_ep_isoch_in_on_cmd_complete();
-                    ep5_start_pending = 0u;
+                    if (audio_alt == 1u) {
+                        if (ep5_start_pending) {
+                            ep5_start_pending = 0u;
+                            audio_stream_start(ep5_pending_uframe);
+                        } else {
+                            /* Guarantee DWC3 fires a fresh 16-bit uFrame XFERNOTREADY on next 1 ms poll */
+                            dwc3_ep_cmd(DWC3_EP_ISOCH_IN_PHYS, DWC3_DEPCMD_CLEARSTALL, 0uL, 0uL, 0uL);
+                        }
+                    } else {
+                        ep5_start_pending = 0u;
+                    }
                 }
             } else if (ev_type == DWC3_DEPEVT_XFERNOTREADY) { /* bits 31:16 = current uFrame */
                 uint16_t uframe = (uint16_t)(ev >> 16);
-                if (audio_alt == 1u && !dwc3_ep_isoch_in_is_ending()) {
-                    audio_on_xfer_not_ready(uframe);
+                if (audio_alt == 1u) {
+                    if (dwc3_ep_isoch_in_is_ending()) {
+                        ep5_start_pending = 1u;
+                        ep5_pending_uframe = uframe;
+                    } else {
+                        audio_on_xfer_not_ready(uframe);
+                    }
                 }
             } else if (ev_type == DWC3_DEPEVT_XFERCOMPLETE) {
                 audio_on_xfer_complete();
@@ -643,6 +660,10 @@ void usb_hid_init(void) {
     usb_config_val = 0;
     uvc_init();
     dwc3_core_init();
+}
+
+uint8_t usb_hid_audio_alt(void) {
+    return audio_alt;
 }
 
 void usb_hid_poll(void) {

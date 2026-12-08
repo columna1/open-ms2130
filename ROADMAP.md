@@ -16,8 +16,8 @@ Planned features, compatibility work, and improvements over stock MS2130 firmwar
   - Expanded EDID (validated with `edid-decode`) & `hdmirx_get_input_size()` to support PC/BIOS/retro modes (`640×480`, `480p`, `576p`, `800×600`, `1024×768`, `1280×800`, `1280×1024`, `1440×900`, `1600×900`), **1440p60 (`2560×1440@60`)**, and **4K30 (`3840×2160@30`)** with multi-band TMDS PHY PLL locking (`0xFC05`/`0xFC08`), `0xF038` bit 5 wide-input mode + `mem_w <= in_w / 2` SDRAM bandwidth cap, and multi-ratio pre-scaler filters (`0xF601`/`0xF609`).
 - [ ] **Windows & macOS Descriptor Verification**
   - Audit and test UVC 1.10 / UAC 1.0 descriptors against Windows (`usbvideo.sys` / `usbaudio.sys`) and macOS CoreMediaIO for plug-and-play cross-platform compatibility.
-- [ ] **USB 2.0 High-Speed Usability**
-  - Add lower-resolution YUY2 modes (`1280×720@30`, `640×480@60`) and investigate enabling the MS2130 hardware MJPEG encoder (`0xF04C` bit 1) for smooth 1080p streaming on USB 2.0 ports.
+- [x] **USB 2.0 High-Speed Usability & Hardware MJPEG**
+  - Enabled the MS2130's built-in hardware baseline YUV 4:2:2 MJPEG encoder (`0xF800`–`0xF827`, `0xF04C` bit 1) with ITU-T T.81 Q=75 quantization tables and VPLL `2 × pixel_clk` locking (`320 / 160 / 80 MHz`), exposing `1920×1080`, `1280×720`, `1024×768`, and `640×480` MJPEG (at ~12–15 MB/s for 1080p60 — well within USB 2.0 High-Speed bandwidth) alongside native 4:3 YUY2 modes.
 - [ ] **Multi-Rate Audio Verification & UAC Volume**
   - Hardware-verify 44.1 kHz, 96 kHz, and 192 kHz HDMI audio inputs through the `0xF84x` ASRC, zero audio SRAM cleanly on HDMI unlock, and optionally add UAC 1.0 Volume control.
 - [ ] **MS2130S / MS2131 / MS2131S Support**
