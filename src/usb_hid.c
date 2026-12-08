@@ -15,6 +15,56 @@
  *   IF 4:    HID vendor interface (ms213x_flash / register access)
  */
 
+/* --- USB / HID / UAC Protocol Constants --- */
+
+#define USB_RT_DIR_IN           0x80u
+#define USB_RT_TYPE_MASK        0x60u
+#define USB_RT_TYPE_STD         0x00u
+#define USB_RT_TYPE_CLASS       0x20u
+#define USB_RT_RECIP_MASK       0x1Fu
+#define USB_RT_RECIP_EP         0x02u
+
+#define USB_REQ_GET_STATUS      0x00u
+#define USB_REQ_CLEAR_FEATURE   0x01u
+#define USB_REQ_SET_FEATURE     0x03u
+#define USB_REQ_SET_ADDRESS     0x05u
+#define USB_REQ_GET_DESCRIPTOR  0x06u
+#define USB_REQ_GET_CONFIG      0x08u
+#define USB_REQ_SET_CONFIG      0x09u
+#define USB_REQ_GET_INTERFACE   0x0Au
+#define USB_REQ_SET_INTERFACE   0x0Bu
+#define USB_REQ_SET_SEL         0x30u
+#define USB_REQ_SET_ISOCH_DELAY 0x31u
+
+#define USB_DT_DEVICE           0x01u
+#define USB_DT_CONFIG           0x02u
+#define USB_DT_STRING           0x03u
+#define USB_DT_BOS              0x0Fu
+#define USB_DT_HID_REPORT       0x22u
+
+#define USB_IF_UVC_VC           0u
+#define USB_IF_UVC_VS           1u
+#define USB_IF_UAC_AC           2u
+#define USB_IF_UAC_AS           3u
+#define USB_IF_HID              4u
+#define USB_EP_AUDIO_IN         0x0082u
+#define USB_EP_VIDEO_IN         0x0083u
+
+#define HID_REQ_GET_REPORT      0x01u
+#define HID_REQ_SET_REPORT      0x09u
+#define HID_REQ_SET_IDLE        0x0Au
+#define HID_REQ_SET_PROTOCOL    0x0Bu
+
+#define HID_OP_READ_XDATA       0xB5u
+#define HID_OP_WRITE_XDATA      0xB6u
+#define HID_OP_READ_SFR         0xC5u
+#define HID_OP_WRITE_SFR        0xC6u
+#define HID_OP_FLASH_READ       0xF7u
+#define HID_OP_FLASH_WRITE      0xF8u
+#define HID_OP_FLASH_ERASE      0xFEu
+
+#define UAC_FU_MUTE_CONTROL     0x01u
+
 /* --- USB Descriptors (stored in 8051 CODE flash) --- */
 
 static const __code uint8_t desc_dev_usb2[18] = {
@@ -147,30 +197,30 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
     uint16_t len;
 
     switch (op) {
-        case 0xB5: /* Read XDATA: B5 hi lo -> resp[3] */
+        case HID_OP_READ_XDATA: /* Read XDATA: B5 hi lo -> resp[3] */
             addr16 = ((uint16_t)cmd[1] << 8) | cmd[2];
-            hid_resp_buf[0] = 0xB5;
+            hid_resp_buf[0] = HID_OP_READ_XDATA;
             hid_resp_buf[1] = cmd[1];
             hid_resp_buf[2] = cmd[2];
             hid_resp_buf[3] = xdata_read(addr16);
             break;
 
-        case 0xB6: /* Write XDATA: B6 hi lo val */
+        case HID_OP_WRITE_XDATA: /* Write XDATA: B6 hi lo val */
             addr16 = ((uint16_t)cmd[1] << 8) | cmd[2];
             xdata_write(addr16, cmd[3]);
             break;
 
-        case 0xC5: /* Read SFR: C5 sfr -> resp[2] */
-            hid_resp_buf[0] = 0xC5;
+        case HID_OP_READ_SFR: /* Read SFR: C5 sfr -> resp[2] */
+            hid_resp_buf[0] = HID_OP_READ_SFR;
             hid_resp_buf[1] = cmd[1];
             hid_resp_buf[2] = read_sfr_by_addr(cmd[1]);
             break;
 
-        case 0xC6: /* Write SFR: C6 sfr val */
+        case HID_OP_WRITE_SFR: /* Write SFR: C6 sfr val */
             write_sfr_by_addr(cmd[1], cmd[2]);
             break;
 
-        case 0xF7: /* Read SPI flash */
+        case HID_OP_FLASH_READ: /* Read SPI flash */
             if (cmd[1] == 0x01) {
                 addr24 = ((uint32_t)cmd[2] << 16) | ((uint32_t)cmd[3] << 8) | cmd[4];
                 len = ((uint16_t)cmd[5] << 8) | cmd[6];
@@ -184,7 +234,7 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
             }
             break;
 
-        case 0xF8: /* Write SPI flash */
+        case HID_OP_FLASH_WRITE: /* Write SPI flash */
             if (cmd[1] == 0x01) {
                 flash_write_addr = ((uint32_t)cmd[2] << 16) | ((uint32_t)cmd[3] << 8) | cmd[4];
                 flash_write_len = ((uint16_t)cmd[5] << 8) | cmd[6];
@@ -201,7 +251,7 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
             }
             break;
 
-        case 0xFE: /* Chip-erase SPI flash */
+        case HID_OP_FLASH_ERASE: /* Chip-erase SPI flash */
             spi_flash_chip_erase();
             break;
 
@@ -260,74 +310,74 @@ static void ep0_handle_setup(void) {
     uint16_t out_mps = usb_is_ss ? 512u : 64u;
 
     /* --- Standard Device/Interface Requests --- */
-    if ((bmReq & 0x60u) == 0x00u) {
+    if ((bmReq & USB_RT_TYPE_MASK) == USB_RT_TYPE_STD) {
         switch (bReq) {
-            case 0x06: { /* GET_DESCRIPTOR */
+            case USB_REQ_GET_DESCRIPTOR: {
                 uint8_t dtype = (uint8_t)(wVal >> 8);
                 uint8_t didx  = (uint8_t)(wVal & 0xFFu);
-                if (dtype == 0x01) {
+                if (dtype == USB_DT_DEVICE) {
                     if (usb_is_ss) ep0_send_code(desc_dev_usb3, sizeof(desc_dev_usb3), wLen);
                     else           ep0_send_code(desc_dev_usb2, sizeof(desc_dev_usb2), wLen);
                     return;
-                } else if (dtype == 0x02) {
+                } else if (dtype == USB_DT_CONFIG) {
                     if (usb_is_ss) ep0_send_code(uvc_desc_config_ss, UVC_CFG_SS_LEN, wLen);
                     else           ep0_send_code(uvc_desc_config_hs, UVC_CFG_HS_LEN, wLen);
                     return;
-                } else if (dtype == 0x0F) { /* BOS (USB 3.0) */
+                } else if (dtype == USB_DT_BOS) {
                     ep0_send_code(desc_bos, sizeof(desc_bos), wLen);
                     return;
-                } else if (dtype == 0x03) { /* STRING */
+                } else if (dtype == USB_DT_STRING) {
                     if (didx == 0)      ep0_send_code(desc_str0, sizeof(desc_str0), wLen);
                     else if (didx == 1) ep0_send_code(desc_str1, sizeof(desc_str1), wLen);
                     else if (didx == 2) ep0_send_code(desc_str2, sizeof(desc_str2), wLen);
                     else if (didx == 3) ep0_send_code(desc_str3, sizeof(desc_str3), wLen);
                     else goto stall;
                     return;
-                } else if (dtype == 0x22) { /* HID Report Descriptor */
+                } else if (dtype == USB_DT_HID_REPORT) {
                     ep0_send_code(desc_hid_report, sizeof(desc_hid_report), wLen);
                     return;
                 }
                 goto stall;
             }
-            case 0x05: /* SET_ADDRESS */
+            case USB_REQ_SET_ADDRESS:
                 dwc3_set_address((uint8_t)(wVal & 0x7Fu));
                 ep0_state = EP0_STATUS2_IN_WAIT;
                 return;
-            case 0x09: /* SET_CONFIGURATION */
+            case USB_REQ_SET_CONFIG:
                 usb_config_val = (uint8_t)(wVal & 0xFFu);
                 audio_alt = 0u;
                 if (usb_config_val == 1u) {
                     dwc3_ep_start_cfg();
-                    dwc3_ep_bulk_in_cfg(3u, usb_is_ss ? 1024u : 512u, usb_is_ss ? 15u : 0u);
-                    dwc3_ep_isoch_in_cfg(2u, 192u, 4u);
+                    dwc3_ep_bulk_in_cfg(DWC3_EP_BULK_IN_NUM, usb_is_ss ? 1024u : 512u, usb_is_ss ? 15u : 0u);
+                    dwc3_ep_isoch_in_cfg(DWC3_EP_ISOCH_IN_NUM, 192u, 4u);
                 }
                 ep0_state = EP0_STATUS2_IN_WAIT;
                 return;
-            case 0x08: /* GET_CONFIGURATION */
+            case USB_REQ_GET_CONFIG:
                 hid_cmd_buf[0] = usb_config_val;
                 ep0_send_xdata(hid_cmd_buf, 1, wLen);
                 return;
-            case 0x0A: /* GET_INTERFACE */
-                hid_cmd_buf[0] = (wIdx == 3u) ? audio_alt : 0u;
+            case USB_REQ_GET_INTERFACE:
+                hid_cmd_buf[0] = (wIdx == USB_IF_UAC_AS) ? audio_alt : 0u;
                 ep0_send_xdata(hid_cmd_buf, 1, wLen);
                 return;
-            case 0x00: /* GET_STATUS */
+            case USB_REQ_GET_STATUS:
                 hid_cmd_buf[0] = 0;
                 hid_cmd_buf[1] = 0;
                 ep0_send_xdata(hid_cmd_buf, 2, wLen);
                 return;
-            case 0x01: /* CLEAR_FEATURE */
-                if ((bmReq & 0x1Fu) == 0x02u && wIdx == 0x0083u) {
+            case USB_REQ_CLEAR_FEATURE:
+                if ((bmReq & USB_RT_RECIP_MASK) == USB_RT_RECIP_EP && wIdx == USB_EP_VIDEO_IN) {
                     uvc_stream_stop();
-                    dwc3_ep_bulk_in_clear_halt(3u);
-                } else if ((bmReq & 0x1Fu) == 0x02u && wIdx == 0x0082u) {
+                    dwc3_ep_bulk_in_clear_halt(DWC3_EP_BULK_IN_NUM);
+                } else if ((bmReq & USB_RT_RECIP_MASK) == USB_RT_RECIP_EP && wIdx == USB_EP_AUDIO_IN) {
                     audio_stream_stop();
-                    dwc3_ep_cmd(5u, DWC3_DEPCMD_CLEARSTALL, 0uL, 0uL, 0uL);
+                    dwc3_ep_cmd(DWC3_EP_ISOCH_IN_PHYS, DWC3_DEPCMD_CLEARSTALL, 0uL, 0uL, 0uL);
                 }
                 ep0_state = EP0_STATUS2_IN_WAIT;
                 return;
-            case 0x0B: /* SET_INTERFACE */
-                if (wIdx == 3u) {
+            case USB_REQ_SET_INTERFACE:
+                if (wIdx == USB_IF_UAC_AS) {
                     uint8_t new_alt = (uint8_t)(wVal & 0xFFu);
                     audio_alt = new_alt;
                     if (new_alt == 0u) {
@@ -336,11 +386,11 @@ static void ep0_handle_setup(void) {
                 }
                 ep0_state = EP0_STATUS2_IN_WAIT;
                 return;
-            case 0x03: /* SET_FEATURE */
-            case 0x31: /* SET_ISOCH_DELAY (USB 3.0) */
+            case USB_REQ_SET_FEATURE:
+            case USB_REQ_SET_ISOCH_DELAY:
                 ep0_state = EP0_STATUS2_IN_WAIT;
                 return;
-            case 0x30: /* SET_SEL (USB 3.0, 6-byte OUT data stage) */
+            case USB_REQ_SET_SEL:
                 ep0_pending_out = OUT_NONE;
                 ep0_state = EP0_DATA_OUT;
                 dwc3_ep0_start_trb(0, DWC3_DMA_EP0_DATA, out_mps, DWC3_TRBCTL_CONTROL_DATA);
@@ -350,82 +400,82 @@ static void ep0_handle_setup(void) {
         }
     }
 
-    /* --- Class-Specific Interface Requests (UVC IF 0/1 & HID IF 4) --- */
-    if ((bmReq & 0x60u) == 0x20u) {
+    /* --- Class-Specific Interface Requests (UVC IF 0/1, UAC IF 2/EP 0x82 & HID IF 4) --- */
+    if ((bmReq & USB_RT_TYPE_MASK) == USB_RT_TYPE_CLASS) {
         uint8_t iface = (uint8_t)(wIdx & 0xFFu);
         uint8_t cs    = (uint8_t)(wVal >> 8);
 
-        if (iface == 4u) { /* HID Vendor Interface */
-            if (bReq == 0x01 && (bmReq & 0x80u)) { /* HID GET_REPORT */
+        if (iface == USB_IF_HID) {
+            if (bReq == HID_REQ_GET_REPORT && (bmReq & USB_RT_DIR_IN)) {
                 usb_hid_handle_get_report(hid_cmd_buf);
                 ep0_send_xdata(hid_cmd_buf, 8u, wLen);
                 return;
             }
-            if (bReq == 0x09 && !(bmReq & 0x80u)) { /* HID SET_REPORT */
+            if (bReq == HID_REQ_SET_REPORT && !(bmReq & USB_RT_DIR_IN)) {
                 ep0_pending_out = OUT_HID_SET;
                 ep0_state = EP0_DATA_OUT;
                 dwc3_ep0_start_trb(0, DWC3_DMA_EP0_DATA, out_mps, DWC3_TRBCTL_CONTROL_DATA);
                 return;
             }
-            if (bReq == 0x0A || bReq == 0x0B) { /* SET_IDLE / SET_PROTOCOL */
+            if (bReq == HID_REQ_SET_IDLE || bReq == HID_REQ_SET_PROTOCOL) {
                 ep0_state = EP0_STATUS2_IN_WAIT;
                 return;
             }
-        } else if (iface == 1u) { /* UVC Video Streaming (VS_PROBE / VS_COMMIT) */
-            if (cs == 0x01 || cs == 0x02) {
-                if (bReq == 0x01 && !(bmReq & 0x80u)) { /* SET_CUR */
-                    ep0_pending_out = (cs == 0x02) ? OUT_UVC_COMMIT : OUT_UVC_PROBE;
+        } else if (iface == USB_IF_UVC_VS) { /* UVC Video Streaming (VS_PROBE / VS_COMMIT) */
+            if (cs == UVC_VS_PROBE_CONTROL || cs == UVC_VS_COMMIT_CONTROL) {
+                if (bReq == UVC_SET_CUR && !(bmReq & USB_RT_DIR_IN)) {
+                    ep0_pending_out = (cs == UVC_VS_COMMIT_CONTROL) ? OUT_UVC_COMMIT : OUT_UVC_PROBE;
                     ep0_state = EP0_DATA_OUT;
                     dwc3_ep0_start_trb(0, DWC3_DMA_EP0_DATA, out_mps, DWC3_TRBCTL_CONTROL_DATA);
                     return;
                 }
-                if ((bmReq & 0x80u) && (bReq == 0x81 || bReq == 0x82 || bReq == 0x83 || bReq == 0x87)) {
+                if ((bmReq & USB_RT_DIR_IN) && (bReq == UVC_GET_CUR || bReq == UVC_GET_MIN || bReq == UVC_GET_MAX || bReq == UVC_GET_DEF)) {
                     uvc_fill_probe(uvc_ctrl_buf, bReq);
                     ep0_send_xdata(uvc_ctrl_buf, UVC_PROBE_LEN, wLen);
                     return;
                 }
-                if (bReq == 0x85 && (bmReq & 0x80u)) { /* GET_LEN */
+                if (bReq == UVC_GET_LEN && (bmReq & USB_RT_DIR_IN)) {
                     uvc_ctrl_buf[0] = UVC_PROBE_LEN;
                     uvc_ctrl_buf[1] = 0;
                     ep0_send_xdata(uvc_ctrl_buf, 2u, wLen);
                     return;
                 }
-                if (bReq == 0x86 && (bmReq & 0x80u)) { /* GET_INFO */
+                if (bReq == UVC_GET_INFO && (bmReq & USB_RT_DIR_IN)) {
                     uvc_ctrl_buf[0] = 0x03; /* GET + SET supported */
                     ep0_send_xdata(uvc_ctrl_buf, 1u, wLen);
                     return;
                 }
             }
-        } else if (iface == 2u) { /* UAC 1.0 Audio Control (Feature Unit ID 2 Mute) */
-            if (cs == 0x01u) {
-                if (bReq == 0x01u && !(bmReq & 0x80u)) { /* SET_CUR mute */
+        } else if (iface == USB_IF_UAC_AC) { /* UAC 1.0 Audio Control (Feature Unit ID 2 Mute) */
+            if (cs == UAC_FU_MUTE_CONTROL) {
+                if (bReq == UVC_SET_CUR && !(bmReq & USB_RT_DIR_IN)) {
                     ep0_pending_out = OUT_UAC_MUTE;
                     ep0_state = EP0_DATA_OUT;
                     dwc3_ep0_start_trb(0, DWC3_DMA_EP0_DATA, out_mps, DWC3_TRBCTL_CONTROL_DATA);
                     return;
                 }
-                if (bReq == 0x81u && (bmReq & 0x80u)) { /* GET_CUR mute */
+                if (bReq == UVC_GET_CUR && (bmReq & USB_RT_DIR_IN)) {
                     uvc_ctrl_buf[0] = audio_get_mute();
                     ep0_send_xdata(uvc_ctrl_buf, 1u, wLen);
                     return;
                 }
             }
-        } else if ((bmReq & 0x1Fu) == 0x02u && wIdx == 0x0082u) { /* UAC EP 0x82 class control */
-            if (!(bmReq & 0x80u) && bReq == 0x01u) { /* SET_CUR sample rate (ignore, fixed 48 kHz) */
+        } else if ((bmReq & USB_RT_RECIP_MASK) == USB_RT_RECIP_EP && wIdx == USB_EP_AUDIO_IN) {
+            if (!(bmReq & USB_RT_DIR_IN) && bReq == UVC_SET_CUR) { /* SET_CUR sample rate (fixed 48 kHz) */
                 ep0_pending_out = OUT_NONE;
                 ep0_state = EP0_DATA_OUT;
                 dwc3_ep0_start_trb(0, DWC3_DMA_EP0_DATA, out_mps, DWC3_TRBCTL_CONTROL_DATA);
                 return;
             }
-            if ((bmReq & 0x80u) && bReq == 0x81u) { /* GET_CUR sample rate -> 48000 Hz */
+            if ((bmReq & USB_RT_DIR_IN) && bReq == UVC_GET_CUR) { /* GET_CUR sample rate -> 48000 Hz */
                 uvc_ctrl_buf[0] = 0x80u;
                 uvc_ctrl_buf[1] = 0xBBu;
                 uvc_ctrl_buf[2] = 0x00u;
                 ep0_send_xdata(uvc_ctrl_buf, 3u, wLen);
                 return;
             }
-        } else if (iface == 0u) { /* UVC Video Control */
-            if (bReq == 0x81 && (bmReq & 0x80u)) { /* GET_CUR (e.g. error code) */
+        } else if (iface == USB_IF_UVC_VC) { /* UVC Video Control */
+            if (bReq == UVC_GET_CUR && (bmReq & USB_RT_DIR_IN)) { /* GET_CUR (e.g. error code) */
                 uvc_ctrl_buf[0] = 0x00;
                 ep0_send_xdata(uvc_ctrl_buf, 1u, wLen);
                 return;
@@ -446,7 +496,7 @@ static void handle_dwc3_event(uint32_t ev) {
     if (ev & 1uL) {
         /* Device Event */
         uint8_t ev_type = (uint8_t)((ev >> 8) & 0x0Fu);
-        if (ev_type == 1u) { /* USBRST */
+        if (ev_type == DWC3_DEVT_USBRST) {
             ep7_start_pending = 0u;
             ep5_start_pending = 0u;
             audio_alt = 0u;
@@ -457,10 +507,10 @@ static void handle_dwc3_event(uint32_t ev) {
             dwc3_set_address(0u);
             usb_config_val = 0u;
             ep0_arm_setup();
-        } else if (ev_type == 2u) { /* CONNECTDONE */
+        } else if (ev_type == DWC3_DEVT_CONNECTDONE) {
             uint8_t speed = (uint8_t)(dwc3_reg_read(DWC3_DSTS) & 0x07u);
-            uint16_t mps = (speed == 4u) ? 512u : 64u;
-            usb_is_ss = (speed == 4u) ? 1u : 0u;
+            uint16_t mps = (speed == DWC3_DSTS_SUPERSPEED) ? 512u : 64u;
+            usb_is_ss = (speed == DWC3_DSTS_SUPERSPEED) ? 1u : 0u;
             dwc3_ep0_cfg(0, mps, 1);
             dwc3_ep0_cfg(1, mps, 1);
             ep0_arm_setup();
@@ -471,8 +521,8 @@ static void handle_dwc3_event(uint32_t ev) {
         uint8_t ev_type = (uint8_t)((ev >> 6) & 0x0Fu);
         uint8_t ev_status = (uint8_t)((ev >> 12) & 0x0Fu);
 
-        if (ep == 5u) { /* Isoch IN EP 0x82 (UAC Audio) */
-            if (ev_type == 7u) { /* EPCMDCMPLT */
+        if (ep == DWC3_EP_ISOCH_IN_PHYS) { /* Isoch IN EP 0x82 (UAC Audio) */
+            if (ev_type == DWC3_DEPEVT_EPCMDCMPLT) {
                 uint8_t cmd_type = (uint8_t)((ev >> 24) & 0x0Fu);
                 if (cmd_type == (uint8_t)DWC3_DEPCMD_ENDTRANSFER) {
                     dwc3_ep_isoch_in_on_cmd_complete();
@@ -481,7 +531,7 @@ static void handle_dwc3_event(uint32_t ev) {
                         audio_stream_start(ep5_pending_uframe);
                     }
                 }
-            } else if (ev_type == 3u) { /* XFERNOTREADY (bits 31:16 = current uFrame) */
+            } else if (ev_type == DWC3_DEPEVT_XFERNOTREADY) { /* bits 31:16 = current uFrame */
                 uint16_t uframe = (uint16_t)(ev >> 16);
                 if (audio_alt == 1u) {
                     if (dwc3_ep_isoch_in_is_ending()) {
@@ -495,11 +545,11 @@ static void handle_dwc3_event(uint32_t ev) {
             return;
         }
 
-        if (ep == 7u) {
-            if (ev_type == 7u) { /* EPCMDCMPLT: async DEPENDXFER finished */
+        if (ep == DWC3_EP_BULK_IN_PHYS) { /* Bulk IN EP 0x83 (UVC Video) */
+            if (ev_type == DWC3_DEPEVT_EPCMDCMPLT) {
                 uint8_t cmd_type = (uint8_t)((ev >> 24) & 0x0Fu);
                 if (cmd_type == (uint8_t)DWC3_DEPCMD_ENDTRANSFER) {
-                    dwc3_ep_bulk_in_on_cmd_complete(3u);
+                    dwc3_ep_bulk_in_on_cmd_complete(DWC3_EP_BULK_IN_NUM);
                     if (ep7_start_pending) {
                         ep7_start_pending = 0u;
                         uvc_stream_start();
@@ -507,20 +557,20 @@ static void handle_dwc3_event(uint32_t ev) {
                         uvc_on_ep7_cmd_complete();
                     }
                 }
-            } else if (ev_type == 3u) { /* XFERNOTREADY on Bulk IN EP 0x83 */
+            } else if (ev_type == DWC3_DEPEVT_XFERNOTREADY) {
                 if (dwc3_ep_bulk_in_is_ending()) {
                     ep7_start_pending = 1u;
                 } else {
                     uvc_stream_start();
                 }
-            } else if (ev_type == 1u) { /* XFERCOMPLETE on Bulk IN EP 0x83 */
+            } else if (ev_type == DWC3_DEPEVT_XFERCOMPLETE) {
                 uvc_stream_on_xfer_complete();
             }
             return;
         }
         if (ep > 1u) return;
 
-        if (ev_type == 1u) { /* XFERCOMPLETE */
+        if (ev_type == DWC3_DEPEVT_XFERCOMPLETE) {
             if (ep0_state == EP0_SETUP && ep == 0u) {
                 ep0_setup_armed = 0;
                 dwc3_mem_read_bytes(DWC3_DMA_EP0_SETUP, setup_pkt, 8u);
@@ -544,8 +594,8 @@ static void handle_dwc3_event(uint32_t ev) {
             } else if (ep0_state == EP0_STATUS_ACTIVE) {
                 ep0_arm_setup();
             }
-        } else if (ev_type == 3u) { /* XFERNOTREADY */
-            if (ev_status == 2u) { /* Control Status stage requested */
+        } else if (ev_type == DWC3_DEPEVT_XFERNOTREADY) {
+            if (ev_status == DWC3_DEPEVT_STATUS_CTRL_STS) {
                 if (ep0_state == EP0_STATUS2_IN_WAIT && ep == 1u) {
                     ep0_state = EP0_STATUS_ACTIVE;
                     dwc3_ep0_start_trb(1, DWC3_DMA_EP0_DATA, 0u, DWC3_TRBCTL_CONTROL_STATUS2);

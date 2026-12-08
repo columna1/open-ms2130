@@ -224,7 +224,7 @@ void dwc3_ep_bulk_in_stop(uint8_t usb_ep_num) {
     bulk_ep_ending = 1u;
     bulk_xfer_active = 0u;
     dwc3_ep_cmd(phys_ep,
-                DWC3_DEPCMD_ENDTRANSFER | (1uL << 8) | (1uL << 11) | ((uint32_t)bulk_xfer_rsc << 16),
+                DWC3_DEPCMD_ENDTRANSFER | DWC3_DEPCMD_CMDIOC | DWC3_DEPCMD_FORCERM | ((uint32_t)bulk_xfer_rsc << 16),
                 0uL, 0uL, 0uL);
 }
 
@@ -256,12 +256,12 @@ void dwc3_ep_bulk_in_prepare_hw_ring(void) {
 
     /* Must be called while hardware video packetizer is stopped (0xF120 = 0x80)
      * so 8051 TRB writes never race with 0xF12x hardware TRB length updates. */
-    dwc3_mem_write32(t0 + 0u,  0x0000uL);
+    dwc3_mem_write32(t0 + 0u,  (uint32_t)DWC3_DMA_VID_BUF0);
     dwc3_mem_write32(t0 + 4u,  0uL);
     dwc3_mem_write32(t0 + 8u,  0uL);
     dwc3_mem_write32(t0 + 12u, DWC3_TRBCTL_NORMAL | DWC3_TRB_CTRL_CSP | DWC3_TRB_CTRL_HWO);
 
-    dwc3_mem_write32(t1 + 0u,  0x7800uL);
+    dwc3_mem_write32(t1 + 0u,  (uint32_t)DWC3_DMA_VID_BUF1);
     dwc3_mem_write32(t1 + 4u,  0uL);
     dwc3_mem_write32(t1 + 8u,  0uL);
     dwc3_mem_write32(t1 + 12u, DWC3_TRBCTL_NORMAL | DWC3_TRB_CTRL_CSP | DWC3_TRB_CTRL_HWO);
@@ -290,12 +290,12 @@ void dwc3_ep_isoch_in_prepare_hw_ring(void) {
     uint16_t t2 = DWC3_DMA_AUDIO_TRB + 32u;
 
     /* Populate circular 3-TRB Isoch IN ring while 0xF100 = 0x00 */
-    dwc3_mem_write32(t0 + 0u,  0xF000uL);
+    dwc3_mem_write32(t0 + 0u,  (uint32_t)DWC3_DMA_AUDIO_BUF);
     dwc3_mem_write32(t0 + 4u,  0uL);
     dwc3_mem_write32(t0 + 8u,  0x00C0uL); /* 192 bytes (1 ms @ 48 kHz 16b 2ch) */
     dwc3_mem_write32(t0 + 12u, DWC3_TRBCTL_ISOCHRONOUS_FIRST | DWC3_TRB_CTRL_CSP | DWC3_TRB_CTRL_HWO);
 
-    dwc3_mem_write32(t1 + 0u,  0xF200uL);
+    dwc3_mem_write32(t1 + 0u,  (uint32_t)DWC3_DMA_AUDIO_BUF1);
     dwc3_mem_write32(t1 + 4u,  0uL);
     dwc3_mem_write32(t1 + 8u,  0x00C0uL);
     dwc3_mem_write32(t1 + 12u, DWC3_TRBCTL_ISOCHRONOUS_FIRST | DWC3_TRB_CTRL_CSP | DWC3_TRB_CTRL_HWO);
@@ -319,7 +319,7 @@ void dwc3_ep_isoch_in_kick_hw_ring(uint8_t usb_ep_num, uint16_t cur_uframe) {
                     DWC3_DEPCMD_STARTTRANSFER | ((uint32_t)target_uf << 16),
                     0uL, (uint32_t)DWC3_DMA_AUDIO_TRB, 0uL);
         res = dwc3_reg_read(DWC3_DEPCMD(phys_ep));
-        if (((res >> 12) & 0x0FuL) != 3uL) {
+        if (((res >> 12) & 0x0FuL) != DWC3_CMDSTS_BUS_EXPIRY) {
             break;
         }
         target_uf = (uint16_t)((target_uf + 8u) & 0xFFF8u);
@@ -337,7 +337,7 @@ void dwc3_ep_isoch_in_stop(uint8_t usb_ep_num) {
     isoch_ep_ending = 1u;
     isoch_xfer_active = 0u;
     dwc3_ep_cmd(phys_ep,
-                DWC3_DEPCMD_ENDTRANSFER | (1uL << 8) | (1uL << 11) | ((uint32_t)isoch_xfer_rsc << 16),
+                DWC3_DEPCMD_ENDTRANSFER | DWC3_DEPCMD_CMDIOC | DWC3_DEPCMD_FORCERM | ((uint32_t)isoch_xfer_rsc << 16),
                 0uL, 0uL, 0uL);
 }
 
@@ -414,11 +414,11 @@ static void ms2130_usb_pll1_init(void) {
 
 static void ms2130_dwc3_sram_init(void) {
     /* Pre-stamp video UVC ping-pong headers & zero audio ping-pong buffers */
-    dwc3_mem_write32(0x0000u, 0x00008C0CuL);
-    dwc3_mem_write32(0x7800u, 0x00008C0CuL);
+    dwc3_mem_write32(DWC3_DMA_VID_BUF0, 0x00008C0CuL);
+    dwc3_mem_write32(DWC3_DMA_VID_BUF1, 0x00008C0CuL);
     for (uint8_t i = 0; i < 0x30u; i++) {
-        dwc3_mem_write32((uint16_t)(0xF000u + ((uint16_t)i << 2)), 0uL);
-        dwc3_mem_write32((uint16_t)(0xF200u + ((uint16_t)i << 2)), 0uL);
+        dwc3_mem_write32((uint16_t)(DWC3_DMA_AUDIO_BUF + ((uint16_t)i << 2)), 0uL);
+        dwc3_mem_write32((uint16_t)(DWC3_DMA_AUDIO_BUF1 + ((uint16_t)i << 2)), 0uL);
     }
 }
 
@@ -436,10 +436,10 @@ void dwc3_core_init(void) {
     REG_USBPHY_09 = 0x02;
     REG_USBPHY_21 = 0x03;
 
-    /* 2. Device Core Soft Reset (DCTL bit 30 = CSFTRST) */
+    /* 2. Device Core Soft Reset (DCTL.CSFTRST) */
     r = dwc3_reg_read(DWC3_DCTL);
-    dwc3_reg_write(DWC3_DCTL, r | (1uL << 30));
-    while (dwc3_reg_read(DWC3_DCTL) & (1uL << 30)) {
+    dwc3_reg_write(DWC3_DCTL, r | DWC3_DCTL_CSFTRST);
+    while (dwc3_reg_read(DWC3_DCTL) & DWC3_DCTL_CSFTRST) {
     }
 
     /* 3. Configure Event Buffer 0 at DMA RAM 0xFA00 (256 bytes) */
@@ -487,7 +487,7 @@ void dwc3_core_init(void) {
     REG_USBPHY_15 = 0x01;
     REG_VPLL_2A   = 0x00;
 
-    /* 10. Connect to host (DCTL.RUN_STOP = bit 31) */
+    /* 10. Connect to host (DCTL.RUN_STOP) */
     r = dwc3_reg_read(DWC3_DCTL);
-    dwc3_reg_write(DWC3_DCTL, r | (1uL << 31));
+    dwc3_reg_write(DWC3_DCTL, r | DWC3_DCTL_RUN_STOP);
 }

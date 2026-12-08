@@ -27,7 +27,7 @@
 #define DWC3_DEPCMDPAR0(n)  (0xC808u + ((uint16_t)(n) << 4))
 #define DWC3_DEPCMD(n)      (0xC80Cu + ((uint16_t)(n) << 4))
 
-/* DWC3 DEPCMD opcodes */
+/* DWC3 DEPCMD opcodes & flags */
 #define DWC3_DEPCMD_DEPCFG          0x01uL
 #define DWC3_DEPCMD_DEPXFERCFG      0x02uL
 #define DWC3_DEPCMD_SETSTALL        0x04uL
@@ -35,7 +35,29 @@
 #define DWC3_DEPCMD_STARTTRANSFER   0x06uL
 #define DWC3_DEPCMD_ENDTRANSFER     0x08uL
 #define DWC3_DEPCMD_DEPSTARTCFG     0x09uL
+#define DWC3_DEPCMD_CMDIOC          (1uL << 8)
 #define DWC3_DEPCMD_CMDACT          (1uL << 10)
+#define DWC3_DEPCMD_FORCERM         (1uL << 11)
+#define DWC3_CMDSTS_BUS_EXPIRY      3uL
+
+/* DWC3 DCTL / DSTS / Event Buffer constants */
+#define DWC3_DCTL_CSFTRST           (1uL << 30)
+#define DWC3_DCTL_RUN_STOP          (1uL << 31)
+#define DWC3_DSTS_SUPERSPEED        4u
+
+#define DWC3_DEVT_USBRST            1u
+#define DWC3_DEVT_CONNECTDONE       2u
+
+#define DWC3_DEPEVT_XFERCOMPLETE    1u
+#define DWC3_DEPEVT_XFERNOTREADY    3u
+#define DWC3_DEPEVT_EPCMDCMPLT      7u
+#define DWC3_DEPEVT_STATUS_CTRL_STS 2u
+
+/* USB / Physical endpoint mapping */
+#define DWC3_EP_ISOCH_IN_NUM        2u   /* USB EP 0x82 -> phys EP 5 */
+#define DWC3_EP_ISOCH_IN_PHYS       5u
+#define DWC3_EP_BULK_IN_NUM         3u   /* USB EP 0x83 -> phys EP 7 */
+#define DWC3_EP_BULK_IN_PHYS        7u
 
 /* DWC3 TRB control bits */
 #define DWC3_TRB_CTRL_HWO           (1uL << 0)
@@ -52,7 +74,10 @@
 #define DWC3_TRBCTL_LINK            (8uL << 4)
 
 /* MS2130 DWC3 DMA SRAM map (64 KB) */
+#define DWC3_DMA_VID_BUF0   0x0000u  /* 30 KB Video Bulk IN ping-pong buffer 0 */
+#define DWC3_DMA_VID_BUF1   0x7800u  /* 30 KB Video Bulk IN ping-pong buffer 1 */
 #define DWC3_DMA_AUDIO_BUF  0xF000u  /* 1 KB Audio Isoch IN ping-pong buffer (0xF000 & 0xF200) */
+#define DWC3_DMA_AUDIO_BUF1 0xF200u  /* Second 512 B Audio Isoch IN half */
 #define DWC3_DMA_EP0_TRB    0xF800u  /* 16-byte EP0 TRB */
 #define DWC3_DMA_BULK_TRB   0xF830u  /* 48-byte Bulk IN EP 0x83 circular 3-TRB ring */
 #define DWC3_DMA_AUDIO_TRB  0xF860u  /* 48-byte Isoch IN EP 0x82 circular 3-TRB ring */

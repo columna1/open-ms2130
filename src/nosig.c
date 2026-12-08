@@ -163,7 +163,7 @@ static void nosig_send_next_chunk(void) {
 
     pkt_len = (uint16_t)(12u + rows_this * (ns_width << 1));
     dwc3_mem_write32(buf_addr, 0x0000000CuL | ((uint32_t)flags << 8));
-    dwc3_ep_bulk_in_start(3u, buf_addr, pkt_len);
+    dwc3_ep_bulk_in_start(DWC3_EP_BULK_IN_NUM, buf_addr, pkt_len);
 }
 
 void nosig_init(void) {
@@ -201,7 +201,7 @@ void nosig_stream_start(uint16_t width, uint16_t height) {
     }
 
     /* Ensure hardware video packetizer is off while CPU owns DWC3 SRAM */
-    (*((volatile __xdata uint8_t *)0xF120)) = 0x80;
+    xdata_write(REG_VID_PKT_CTRL, VID_PKT_STOP);
 
     if (ns_rendered_w != width) {
         nosig_render_sram(width);

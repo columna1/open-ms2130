@@ -124,15 +124,15 @@ static void video_configure_scaler(uint16_t out_w, uint16_t out_h) {
     }
 
     /* Pre-scaler (input -> SDRAM) */
-    XREG(0xF601) = (in_w > mem_w) ? 0x4Bu : 0x47u;
-    write_u16le(0xF602, pre_h);
-    write_u16le(0xF604, in_w);
-    write_u16le(0xF606, mem_w);
+    XREG(REG_PRESCALE_H_FILT) = (in_w > mem_w) ? 0x4Bu : 0x47u;
+    write_u16le(REG_PRESCALE_H_RATIO, pre_h);
+    write_u16le(REG_PRESCALE_IN_W, in_w);
+    write_u16le(REG_PRESCALE_MEM_W, mem_w);
     XREG(0xF608) = 0x11;
-    XREG(0xF609) = (in_h > mem_h) ? 0x00u : 0x03u;
-    write_u16le(0xF60A, pre_v);
-    write_u16le(0xF60C, in_h);
-    write_u16le(0xF60E, mem_h);
+    XREG(REG_PRESCALE_V_FILT) = (in_h > mem_h) ? 0x00u : 0x03u;
+    write_u16le(REG_PRESCALE_V_RATIO, pre_v);
+    write_u16le(REG_PRESCALE_IN_H, in_h);
+    write_u16le(REG_PRESCALE_MEM_H, mem_h);
     XREG(0xF610) = 0x0F;
     XREG(0xF611) = 0x5B;
     XREG(0xF612) = 0x03;
@@ -142,11 +142,11 @@ static void video_configure_scaler(uint16_t out_w, uint16_t out_h) {
 
     /* Post-scaler (SDRAM -> UVC output) */
     XREG(0xF65A) = 0x00;
-    write_u16le(0xF65B, post_h);
-    write_u16le(0xF65D, post_v);
+    write_u16le(REG_POSTSCALE_H_RATIO, post_h);
+    write_u16le(REG_POSTSCALE_V_RATIO, post_v);
     XREG(0xF65F) = 0x06;
-    write_u16le(0xF660, out_w);
-    write_u16le(0xF662, out_h);
+    write_u16le(REG_POSTSCALE_OUT_W, out_w);
+    write_u16le(REG_POSTSCALE_OUT_H, out_h);
 
     /* SDRAM FRC stride = mem_w / 2 in 32-bit words */
     write_u16le(0xF597, mem_w >> 1);
@@ -155,7 +155,7 @@ static void video_configure_scaler(uint16_t out_w, uint16_t out_h) {
 
 void video_update_scaler(void) {
     video_configure_scaler(cur_out_w, cur_out_h);
-    XREG(0xF600) = 0x01;
+    XREG(REG_VID_LATCH) = 0x01;
 }
 
 /*
@@ -191,14 +191,14 @@ static void video_timing_configure(uint16_t width, uint16_t height, uint8_t is_1
 
     /* Timing generator totals & sync widths (0xF621..0xF629) */
     XREG(0xF621) = 0x0C;
-    write_u16le(0xF622, htot);
-    write_u16le(0xF624, vtot);
-    write_u16le(0xF626, 44u);
-    write_u16le(0xF628, 5u);
+    write_u16le(REG_TG_HTOT, htot);
+    write_u16le(REG_TG_VTOT, vtot);
+    write_u16le(REG_TG_HSYNC_W, 44u);
+    write_u16le(REG_TG_VSYNC_W, 5u);
 
     /* Active windows: all 3 identical blocks (0xF62E, 0xF63A, 0xF646) */
     for (uint8_t b = 0; b < 3u; b++) {
-        uint16_t base = 0xF62Eu + (uint16_t)(b * 12u);
+        uint16_t base = REG_TG_WIN0 + (uint16_t)(b * 12u);
         write_u16le(base + 0u,  hde_start);
         write_u16le(base + 2u,  hde_end);
         write_u16le(base + 4u,  vde_start);
@@ -213,11 +213,11 @@ static void video_timing_configure(uint16_t width, uint16_t height, uint8_t is_1
     XREG(0xF66B) = 0x02;
 
     /* Sharpening & luma/chroma range-lift bypass (native low-latency tuning) */
-    XREG(0xF6B0) = 0x00;
-    XREG(0xF6B4) = 0x7A;
-    XREG(0xF6B5) = 0x00; /* Clear bit 1 to disable range lift */
-    XREG(0xF6BE) = 0x11;
-    XREG(0xF6BF) = 0x11;
+    REG_SHARPEN_CTRL = 0x00;
+    XREG(0xF6B4)     = 0x7A;
+    XREG(0xF6B5)     = 0x00; /* Clear bit 1 to disable range lift */
+    REG_LUMA_PROC    = 0x11;
+    REG_CHROMA_PROC  = 0x11;
 
     /* Neutral BCSH */
     XREG(0xF6C0) = 0x00;
@@ -226,16 +226,16 @@ static void video_timing_configure(uint16_t width, uint16_t height, uint8_t is_1
     XREG(0xF6C3) = 0x00;
 
     /* Enable built-in hardware color-bar pattern only when HDMI is not locked */
-    XREG(0xF6EA) = 0x01; /* pattern 1 (0 = black, 9 = gray ramp) */
+    XREG(REG_PAT_SEL) = 0x01; /* pattern 1 (0 = black, 9 = gray ramp) */
     if (!hdmirx_is_locked()) {
-        XREG(0xF6E9) = 0x01;
+        XREG(REG_PAT_EN) = 0x01;
     } else {
-        XREG(0xF6E9) = 0x00;
+        XREG(REG_PAT_EN) = 0x00;
     }
 
     /* Latch timing & video processing registers */
-    XREG(0xF620) = 0x01;
-    XREG(0xF600) = 0x01;
+    XREG(REG_TG_LATCH_ADDR) = 0x01;
+    XREG(REG_VID_LATCH) = 0x01;
 }
 
 static void video_bridge_reset(void) {
@@ -374,19 +374,19 @@ void video_watchdog_poll(void) {
      * If it stayed set since the last poll (~100 ms), the video-to-USB
      * bridge FIFO stalled (e.g. during HDMI hot-unplug) -> pulse bridge reset. */
     if (!video_streaming) return;
-    if (XREG(0xF620) & 0x01u) {
+    if (XREG(REG_TG_LATCH_ADDR) & 0x01u) {
         video_bridge_reset();
         delay_loops(500);
         video_bridge_enable();
     }
-    XREG(0xF620) = 0x01;
+    XREG(REG_TG_LATCH_ADDR) = 0x01;
 }
 
 void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval_100ns) {
     uint8_t is_120hz = (width == 1280u && frame_interval_100ns <= 100000uL) ? 1u : 0u;
 
     /* 0. Reset video-to-USB bridge FIFO cleanly before starting new stream */
-    XREG(0xF120) = 0x80;
+    XREG(REG_VID_PKT_CTRL) = VID_PKT_STOP;
     video_bridge_reset();
     delay_loops(500);
     video_bridge_enable();
@@ -396,35 +396,35 @@ void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval
     video_timing_configure(width, height, is_120hz);
 
     /* 2. Configure Hardware Video Packetizer (0xF10C..0xF12F) while stopped (0xF120=0x80) */
-    XREG(0xF10C) = 0x00;
-    XREG(0xF10D) = 0xFA; /* DWC3 Event Buffer base 0xFA00 */
-    XREG(0xF120) = 0x80;
+    XREG(REG_PKT_EVT_BASE_L)  = (uint8_t)(DWC3_DMA_EVT_BUF & 0xFFu);
+    XREG(REG_PKT_EVT_BASE_H)  = (uint8_t)(DWC3_DMA_EVT_BUF >> 8);
+    XREG(REG_VID_PKT_CTRL)    = VID_PKT_STOP;
 
-    XREG(0xF122) = 0x00; /* Ping-pong buffer base = 0x0000 */
-    XREG(0xF123) = 0x00;
-    XREG(0xF124) = 0x00; /* Total ping-pong size = 0xF000 (60 KB) */
-    XREG(0xF125) = 0xF0;
-    XREG(0xF126) = 0x00; /* Single buffer size = 0x7800 (30 KB) */
-    XREG(0xF127) = 0x78;
-    XREG(0xF128) = (uint8_t)(DWC3_DMA_BULK_TRB & 0xFFu);
-    XREG(0xF129) = (uint8_t)(DWC3_DMA_BULK_TRB >> 8);
-    XREG(0xF12A) = 0x00;
+    XREG(REG_VID_PKT_BASE_L)  = (uint8_t)(DWC3_DMA_VID_BUF0 & 0xFFu);
+    XREG(REG_VID_PKT_BASE_H)  = (uint8_t)(DWC3_DMA_VID_BUF0 >> 8);
+    XREG(REG_VID_PKT_TOTAL_L) = 0x00; /* Total ping-pong size = 0xF000 (60 KB) */
+    XREG(REG_VID_PKT_TOTAL_H) = 0xF0;
+    XREG(REG_VID_PKT_HALF_L)  = 0x00; /* Single buffer size = 0x7800 (30 KB) */
+    XREG(REG_VID_PKT_HALF_H)  = 0x78;
+    XREG(REG_VID_PKT_TRB_L)   = (uint8_t)(DWC3_DMA_BULK_TRB & 0xFFu);
+    XREG(REG_VID_PKT_TRB_H)   = (uint8_t)(DWC3_DMA_BULK_TRB >> 8);
+    XREG(REG_VID_PKT_MODE)    = 0x00;
 
     /* 3. Stamp 12-byte UVC headers & pre-populate circular 3-TRB ring WHILE 0xF120=0x80
      *    so 8051 TRB writes never race with the hardware packetizer! */
-    dwc3_mem_write32(0x0000u, 0x00008C0CuL);
-    dwc3_mem_write32(0x7800u, 0x00008C0CuL);
+    dwc3_mem_write32(DWC3_DMA_VID_BUF0, 0x00008C0CuL);
+    dwc3_mem_write32(DWC3_DMA_VID_BUF1, 0x00008C0CuL);
     dwc3_ep_bulk_in_prepare_hw_ring();
 
     /* 4. Enable hardware packetizer & immediately kick DWC3 DEPSTRTXFER back-to-back */
     video_streaming = 1u;
-    XREG(0xF120) = 0x89;
-    dwc3_ep_bulk_in_kick_hw_ring(3u);
+    XREG(REG_VID_PKT_CTRL) = VID_PKT_RUN;
+    dwc3_ep_bulk_in_kick_hw_ring(DWC3_EP_BULK_IN_NUM);
 }
 
 void video_stream_stop(void) {
     video_streaming = 0u;
-    XREG(0xF120) = 0x80; /* Stop hardware video packetizer */
+    XREG(REG_VID_PKT_CTRL) = VID_PKT_STOP;
     video_bridge_reset(); /* Flush video-to-USB bridge FIFO */
-    dwc3_ep_bulk_in_stop(3u);
+    dwc3_ep_bulk_in_stop(DWC3_EP_BULK_IN_NUM);
 }

@@ -100,6 +100,101 @@ __xdata __at(0xF6B0) volatile uint8_t REG_SHARPEN_CTRL;
 __xdata __at(0xF6BE) volatile uint8_t REG_LUMA_PROC;
 __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
 
+/* Synopsys DWC HDMI RX 32-bit LE Registers (0xE000..0xE808) */
+#define HDMI_SETUP_CTRL         0xE000u  /* bit 0 = HPD, bits 27:24 = 5V detect */
+#define HDMI_SYNC_CTRL          0xE080u
+#define HDMI_VIDEO_CTRL         0xE090u  /* bits 29:28 = AVMUTE / live video enable */
+#define HDMI_MODE_RECOVER       0xE094u
+#define HDMI_CKM_EVLTM          0xE098u
+#define HDMI_CKM_RESULT         0xE09Cu  /* bit 17 = stable, bits 15:0 = TMDS rate */
+#define HDMI_CKM_F              0xE0A8u
+#define HDMI_PDEC_CTRL          0xE144u
+#define HDMI_MD_HACT_PX         0xE150u  /* Detected active horizontal pixels (16-bit LE) */
+#define HDMI_MD_VAL             0xE168u  /* Detected active vertical lines (16-bit LE) */
+#define HDMI_PDEC_ASP_CTRL      0xE16Cu
+#define HDMI_VM_CFG_CH2         0xE174u
+#define HDMI_AUD_FIFO_CTRL      0xE240u  /* bit 0 = audio FIFO soft reset */
+#define HDMI_AUD_SAO_CTRL       0xE258u
+#define HDMI_AUD_MUTE_CTRL      0xE260u  /* bits 10:1 (0x07FE) = audio mute */
+#define HDMI_PHY_I2C_CTRL       0xE2C0u
+#define HDMI_PHY_I2C_ADDR       0xE2C8u
+#define HDMI_PHY_I2C_DATAI      0xE2CCu
+#define HDMI_PHY_I2C_DATAO      0xE2D0u
+#define HDMI_PHY_I2C_OP         0xE2D4u  /* 1 = WR_OPERATION, 2 = RD_OPERATION */
+#define HDMI_MD_HCTRL1          0xE330u
+#define HDMI_MD_VCTRL           0xE33Cu
+#define HDMI_PDEC_ACR_CTS       0xE390u  /* 20-bit ACR CTS */
+#define HDMI_PDEC_ACR_N         0xE394u  /* 20-bit ACR N */
+#define HDMI_MISC_CTRL          0xE400u  /* bit 31 must remain 0 for live video */
+#define HDMI_DMI_DISABLE_IF     0xE800u  /* bits 0..4 = disable, bit 15 = DMI soft reset */
+#define HDMI_DMI_SW_RST         0xE808u
+
+#define HDMI_VIDEO_UNMUTE       0x10000000uL
+#define HDMI_VIDEO_AVMUTE       0x20000000uL
+#define HDMI_VIDEO_MUTE_MASK    0x30000000uL
+#define HDMI_AUD_MUTE_MASK      0x000007FEuL
+#define HDMI_DMI_RUN            0x00005F00uL
+#define HDMI_DMI_RESET          0x0000DF00uL
+
+/* MS2130 Hardware Audio & Video Packetizers (0xF100..0xF12A) */
+#define REG_AUD_PKT_CTRL        0xF100u  /* 0x00 = stop, 0x05 = run Isoch IN */
+#define REG_AUD_PKT_BASE_L      0xF102u
+#define REG_AUD_PKT_BASE_H      0xF103u
+#define REG_AUD_PKT_SIZE_L      0xF104u
+#define REG_AUD_PKT_SIZE_H      0xF105u
+#define REG_AUD_PKT_LEN_L       0xF106u
+#define REG_AUD_PKT_LEN_H       0xF107u
+#define REG_AUD_PKT_TRB_L       0xF108u
+#define REG_AUD_PKT_TRB_H       0xF109u
+#define REG_PKT_EVT_BASE_L      0xF10Cu
+#define REG_PKT_EVT_BASE_H      0xF10Du
+
+#define REG_VID_PKT_CTRL        0xF120u  /* 0x80 = stop, 0x89 = run Bulk IN */
+#define REG_VID_PKT_BASE_L      0xF122u
+#define REG_VID_PKT_BASE_H      0xF123u
+#define REG_VID_PKT_TOTAL_L     0xF124u
+#define REG_VID_PKT_TOTAL_H     0xF125u
+#define REG_VID_PKT_HALF_L      0xF126u
+#define REG_VID_PKT_HALF_H      0xF127u
+#define REG_VID_PKT_TRB_L       0xF128u
+#define REG_VID_PKT_TRB_H       0xF129u
+#define REG_VID_PKT_MODE        0xF12Au
+
+#define AUD_PKT_STOP            0x00u
+#define AUD_PKT_RUN             0x05u
+#define VID_PKT_STOP            0x80u
+#define VID_PKT_RUN             0x89u
+
+/* MS2130 Video Scaler, Timing Generator & Pattern Addresses (0xF600..0xF6EA) */
+#define REG_VID_LATCH           0xF600u
+#define REG_PRESCALE_H_FILT     0xF601u
+#define REG_PRESCALE_H_RATIO    0xF602u
+#define REG_PRESCALE_IN_W       0xF604u
+#define REG_PRESCALE_MEM_W      0xF606u
+#define REG_PRESCALE_V_FILT     0xF609u
+#define REG_PRESCALE_V_RATIO    0xF60Au
+#define REG_PRESCALE_IN_H       0xF60Cu
+#define REG_PRESCALE_MEM_H      0xF60Eu
+#define REG_IN_ACTIVE_PX_H      0xF619u
+#define REG_TG_LATCH_ADDR       0xF620u
+#define REG_TG_HTOT             0xF622u
+#define REG_TG_VTOT             0xF624u
+#define REG_TG_HSYNC_W          0xF626u
+#define REG_TG_VSYNC_W          0xF628u
+#define REG_TG_WIN0             0xF62Eu
+#define REG_POSTSCALE_H_RATIO   0xF65Bu
+#define REG_POSTSCALE_V_RATIO   0xF65Du
+#define REG_POSTSCALE_OUT_W     0xF660u
+#define REG_POSTSCALE_OUT_H     0xF662u
+#define REG_PAT_EN              0xF6E9u
+#define REG_PAT_SEL             0xF6EAu
+
+/* MS2130 Hardware Audio Resampler (ASRC) & DDC EDID RAM */
+#define REG_ASRC_CTRL           0xF841u  /* bit 0 = enable, bit 3 = bypass */
+#define REG_ASRC_IN_RATE        0xF842u  /* 24-bit LE input rate in Hz */
+#define REG_ASRC_OUT_RATE       0xF845u  /* 24-bit LE output rate (192000 = 48 kHz * 4 B) */
+#define REG_EDID_RAM_BASE       0xF900u  /* 256-byte DDC EDID RAM */
+
 /* Direct XDATA helpers */
 static inline uint8_t xdata_read(uint16_t addr) {
     return *((__xdata volatile uint8_t *)addr);

@@ -4,8 +4,27 @@
 
 #include <stdint.h>
 
-/* UVC 1.1 Probe/Commit control block size (34 bytes per UVC 1.10 spec) */
-#define UVC_PROBE_LEN 34u
+/* UVC 1.1 Probe/Commit control block size & class request codes */
+#define UVC_PROBE_LEN         34u
+#define UVC_SET_CUR           0x01u
+#define UVC_GET_CUR           0x81u
+#define UVC_GET_MIN           0x82u
+#define UVC_GET_MAX           0x83u
+#define UVC_GET_LEN           0x85u
+#define UVC_GET_INFO          0x86u
+#define UVC_GET_DEF           0x87u
+
+#define UVC_VS_PROBE_CONTROL  0x01u
+#define UVC_VS_COMMIT_CONTROL 0x02u
+
+/* UVC frame intervals (100 ns units) and buffer sizes */
+#define UVC_IVAL_120FPS       83333uL
+#define UVC_IVAL_60FPS        166666uL
+#define UVC_IVAL_30FPS        333333uL
+#define UVC_FRAME_1080P_SIZE  4147200uL /* 1920 * 1080 * 2 */
+#define UVC_FRAME_720P_SIZE   1843200uL /* 1280 * 720 * 2 */
+#define UVC_MAX_PAYLOAD_SIZE  30720uL   /* 30 KB (0x7800 ping-pong half) */
+#define UVC_HDR_DEFAULT       0x00008C0CuL /* 12-byte UVC payload header */
 
 /* USB 3.0 & USB 2.0 Config Descriptor total lengths (UVC IF 0..1 + UAC IF 2..3 + HID IF 4) */
 #define UVC_CFG_SS_LEN 336u

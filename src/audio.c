@@ -47,25 +47,25 @@ static void delay_ms_approx(uint8_t ms) {
 static void audio_asrc_configure(uint32_t in_rate_hz) {
     const uint32_t out_rate = 192000uL; /* 0x02EE00 = 48 kHz * 4 B/frame */
 
-    XREG(0xF842) = (uint8_t)(in_rate_hz & 0xFFu);
-    XREG(0xF843) = (uint8_t)((in_rate_hz >> 8) & 0xFFu);
-    XREG(0xF844) = (uint8_t)((in_rate_hz >> 16) & 0xFFu);
+    XREG(REG_ASRC_IN_RATE + 0u) = (uint8_t)(in_rate_hz & 0xFFu);
+    XREG(REG_ASRC_IN_RATE + 1u) = (uint8_t)((in_rate_hz >> 8) & 0xFFu);
+    XREG(REG_ASRC_IN_RATE + 2u) = (uint8_t)((in_rate_hz >> 16) & 0xFFu);
 
-    XREG(0xF845) = (uint8_t)(out_rate & 0xFFu);
-    XREG(0xF846) = (uint8_t)((out_rate >> 8) & 0xFFu);
-    XREG(0xF847) = (uint8_t)((out_rate >> 16) & 0xFFu);
+    XREG(REG_ASRC_OUT_RATE + 0u) = (uint8_t)(out_rate & 0xFFu);
+    XREG(REG_ASRC_OUT_RATE + 1u) = (uint8_t)((out_rate >> 8) & 0xFFu);
+    XREG(REG_ASRC_OUT_RATE + 2u) = (uint8_t)((out_rate >> 16) & 0xFFu);
 
     if (in_rate_hz == out_rate) {
-        XREG(0xF841) |= 0x08u; /* bypass */
+        XREG(REG_ASRC_CTRL) |= 0x08u; /* bypass */
     } else {
-        XREG(0xF841) = (XREG(0xF841) | 0x01u) & (uint8_t)~0x08u; /* ASRC active */
+        XREG(REG_ASRC_CTRL) = (XREG(REG_ASRC_CTRL) | 0x01u) & (uint8_t)~0x08u; /* ASRC active */
     }
 }
 
 static uint32_t audio_detect_hdmi_rate(void) {
-    uint32_t cts = read_hdmi32(0xE390u) & 0x000FFFFFuL;
-    uint32_t n   = read_hdmi32(0xE394u) & 0x000FFFFFuL;
-    uint32_t ckm = read_hdmi32(0xE09Cu);
+    uint32_t cts = read_hdmi32(HDMI_PDEC_ACR_CTS) & 0x000FFFFFuL;
+    uint32_t n   = read_hdmi32(HDMI_PDEC_ACR_N) & 0x000FFFFFuL;
+    uint32_t ckm = read_hdmi32(HDMI_CKM_RESULT);
     uint32_t clk_rate = ckm & 0xFFFFuL;
     uint32_t tmds_khz;
     uint32_t cts_div16;
@@ -124,9 +124,9 @@ void audio_init(void) {
     XREG(0xF086)  = 0x02;
 
     /* 3. Stop hardware audio packetizer and zero ping-pong SRAM 0xF000..0xF3FF */
-    XREG(0xF100) = 0x00;
+    XREG(REG_AUD_PKT_CTRL) = AUD_PKT_STOP;
     for (uint16_t off = 0; off < 0x0400u; off += 4u) {
-        dwc3_mem_write32((uint16_t)(0xF000u + off), 0uL);
+        dwc3_mem_write32((uint16_t)(DWC3_DMA_AUDIO_BUF + off), 0uL);
     }
 
     /* 4. Configure default 48 kHz HDMI audio -> 48 kHz UAC ASRC */
@@ -137,10 +137,10 @@ void audio_on_hdmi_lock(void) {
     uint32_t rate;
 
     /* Pulse HDMI RX audio FIFO reset & enable audio wrapper clock */
-    mod_hdmi32(0xE240u, 0x00000001uL, 0x00000001uL);
+    mod_hdmi32(HDMI_AUD_FIFO_CTRL, 0x00000001uL, 0x00000001uL);
     XREG(0xFC3B) &= (uint8_t)~0x01;
     delay_ms_approx(2u);
-    mod_hdmi32(0xE240u, 0x00000001uL, 0x00000000uL);
+    mod_hdmi32(HDMI_AUD_FIFO_CTRL, 0x00000001uL, 0x00000000uL);
     XREG(0xFC3B) |= 0x01;
 
     /* Detect HDMI ACR sample rate & configure hardware ASRC */
@@ -154,7 +154,7 @@ void audio_on_hdmi_lock(void) {
 
 void audio_on_hdmi_unlock(void) {
     /* Mute HDMI RX audio output while no signal so there is no static/noise */
-    mod_hdmi32(0xE260u, 0x000007FEuL, 0x000007FEuL);
+    mod_hdmi32(HDMI_AUD_MUTE_CTRL, HDMI_AUD_MUTE_MASK, HDMI_AUD_MUTE_MASK);
 }
 
 void audio_poll_rate(void) {
@@ -172,37 +172,37 @@ void audio_stream_start(uint16_t cur_uframe) {
     audio_streaming = 1u;
 
     /* 1. Reset & configure Hardware Audio Packetizer (0xF100..0xF109) */
-    XREG(0xF10C) = 0x00;
-    XREG(0xF10D) = 0xFA; /* DWC3 Event Buffer base 0xFA00 */
-    XREG(0xF100) = 0x00; /* Stop/reset audio packetizer while setting up TRBs */
+    XREG(REG_PKT_EVT_BASE_L) = (uint8_t)(DWC3_DMA_EVT_BUF & 0xFFu);
+    XREG(REG_PKT_EVT_BASE_H) = (uint8_t)(DWC3_DMA_EVT_BUF >> 8);
+    XREG(REG_AUD_PKT_CTRL)   = AUD_PKT_STOP;
 
-    XREG(0xF102) = 0x00; /* Ping-pong buffer base = 0xF000 */
-    XREG(0xF103) = 0xF0;
-    XREG(0xF104) = 0x00; /* Total ping-pong size = 0x0400 (1024 B) */
-    XREG(0xF105) = 0x04;
-    XREG(0xF106) = 0xC0; /* Isoch packet size = 0x00C0 (192 B = 1 ms @ 48 kHz 16b 2ch) */
-    XREG(0xF107) = 0x00;
-    XREG(0xF108) = (uint8_t)(DWC3_DMA_AUDIO_TRB & 0xFFu);
-    XREG(0xF109) = (uint8_t)(DWC3_DMA_AUDIO_TRB >> 8);
+    XREG(REG_AUD_PKT_BASE_L) = (uint8_t)(DWC3_DMA_AUDIO_BUF & 0xFFu);
+    XREG(REG_AUD_PKT_BASE_H) = (uint8_t)(DWC3_DMA_AUDIO_BUF >> 8);
+    XREG(REG_AUD_PKT_SIZE_L) = 0x00; /* Total ping-pong size = 0x0400 (1024 B) */
+    XREG(REG_AUD_PKT_SIZE_H) = 0x04;
+    XREG(REG_AUD_PKT_LEN_L)  = 0xC0; /* Isoch packet size = 0x00C0 (192 B = 1 ms @ 48 kHz 16b 2ch) */
+    XREG(REG_AUD_PKT_LEN_H)  = 0x00;
+    XREG(REG_AUD_PKT_TRB_L)  = (uint8_t)(DWC3_DMA_AUDIO_TRB & 0xFFu);
+    XREG(REG_AUD_PKT_TRB_H)  = (uint8_t)(DWC3_DMA_AUDIO_TRB >> 8);
 
     /* 2. Pre-populate circular 3-TRB Isochronous ring in DWC3 SRAM while 0xF100=0 */
     dwc3_ep_isoch_in_prepare_hw_ring();
 
     /* 3. Enable hardware audio packetizer & immediately kick Isoch DEPSTRTXFER */
-    XREG(0xF100) = 0x05;
-    dwc3_ep_isoch_in_kick_hw_ring(2u, cur_uframe);
+    XREG(REG_AUD_PKT_CTRL) = AUD_PKT_RUN;
+    dwc3_ep_isoch_in_kick_hw_ring(DWC3_EP_ISOCH_IN_NUM, cur_uframe);
 }
 
 void audio_stream_stop(void) {
     audio_streaming = 0u;
-    XREG(0xF100) = 0x00; /* Stop hardware audio packetizer */
-    dwc3_ep_isoch_in_stop(2u);
+    XREG(REG_AUD_PKT_CTRL) = AUD_PKT_STOP;
+    dwc3_ep_isoch_in_stop(DWC3_EP_ISOCH_IN_NUM);
 }
 
 void audio_set_mute(uint8_t muted) {
     audio_muted = muted ? 1u : 0u;
     /* 0xE260 bits 10:1 (0x07FE): 0 = unmuted, 0x07FE = muted */
-    mod_hdmi32(0xE260u, 0x000007FEuL, audio_muted ? 0x000007FEuL : 0x00000000uL);
+    mod_hdmi32(HDMI_AUD_MUTE_CTRL, HDMI_AUD_MUTE_MASK, audio_muted ? HDMI_AUD_MUTE_MASK : 0x00000000uL);
 }
 
 uint8_t audio_get_mute(void) {

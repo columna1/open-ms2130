@@ -11,8 +11,16 @@
  *   - Mux  : XDATA 0xF01F = 0x10
  */
 
-#define SPI_OUT_MASK  ((1u << 4) | (1u << 3) | (1u << 2))
-#define SPI_IN_MASK   (1u << 5)
+#define SPI_OUT_MASK        ((1u << 4) | (1u << 3) | (1u << 2))
+#define SPI_IN_MASK         (1u << 5)
+
+/* Standard JEDEC 25-series SPI NOR flash opcodes */
+#define SPI_CMD_PAGE_PROG   0x02u
+#define SPI_CMD_READ_DATA   0x03u
+#define SPI_CMD_READ_SR     0x05u
+#define SPI_CMD_WRITE_EN    0x06u
+#define SPI_CMD_CHIP_ERASE  0xC7u
+#define SPI_SR_WIP          0x01u
 
 static uint8_t spi_xfer(uint8_t out) {
     SPIDAT = out;
@@ -29,15 +37,15 @@ static void spi_wait_busy(void) {
     uint8_t st;
     do {
         SPI_CS = 0;
-        spi_xfer(0x05); /* RDSR */
+        spi_xfer(SPI_CMD_READ_SR);
         st = spi_xfer(0xFF);
         SPI_CS = 1;
-    } while (st & 0x01);
+    } while (st & SPI_SR_WIP);
 }
 
 static void spi_write_enable(void) {
     SPI_CS = 0;
-    spi_xfer(0x06); /* WREN */
+    spi_xfer(SPI_CMD_WRITE_EN);
     SPI_CS = 1;
 }
 
@@ -55,7 +63,7 @@ void spi_flash_init(void) {
 void spi_flash_read(uint32_t addr, __xdata uint8_t *buf, uint16_t len) {
     SPICFG &= 0x3F;
     SPI_CS = 0;
-    spi_xfer(0x03); /* READ */
+    spi_xfer(SPI_CMD_READ_DATA);
     spi_xfer((uint8_t)(addr >> 16));
     spi_xfer((uint8_t)(addr >> 8));
     spi_xfer((uint8_t)(addr & 0xFF));
@@ -70,13 +78,13 @@ void spi_flash_write_page(uint32_t addr, const __xdata uint8_t *buf, uint16_t le
     SPICFG &= 0x3F;
     while (done < len) {
         /* Never cross a 256-byte NOR flash page boundary in one PP command */
-        uint16_t page_rem = (uint16_t)(256u - (addr & 0xFFu));
+        uint16_t page_rem = (uint16_t)(SPI_PAGE_SIZE - (addr & 0xFFu));
         uint16_t chunk = (uint16_t)(len - done);
         if (chunk > page_rem) chunk = page_rem;
 
         spi_write_enable();
         SPI_CS = 0;
-        spi_xfer(0x02); /* PAGE PROGRAM */
+        spi_xfer(SPI_CMD_PAGE_PROG);
         spi_xfer((uint8_t)(addr >> 16));
         spi_xfer((uint8_t)(addr >> 8));
         spi_xfer((uint8_t)(addr & 0xFF));
@@ -95,7 +103,7 @@ void spi_flash_chip_erase(void) {
     SPICFG &= 0x3F;
     spi_write_enable();
     SPI_CS = 0;
-    spi_xfer(0xC7); /* CHIP ERASE */
+    spi_xfer(SPI_CMD_CHIP_ERASE);
     SPI_CS = 1;
     spi_wait_busy();
 }

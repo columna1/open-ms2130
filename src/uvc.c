@@ -121,7 +121,7 @@ const __code uint8_t uvc_desc_config_hs[UVC_CFG_HS_LEN] = {
 __xdata uvc_state_t uvc_state;
 
 static uint32_t frame_size_for_idx(uint8_t idx) {
-    return (idx == 2u) ? 1843200uL : 4147200uL;
+    return (idx == 2u) ? UVC_FRAME_720P_SIZE : UVC_FRAME_1080P_SIZE;
 }
 
 static void put_u32le(__xdata uint8_t *p, uint32_t v) {
@@ -144,8 +144,8 @@ static __xdata uint8_t  switch_to_nosig = 0;
 void uvc_init(void) {
     uvc_state.format_index   = 1u;
     uvc_state.frame_index    = 1u;
-    uvc_state.frame_interval = 166666uL; /* 1080p60 default */
-    uvc_state.max_frame_size = 4147200uL;
+    uvc_state.frame_interval = UVC_IVAL_60FPS;
+    uvc_state.max_frame_size = UVC_FRAME_1080P_SIZE;
     uvc_state.committed      = 0u;
     stream_active            = 0u;
     switch_to_nosig          = 0u;
@@ -158,13 +158,13 @@ void uvc_fill_probe(__xdata uint8_t *buf, uint8_t req_code) {
 
     for (uint8_t i = 0; i < UVC_PROBE_LEN; i++) buf[i] = 0u;
 
-    if (req_code == 0x82u) {        /* GET_MIN */
-        ival = (fidx == 2u) ? 83333uL : 166666uL;
-    } else if (req_code == 0x83u) { /* GET_MAX */
-        ival = 333333uL;
-    } else if (req_code == 0x87u) { /* GET_DEF */
+    if (req_code == UVC_GET_MIN) {
+        ival = (fidx == 2u) ? UVC_IVAL_120FPS : UVC_IVAL_60FPS;
+    } else if (req_code == UVC_GET_MAX) {
+        ival = UVC_IVAL_30FPS;
+    } else if (req_code == UVC_GET_DEF) {
         fidx = 1u;
-        ival = 166666uL;
+        ival = UVC_IVAL_60FPS;
     }
 
     buf[0] = 0x01; /* bmHint = dwFrameInterval */
@@ -172,7 +172,7 @@ void uvc_fill_probe(__xdata uint8_t *buf, uint8_t req_code) {
     buf[3] = fidx; /* bFrameIndex */
     put_u32le(buf + 4, ival);
     put_u32le(buf + 18, frame_size_for_idx(fidx));
-    put_u32le(buf + 22, 30720uL); /* dwMaxPayloadTransferSize = 30 KB (0x7800 ping-pong) */
+    put_u32le(buf + 22, UVC_MAX_PAYLOAD_SIZE);
 }
 
 void uvc_apply_probe(const __xdata uint8_t *buf, uint8_t is_commit) {
@@ -180,7 +180,7 @@ void uvc_apply_probe(const __xdata uint8_t *buf, uint8_t is_commit) {
     uint32_t ival = get_u32le(buf + 4);
 
     if (fidx < 1u || fidx > 2u) fidx = 1u;
-    if (ival == 0uL) ival = (fidx == 2u) ? 83333uL : 166666uL;
+    if (ival == 0uL) ival = (fidx == 2u) ? UVC_IVAL_120FPS : UVC_IVAL_60FPS;
 
     uvc_state.format_index   = 1u;
     uvc_state.frame_index    = fidx;

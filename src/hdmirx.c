@@ -94,10 +94,10 @@ static void delay_ms_approx(uint8_t ms) {
 static void hdmirx_set_hpd(uint8_t high) {
     if (high) {
         XREG(0xF063) |= 0x08;
-        dwc_hdmi_mod32(0xE000u, 0x00000001uL, 0x00000001uL);
+        dwc_hdmi_mod32(HDMI_SETUP_CTRL, 0x00000001uL, 0x00000001uL);
     } else {
         XREG(0xF063) &= (uint8_t)~0x08;
-        dwc_hdmi_mod32(0xE000u, 0x00000001uL, 0x00000000uL);
+        dwc_hdmi_mod32(HDMI_SETUP_CTRL, 0x00000001uL, 0x00000000uL);
     }
 }
 
@@ -110,17 +110,17 @@ static void hdmirx_load_edid(void) {
 
     for (uint8_t i = 0; i < 127u; i++) {
         uint8_t b = open_ms2130_edid[i];
-        XREG(0xF900u + i) = b;
+        XREG(REG_EDID_RAM_BASE + i) = b;
         sum0 = (uint8_t)(sum0 + b);
     }
-    XREG(0xF97Fu) = (uint8_t)(0u - sum0);
+    XREG(REG_EDID_RAM_BASE + 127u) = (uint8_t)(0u - sum0);
 
     for (uint8_t i = 0; i < 127u; i++) {
         uint8_t b = open_ms2130_edid[128u + i];
-        XREG(0xF980u + i) = b;
+        XREG(REG_EDID_RAM_BASE + 128u + i) = b;
         sum1 = (uint8_t)(sum1 + b);
     }
-    XREG(0xF9FFu) = (uint8_t)(0u - sum1);
+    XREG(REG_EDID_RAM_BASE + 255u) = (uint8_t)(0u - sum1);
 
     XREG(0xF062) &= (uint8_t)~0x80; /* Hand EDID RAM to DDC slave */
 }
@@ -139,18 +139,18 @@ static void hdmirx_phy_init(void) {
 }
 
 static uint16_t dwc_phy_i2c_read(uint8_t reg) {
-    dwc_hdmi_write32(0xE2C8u, (uint32_t)reg);
-    dwc_hdmi_write32(0xE2D4u, 0x00000002uL); /* RD_OPERATION */
+    dwc_hdmi_write32(HDMI_PHY_I2C_ADDR, (uint32_t)reg);
+    dwc_hdmi_write32(HDMI_PHY_I2C_OP, 0x00000002uL); /* RD_OPERATION */
     for (uint16_t i = 0; i < 600u; i++) {
         __asm nop __endasm;
     }
-    return (uint16_t)(dwc_hdmi_read32(0xE2D0u) & 0xFFFFuL);
+    return (uint16_t)(dwc_hdmi_read32(HDMI_PHY_I2C_DATAO) & 0xFFFFuL);
 }
 
 static void dwc_phy_i2c_write(uint8_t reg, uint16_t val) {
-    dwc_hdmi_write32(0xE2C8u, (uint32_t)reg);
-    dwc_hdmi_write32(0xE2CCu, (uint32_t)val);
-    dwc_hdmi_write32(0xE2D4u, 0x00000001uL); /* WR_OPERATION */
+    dwc_hdmi_write32(HDMI_PHY_I2C_ADDR, (uint32_t)reg);
+    dwc_hdmi_write32(HDMI_PHY_I2C_DATAI, (uint32_t)val);
+    dwc_hdmi_write32(HDMI_PHY_I2C_OP, 0x00000001uL); /* WR_OPERATION */
     for (uint16_t i = 0; i < 600u; i++) {
         __asm nop __endasm;
     }
@@ -163,10 +163,10 @@ static void dwc_phy_i2c_mod(uint8_t reg, uint16_t mask, uint16_t val) {
 }
 
 static void dwc_phy_i2c_write_rst(uint8_t reg, uint16_t val) {
-    dwc_hdmi_write32(0xE2C0u, 0x00000042uL);
+    dwc_hdmi_write32(HDMI_PHY_I2C_CTRL, 0x00000042uL);
     delay_ms_approx(1u);
     dwc_phy_i2c_write(reg, val);
-    dwc_hdmi_write32(0xE2C0u, 0x00000040uL);
+    dwc_hdmi_write32(HDMI_PHY_I2C_CTRL, 0x00000040uL);
 }
 
 static void hdmirx_phy_tmds_lock(void) {
@@ -200,13 +200,13 @@ static void hdmirx_phy_tmds_lock(void) {
     dwc_phy_i2c_mod(0x72u, 0x0007u, 0x0004u);
     delay_ms_approx(20u);
 
-    /* 3. Unmute HDMI/DVI live video (0xE090 = 0x10000000),
-     *    ensure 0xE400 bit 31 is clear, & pulse DMI soft reset (0xE800 bit 15) */
-    dwc_hdmi_mod32(0xE090u, 0x30000000uL, 0x10000000uL);
-    dwc_hdmi_mod32(0xE400u, 0x80000000uL, 0x00000000uL);
-    dwc_hdmi_write32(0xE800u, 0x0000DF00uL);
+    /* 3. Unmute HDMI/DVI live video, ensure HDMI_MISC_CTRL bit 31 is clear,
+     *    & pulse DMI soft reset (HDMI_DMI_DISABLE_IF bit 15) */
+    dwc_hdmi_mod32(HDMI_VIDEO_CTRL, HDMI_VIDEO_MUTE_MASK, HDMI_VIDEO_UNMUTE);
+    dwc_hdmi_mod32(HDMI_MISC_CTRL, 0x80000000uL, 0x00000000uL);
+    dwc_hdmi_write32(HDMI_DMI_DISABLE_IF, HDMI_DMI_RESET);
     delay_ms_approx(2u);
-    dwc_hdmi_write32(0xE800u, 0x00005F00uL);
+    dwc_hdmi_write32(HDMI_DMI_DISABLE_IF, HDMI_DMI_RUN);
 }
 
 static __xdata uint8_t  hdmi_locked = 0;
@@ -226,25 +226,25 @@ void hdmirx_init(void) {
     XREG(0xF065) |= 0x08;
 
     /* 2. Synopsys DWC HDMI RX controller init */
-    dwc_hdmi_write32(0xE094u, 0x0112FFF0uL); /* HDMI_MODE_RECOVER */
-    dwc_hdmi_write32(0xE098u, 0xFFFF0800uL); /* HDMI_CKM_EVLTM */
-    dwc_hdmi_write32(0xE080u, 0x30110000uL); /* HDMI_SYNC_CTRL */
-    dwc_hdmi_mod32(0xE174u, 0xFF000000uL, 0x11000000uL); /* HDMI_VM_CFG_CH2 */
-    dwc_hdmi_write32(0xE144u, 0x0000223AuL); /* HDMI_PDEC_CTRL */
-    dwc_hdmi_write32(0xE16Cu, 0x00000A92uL); /* HDMI_PDEC_ASP_CTRL */
-    dwc_hdmi_mod32(0xE330u, 0x0000001CuL, 0x00000014uL); /* HDMI_MD_HCTRL1 */
-    dwc_hdmi_mod32(0xE258u, 0x00000060uL, 0x00000000uL); /* HDMI_AUD_SAO_CTRL */
-    dwc_hdmi_mod32(0xE260u, 0x000007FEuL, 0x00000000uL); /* Unmute HDMI audio */
-    dwc_hdmi_mod32(0xE0A8u, 0x0000003CuL, 0x00000008uL); /* HDMI_CKM_F */
-    dwc_hdmi_mod32(0xE33Cu, 0x00000FFFuL, 0x00000FFFuL); /* HDMI_MD_VCTRL */
-    dwc_hdmi_mod32(0xE808u, 0x00000001uL, 0x00000001uL); /* HDMI_DMI_SW_RST */
+    dwc_hdmi_write32(HDMI_MODE_RECOVER, 0x0112FFF0uL);
+    dwc_hdmi_write32(HDMI_CKM_EVLTM, 0xFFFF0800uL);
+    dwc_hdmi_write32(HDMI_SYNC_CTRL, 0x30110000uL);
+    dwc_hdmi_mod32(HDMI_VM_CFG_CH2, 0xFF000000uL, 0x11000000uL);
+    dwc_hdmi_write32(HDMI_PDEC_CTRL, 0x0000223AuL);
+    dwc_hdmi_write32(HDMI_PDEC_ASP_CTRL, 0x00000A92uL);
+    dwc_hdmi_mod32(HDMI_MD_HCTRL1, 0x0000001CuL, 0x00000014uL);
+    dwc_hdmi_mod32(HDMI_AUD_SAO_CTRL, 0x00000060uL, 0x00000000uL);
+    dwc_hdmi_mod32(HDMI_AUD_MUTE_CTRL, HDMI_AUD_MUTE_MASK, 0x00000000uL);
+    dwc_hdmi_mod32(HDMI_CKM_F, 0x0000003CuL, 0x00000008uL);
+    dwc_hdmi_mod32(HDMI_MD_VCTRL, 0x00000FFFuL, 0x00000FFFuL);
+    dwc_hdmi_mod32(HDMI_DMI_SW_RST, 0x00000001uL, 0x00000001uL);
     /* HDMI_DMI_DISABLE_IF: enable DMI clocks & keep active-high disable bits 0..4 cleared */
-    dwc_hdmi_mod32(0xE800u, 0x00005F1FuL, 0x00005F00uL);
+    dwc_hdmi_mod32(HDMI_DMI_DISABLE_IF, 0x00005F1FuL, HDMI_DMI_RUN);
 
     /* 3. Synopsys HDMI RX PHY Gen3 I2C init */
     XREG(0xE2E0) = 0x28;
     XREG(0xE2E1) = 0x2F;
-    dwc_hdmi_write32(0xE2C0u, 0x00000042uL);
+    dwc_hdmi_write32(HDMI_PHY_I2C_CTRL, 0x00000042uL);
     delay_ms_approx(2u);
     dwc_phy_i2c_mod(0x0Du, 0x0002u, 0x0002u);
     dwc_phy_i2c_write(0x02u, 0x2260u);
@@ -255,7 +255,7 @@ void hdmirx_init(void) {
     dwc_phy_i2c_write(0x2Bu, 0x0002u);
     dwc_phy_i2c_write(0x2Cu, 0x0100u);
     dwc_phy_i2c_write(0x2Du, 0x0000u);
-    dwc_hdmi_write32(0xE2C0u, 0x00000040uL);
+    dwc_hdmi_write32(HDMI_PHY_I2C_CTRL, 0x00000040uL);
 
     /* 4. Upload open-source EDID and assert HPD high so source transmits */
     hdmirx_load_edid();
@@ -264,8 +264,8 @@ void hdmirx_init(void) {
 }
 
 uint8_t hdmirx_get_input_size(uint16_t *w, uint16_t *h) {
-    uint16_t iw = (uint16_t)XREG(0xE150) | ((uint16_t)XREG(0xE151) << 8);
-    uint16_t ih = (uint16_t)XREG(0xE168) | ((uint16_t)XREG(0xE169) << 8);
+    uint16_t iw = (uint16_t)XREG(HDMI_MD_HACT_PX) | ((uint16_t)XREG(HDMI_MD_HACT_PX + 1u) << 8);
+    uint16_t ih = (uint16_t)XREG(HDMI_MD_VAL) | ((uint16_t)XREG(HDMI_MD_VAL + 1u) << 8);
     if (!hdmi_locked || iw < 320u || iw > 1920u || ih < 240u || ih > 1080u) {
         return 0u;
     }
@@ -287,8 +287,8 @@ void hdmirx_poll(void) {
     /* Check video-to-USB bridge watchdog */
     video_watchdog_poll();
 
-    has_5v   = (uint8_t)((dwc_hdmi_read32(0xE000u) >> 24) & 0x0FuL);
-    ckm      = dwc_hdmi_read32(0xE09Cu); /* HDMI_CKM_RESULT */
+    has_5v   = (uint8_t)((dwc_hdmi_read32(HDMI_SETUP_CTRL) >> 24) & 0x0FuL);
+    ckm      = dwc_hdmi_read32(HDMI_CKM_RESULT);
     stable   = (uint8_t)((ckm >> 17) & 1u);
     clk_rate = (uint16_t)(ckm & 0xFFFFu);
 
@@ -302,17 +302,17 @@ void hdmirx_poll(void) {
             hdmi_last_w = 0u;
             hdmi_last_h = 0u;
             /* Switch from hardware test pattern to live HDMI input */
-            XREG(0xF6E9) = 0x00;
-            XREG(0xF600) = 0x01;
+            XREG(REG_PAT_EN) = 0x00;
+            XREG(REG_VID_LATCH) = 0x01;
             /* Release HDMI RX audio FIFO & configure ASRC for detected sample rate */
             audio_on_hdmi_lock();
             /* Hand over UVC stream from NO SIGNAL -> live HDMI at clean frame boundary */
             uvc_on_hdmi_locked();
-        } else if (XREG(0xF619) < 0x02u) {
+        } else if (XREG(REG_IN_ACTIVE_PX_H) < 0x02u) {
             /* Video active pixel count (0xF618) not locked yet -> re-pulse DMI reset */
-            dwc_hdmi_write32(0xE800u, 0x0000DF00uL);
+            dwc_hdmi_write32(HDMI_DMI_DISABLE_IF, HDMI_DMI_RESET);
             delay_ms_approx(2u);
-            dwc_hdmi_write32(0xE800u, 0x00005F00uL);
+            dwc_hdmi_write32(HDMI_DMI_DISABLE_IF, HDMI_DMI_RUN);
         } else {
             uint16_t iw, ih;
             if (hdmirx_get_input_size(&iw, &ih) && (iw != hdmi_last_w || ih != hdmi_last_h)) {
@@ -330,10 +330,10 @@ void hdmirx_poll(void) {
             hdmi_last_w = 0u;
             hdmi_last_h = 0u;
             audio_on_hdmi_unlock();
-            dwc_hdmi_mod32(0xE090u, 0x30000000uL, 0x20000000uL); /* AVMUTE */
+            dwc_hdmi_mod32(HDMI_VIDEO_CTRL, HDMI_VIDEO_MUTE_MASK, HDMI_VIDEO_AVMUTE);
             video_update_scaler(); /* Restore 1:1 scaler for test pattern */
-            XREG(0xF6E9) = 0x01;
-            XREG(0xF600) = 0x01;
+            XREG(REG_PAT_EN) = 0x01;
+            XREG(REG_VID_LATCH) = 0x01;
             /* Switch UVC stream from live HDMI -> animated NO SIGNAL screen */
             uvc_on_hdmi_unlocked();
         }
