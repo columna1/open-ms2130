@@ -215,6 +215,51 @@ static __xdata uint16_t hdmi_poll_div = 0;
 static __xdata uint16_t hdmi_last_w = 0;
 static __xdata uint16_t hdmi_last_h = 0;
 static __xdata uint8_t  hdmi_last_cs = HDMI_CS_RGB;
+static __xdata uint32_t hdmi_frame_ticks = 0;
+static __xdata uint32_t hdmi_cand_ticks = 0;
+static __xdata uint8_t  hdmi_ticks_stable = 0;
+
+static uint32_t hdmirx_read_frame_ticks(void) {
+    uint32_t t = dwc_hdmi_read32(HDMI_MD_FRAME_TICKS);
+    /* Valid range: 20 Hz (1,200,000 ticks) .. 150 Hz (160,000 ticks) @ 24 MHz */
+    if (t < 160000uL || t > 1200000uL) {
+        return 0uL;
+    }
+    return t;
+}
+
+static uint32_t u32_abs_diff(uint32_t a, uint32_t b) {
+    return (a >= b) ? (a - b) : (b - a);
+}
+
+static void hdmirx_poll_framerate(uint8_t force) {
+    uint32_t t = hdmirx_read_frame_ticks();
+    if (t == 0uL) return;
+
+    if (force) {
+        hdmi_frame_ticks = t;
+        hdmi_cand_ticks = t;
+        hdmi_ticks_stable = 2u;
+        video_update_framerate();
+        return;
+    }
+
+    if (hdmi_cand_ticks != 0uL && u32_abs_diff(t, hdmi_cand_ticks) <= 24uL) {
+        if (hdmi_ticks_stable < 2u) {
+            hdmi_ticks_stable++;
+        }
+    } else {
+        hdmi_cand_ticks = t;
+        hdmi_ticks_stable = 1u;
+    }
+
+    if (hdmi_ticks_stable >= 2u) {
+        if (hdmi_frame_ticks == 0uL || u32_abs_diff(t, hdmi_frame_ticks) >= 24uL) {
+            hdmi_frame_ticks = t;
+            video_update_framerate();
+        }
+    }
+}
 
 static uint8_t hdmirx_read_avi_colorspace(void) {
     uint32_t hb = dwc_hdmi_read32(HDMI_PDEC_AVI_HB);
@@ -238,6 +283,9 @@ void hdmirx_init(void) {
     hdmi_stable_cnt = 0u;
     hdmi_poll_div = 0u;
     hdmi_last_cs = HDMI_CS_RGB;
+    hdmi_frame_ticks = 0uL;
+    hdmi_cand_ticks = 0uL;
+    hdmi_ticks_stable = 0u;
 
     /* 1. Enable HDMI RX clocks & DDC wrapper */
     hdmirx_phy_init();
@@ -322,6 +370,7 @@ void hdmirx_poll(void) {
             hdmi_last_h = 0u;
             /* Switch from hardware test pattern to live HDMI input & apply AVI CSC */
             hdmirx_update_colorspace(1u);
+            hdmirx_poll_framerate(1u);
             XREG(REG_PAT_EN) = 0x00;
             XREG(REG_VID_LATCH) = 0x01;
             /* Release HDMI RX audio FIFO & configure ASRC for detected sample rate */
@@ -341,6 +390,7 @@ void hdmirx_poll(void) {
                 video_update_scaler();
             }
             hdmirx_update_colorspace(0u);
+            hdmirx_poll_framerate(0u);
             audio_poll_rate();
         }
     } else {
@@ -351,6 +401,9 @@ void hdmirx_poll(void) {
             hdmi_last_w = 0u;
             hdmi_last_h = 0u;
             hdmi_last_cs = HDMI_CS_RGB;
+            hdmi_frame_ticks = 0uL;
+            hdmi_cand_ticks = 0uL;
+            hdmi_ticks_stable = 0u;
             video_set_input_colorspace(HDMI_CS_RGB);
             audio_on_hdmi_unlock();
             dwc_hdmi_mod32(HDMI_VIDEO_CTRL, HDMI_VIDEO_MUTE_MASK, HDMI_VIDEO_AVMUTE);
@@ -369,4 +422,10 @@ uint8_t hdmirx_is_locked(void) {
 
 uint8_t hdmirx_get_colorspace(void) {
     return hdmi_last_cs;
+}
+
+uint32_t hdmirx_get_frame_ticks(void) {
+    if (!hdmi_locked) return 0uL;
+    if (hdmi_frame_ticks != 0uL) return hdmi_frame_ticks;
+    return hdmirx_read_frame_ticks();
 }

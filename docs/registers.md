@@ -135,6 +135,7 @@ All `0xE000`–`0xEFFF` registers are 32-bit little-endian (writes commit on byt
 * `0xE090`: bits 29:28 = AVMUTE / video enable (`0x10000000` = live video unmuted; `0x20000000` = force black)
 * `0xE09C`: `HDMI_CKM_RESULT` — bit 17 = `CLK_RATE_STABLE`, bits 15:0 = TMDS clock rate (`0x6300` ≈ 148.5 MHz)
 * `0xE14E`–`0xE151`: Detected `Htotal` (`0x0898` = 2200) & `Hactive` (`0x0780` = 1920)
+* `0xE160`–`0xE163`: `HDMI_MD_FRAME_TICKS` — Measured VSYNC-to-VSYNC HDMI input frame period in 24 MHz crystal ticks (32-bit LE; e.g. `400,000` @ 60.000 Hz, `400,400` @ 59.940 Hz, `480,000` @ 50.000 Hz)
 * `0xE168`–`0xE171`: Detected `Vactive` (`0x0438` = 1080) & `Vtotal` (`0x0465` = 1125)
 * `0xE2C0`–`0xE2D4`: Synopsys Gen3 PHY I2C master (`0xE2C8` reg, `0xE2CC` wr data, `0xE2D0` rd data, `0xE2D4` `1`=WR/`2`=RD; **must use RMW** on regs `0x0D`, `0x32`, `0x52`, `0x72`)
 * `0xE3A0` (`HDMI_PDEC_AVI_HB`) & `0xE3A4` (`HDMI_PDEC_AVI_PB`): Live CEA-861 AVI InfoFrame header & PB1..PB4 (`(PB >> 5) & 3` = color space `Y1:Y0`: `0`=RGB, `1`=YCbCr422, `2`=YCbCr444, `3`=YCbCr420; `(PB >> 18) & 3` = RGB quantization range; `(PB >> 24) & 0x7F` = VIC)

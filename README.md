@@ -17,10 +17,10 @@ Open-source 8051 C firmware and hardware register reference for MacroSilicon / U
   - `1280×720` @ `120` / `60` / `50` / `30` fps (verified `119.99 fps` & `59.99 fps`)
   - Automatic hardware pre-scaler (downscale, e.g. 1080p HDMI → 720p120 UVC) and post-scaler (upscale, e.g. 720p HDMI → 1080p60 UVC), updated live on HDMI resolution changes.
 - **UVC 1.10 Processing Unit Controls**: Live hardware Brightness (`-128..127`), Contrast (`0..255`), Saturation (`0..255`), and Hue (`-128..127`) via standard V4L2/OBS/UVC controls, with automatic per-stage bypass (`0xF6BE`/`0xF6BF`) preserving bit-exact full-range passthrough when neutral.
-- **Native Low-Latency Tuning Out of the Box**:
+- **Native Low-Latency Tuning & Exact Frame-Rate Matching Out of the Box**:
   - Single-buffer SDRAM FRC mode (`0xF596=0x00, 0xF589=0x0F`, saving ~17 ms end-to-end latency)
-  - Sharpening and luma/chroma range-lift bypassed (`0xF6B0=0x00, 0xF6BE=0x11, 0xF6BF=0x11`)
-  - Exact 60.01 Hz / 67.51 kHz line-rate matched output timing at 1080p60 (~34 ms end-to-end glass-to-glass latency measured in low-latency viewers)
+  - Sharpening and luma/chroma range-lift bypassed (`0xF6B0=0x00, 0xF6BE=0x11, 0xF6BF=0x11` when neutral)
+  - Dynamic input-to-output frame-rate matching using `HDMI_MD_FRAME_TICKS` (`0xE160`) and an incremental 2D `(htot, vtot, 0xF006)` solver — locks within ~3–20 ppm across 23.976/24/29.97/30/40/50/59.94/60/119.88/120 Hz to eliminate cadence judder and rolling tears (~34 ms end-to-end latency in low-latency viewers)
 - **Always USB-Reflashable**: Full [`ms213x_flash`](https://github.com/steve-m/ms213x_flash)-compatible HID vendor protocol on Interface 4 (`0xB5`/`0xB6`/`0xC5`/`0xC6`/`0xF7`/`0xF8`/`0xFE`), initialized before video/HDMI so firmware updates stay over USB 3.0.
 
 ## Supported Hardware & Current Scope

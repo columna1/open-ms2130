@@ -634,8 +634,11 @@ static void handle_dwc3_event(uint32_t ev) {
     }
 }
 
+static __xdata uint8_t in_usb_poll = 0;
+
 void usb_hid_init(void) {
     evt_pos = 0;
+    in_usb_poll = 0u;
     ep0_state = EP0_SETUP;
     ep0_setup_armed = 1; /* dwc3_core_init() arms initial SETUP TRB */
     ep0_pending_out = OUT_NONE;
@@ -649,7 +652,11 @@ void usb_hid_init(void) {
 }
 
 void usb_hid_poll(void) {
-    uint32_t cnt = dwc3_reg_read(DWC3_GEVNTCOUNT0) & 0xFFFCuL;
+    uint32_t cnt;
+    /* SDCC 8051 functions are non-reentrant: guard against nested calls from event callbacks */
+    if (in_usb_poll) return;
+    in_usb_poll = 1u;
+    cnt = dwc3_reg_read(DWC3_GEVNTCOUNT0) & 0xFFFCuL;
     while (cnt >= 4uL) {
         uint32_t ev = dwc3_mem_read32((uint16_t)(DWC3_DMA_EVT_BUF + evt_pos));
         evt_pos = (uint8_t)((evt_pos + 4u) & 0xFCu);
@@ -657,4 +664,5 @@ void usb_hid_poll(void) {
         handle_dwc3_event(ev);
         cnt -= 4uL;
     }
+    in_usb_poll = 0u;
 }

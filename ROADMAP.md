@@ -29,8 +29,8 @@ Planned features, compatibility work, and improvements over stock MS2130 firmwar
   - Single-buffer SDRAM FRC mode (~17 ms latency saved), sharpening & range-lift bypass, and line-rate matched 60.01 Hz output timing (~34 ms end-to-end latency).
 - [x] **Firmware-Rendered Animated `NO SIGNAL` Screen**
   - Pre-rendered DWC3 SRAM `NO SIGNAL` screen with a subtle animated status indicator when HDMI is disconnected, switching cleanly to/from live HDMI hardware DMA on exact frame boundaries.
-- [ ] **Exact Input-to-Output Frame Rate Matching (Zero Cadence Judder)**
-  - Dynamically trim output timing (`htot` / VPLL) to lock output cadence to exact detected HDMI input frame rates (`59.94 Hz`, `60.00 Hz`, `50.00 Hz`, `24.00 Hz`, `120.00 Hz`), eliminating periodic frame drops/dupes on consoles and cameras.
+- [x] **Exact Input-to-Output Frame Rate Matching (Zero Cadence Judder)**
+  - Reads the exact VSYNC-to-VSYNC HDMI input period (`0xE160`, 24 MHz ticks) and runs a fast single-division incremental 2D `(htot, vtot, 0xF006)` search to lock output cadence within ~1–20 ppm across 23.976/24/29.97/30/40/50/59.94/60/119.88/120 Hz (including 2:1 / 1:2 harmonics).
 - [ ] **Idle Power & Thermal Reduction**
   - MS2130 sticks run hot even when idle. Gate off unused video clocks, SDRAM, and HDMI analog PHY (`0xFC01`) when no UVC/UAC stream is active, waking cleanly on stream start.
 - [ ] **Aspect-Ratio-Preserving 4:3 Pillarbox Mode**

@@ -24,4 +24,7 @@ uint8_t hdmirx_get_input_size(uint16_t *w, uint16_t *h);
 /* Returns last detected CEA-861 AVI color space (HDMI_CS_RGB / YCBCR422 / YCBCR444 / YCBCR420) */
 uint8_t hdmirx_get_colorspace(void);
 
+/* Returns measured HDMI input frame period in 24 MHz ticks (0 if unavailable) */
+uint32_t hdmirx_get_frame_ticks(void);
+
 #endif /* HDMIRX_H */

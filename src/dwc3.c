@@ -94,15 +94,20 @@ void dwc3_ep_cmd(uint8_t ep, uint32_t cmd, uint32_t p0, uint32_t p1, uint32_t p2
     }
 }
 
+static __xdata uint32_t cfg_p0;
+static __xdata uint32_t cfg_p1;
+
 void dwc3_ep0_cfg(uint8_t ep, uint16_t mps, uint8_t modify) {
     /*
      * DEPCFG for Control EP0:
      *   p0: EPType=0 (Control), MPS in [13:3], Action=[31:30] (0=init, 2=modify)
      *   p1: XferCompleteEn (bit 8) | XferNotReadyEn (bit 10) | USB EP num (ep in [29:25])
      */
-    uint32_t p0 = ((uint32_t)mps << 3) | (modify ? (2uL << 30) : 0uL);
-    uint32_t p1 = (1uL << 8) | (1uL << 10) | ((uint32_t)ep << 25);
-    dwc3_ep_cmd(ep, DWC3_DEPCMD_DEPCFG, p0, p1, 0uL);
+    cfg_p0 = (uint32_t)mps << 3;
+    if (modify) cfg_p0 |= (2uL << 30);
+    cfg_p1 = (uint32_t)ep << 25;
+    cfg_p1 |= (1uL << 8) | (1uL << 10);
+    dwc3_ep_cmd(ep, DWC3_DEPCMD_DEPCFG, cfg_p0, cfg_p1, 0uL);
     if (!modify) {
         dwc3_ep_cmd(ep, DWC3_DEPCMD_DEPXFERCFG, 1uL, 0uL, 0uL);
     }
@@ -150,18 +155,18 @@ void dwc3_ep_bulk_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t max_burst) {
      * p1: XferCompleteEn (bit 8) | XferNotReadyEn (bit 10) | EPCmdCmpltEn (bit 13) | USB EP num
      */
     uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
-    uint32_t p0 = (2uL << 1)
-                | ((uint32_t)mps << 3)
-                | (1uL << 17)
-                | ((uint32_t)(max_burst & 0x0Fu) << 22);
-    uint32_t p1 = (1uL << 8) | (1uL << 10) | (1uL << 13) | ((uint32_t)phys_ep << 25);
-    uint32_t dalepena;
+    cfg_p0 = (uint32_t)mps << 3;
+    cfg_p0 |= (2uL << 1) | (1uL << 17);
+    cfg_p1 = (uint32_t)(max_burst & 0x0Fu) << 22;
+    cfg_p0 |= cfg_p1;
+    cfg_p1 = (uint32_t)phys_ep << 25;
+    cfg_p1 |= (1uL << 8) | (1uL << 10) | (1uL << 13);
 
-    dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_DEPCFG, p0, p1, 0uL);
+    dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_DEPCFG, cfg_p0, cfg_p1, 0uL);
     dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_DEPXFERCFG, 1uL, 0uL, 0uL);
 
-    dalepena = dwc3_reg_read(DWC3_DALEPENA);
-    dwc3_reg_write(DWC3_DALEPENA, dalepena | (1uL << phys_ep));
+    cfg_p0 = dwc3_reg_read(DWC3_DALEPENA);
+    dwc3_reg_write(DWC3_DALEPENA, cfg_p0 | (1uL << phys_ep));
     dwc3_ep_bulk_in_reset_state();
 }
 
@@ -178,19 +183,17 @@ void dwc3_ep_isoch_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t binterval) {
      */
     uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
     uint8_t binterval_m1 = (binterval > 0u) ? (uint8_t)(binterval - 1u) : 0u;
-    uint32_t p0 = (1uL << 1)
-                | ((uint32_t)mps << 3)
-                | (2uL << 17);
-    uint32_t p1 = (1uL << 8) | (1uL << 10) | (1uL << 13)
-                | ((uint32_t)binterval_m1 << 16)
-                | ((uint32_t)phys_ep << 25);
-    uint32_t dalepena;
+    cfg_p0 = (uint32_t)mps << 3;
+    cfg_p0 |= (1uL << 1) | (2uL << 17);
+    cfg_p1 = (uint32_t)binterval_m1 << 16;
+    cfg_p1 |= (1uL << 8) | (1uL << 10) | (1uL << 13);
+    cfg_p1 |= (uint32_t)phys_ep << 25;
 
-    dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_DEPCFG, p0, p1, 0uL);
+    dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_DEPCFG, cfg_p0, cfg_p1, 0uL);
     dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_DEPXFERCFG, 1uL, 0uL, 0uL);
 
-    dalepena = dwc3_reg_read(DWC3_DALEPENA);
-    dwc3_reg_write(DWC3_DALEPENA, dalepena | (1uL << phys_ep));
+    cfg_p0 = dwc3_reg_read(DWC3_DALEPENA);
+    dwc3_reg_write(DWC3_DALEPENA, cfg_p0 | (1uL << phys_ep));
     dwc3_ep_isoch_in_reset_state();
 }
 

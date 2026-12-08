@@ -3,7 +3,7 @@ SDCC ?= sdcc
 PYTHON ?= python3
 MS213X_FLASH ?= ms213x_flash
 
-CFLAGS = -mmcs51 --model-large --opt-code-size --std-c99 -Isrc
+CFLAGS = -mmcs51 --model-large --opt-code-size --nolospre --noinvariant --noinduction --nogcse --std-c99 -Isrc
 LDFLAGS = -mmcs51 --model-large --code-loc 0x0000 --code-size 0xFC00 --xram-loc 0x1000 --xram-size 0x1000
 
 SRCS = src/main.c src/spi_flash.c src/dwc3.c src/uvc.c src/video.c src/audio.c src/nosig.c src/hdmirx.c src/usb_hid.c
