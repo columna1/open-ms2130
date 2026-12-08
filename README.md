@@ -63,6 +63,7 @@ Unplug and replug the stick to boot the new firmware.
 - `src/ms2130_regs.h` — MS2130 SFR & XDATA register definitions
 - `tools/pack_fw.py` — Packs Intel HEX into MS2130 `3C C3` flash image and verifies checksums
 - `docs/registers.md` — Hardware-verified MS2130 register map and architecture notes
+- `ROADMAP.md` — Planned features, compatibility goals, and future improvements
 
 ## Disclaimer & License
 `open-ms2130` is an independent open-source project and is **not affiliated with, endorsed by, or associated with MacroSilicon or UltraSemi**. USB VID:PID `345f:2130` is used strictly for compatibility with existing MS2130 hardware, OS UVC/UAC drivers, and `ms213x_flash`.
