@@ -2,6 +2,7 @@
 #include "ms2130_regs.h"
 #include "video.h"
 #include "audio.h"
+#include "uvc.h"
 #include "usb_hid.h"
 
 #define XREG(addr) (*((volatile __xdata uint8_t *)(addr)))
@@ -304,6 +305,8 @@ void hdmirx_poll(void) {
             XREG(0xF600) = 0x01;
             /* Release HDMI RX audio FIFO & configure ASRC for detected sample rate */
             audio_on_hdmi_lock();
+            /* Hand over UVC stream from NO SIGNAL -> live HDMI at clean frame boundary */
+            uvc_on_hdmi_locked();
         } else if (XREG(0xF619) < 0x02u) {
             /* Video active pixel count (0xF618) not locked yet -> re-pulse DMI reset */
             dwc_hdmi_write32(0xE800u, 0x0000DF00uL);
@@ -330,6 +333,8 @@ void hdmirx_poll(void) {
             video_update_scaler(); /* Restore 1:1 scaler for test pattern */
             XREG(0xF6E9) = 0x01;
             XREG(0xF600) = 0x01;
+            /* Switch UVC stream from live HDMI -> animated NO SIGNAL screen */
+            uvc_on_hdmi_unlocked();
         }
     }
 }

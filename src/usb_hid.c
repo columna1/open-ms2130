@@ -502,6 +502,8 @@ static void handle_dwc3_event(uint32_t ev) {
                     if (ep7_start_pending) {
                         ep7_start_pending = 0u;
                         uvc_stream_start();
+                    } else {
+                        uvc_on_ep7_cmd_complete();
                     }
                 }
             } else if (ev_type == 3u) { /* XFERNOTREADY on Bulk IN EP 0x83 (stock 0xA6EC) */

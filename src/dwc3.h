@@ -82,6 +82,7 @@ void     dwc3_ep_bulk_in_stop(uint8_t usb_ep_num);
 void     dwc3_ep_bulk_in_clear_halt(uint8_t usb_ep_num);
 uint8_t  dwc3_ep_bulk_in_is_ending(void);
 void     dwc3_ep_bulk_in_on_cmd_complete(uint8_t usb_ep_num);
+void     dwc3_ep_bulk_in_on_xfer_complete(void);
 void     dwc3_ep_bulk_in_reset_state(void);
 
 /* Isochronous IN (UAC Audio EP 0x82 / phys EP 5) */

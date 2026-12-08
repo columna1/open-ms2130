@@ -29,5 +29,8 @@ void uvc_apply_probe(const __xdata uint8_t *buf, uint8_t is_commit);
 void uvc_stream_start(void);
 void uvc_stream_stop(void);
 void uvc_stream_on_xfer_complete(void);
+void uvc_on_hdmi_locked(void);
+void uvc_on_hdmi_unlocked(void);
+void uvc_on_ep7_cmd_complete(void);
 
 #endif /* UVC_H */

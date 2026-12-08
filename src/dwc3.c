@@ -198,12 +198,23 @@ void dwc3_ep_isoch_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t binterval) {
 void dwc3_ep_bulk_in_start(uint8_t usb_ep_num, uint16_t buf_addr, uint16_t len) {
     uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
     uint32_t ctrl = DWC3_TRBCTL_NORMAL | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_LST | DWC3_TRB_CTRL_IOC;
+    uint32_t res;
+
+    if (bulk_ep_ending || bulk_xfer_active) return;
+
     dwc3_mem_write32(DWC3_DMA_BULK_TRB + 0u, (uint32_t)buf_addr);
     dwc3_mem_write32(DWC3_DMA_BULK_TRB + 4u, 0uL);
     dwc3_mem_write32(DWC3_DMA_BULK_TRB + 8u, (uint32_t)len);
     dwc3_mem_write32(DWC3_DMA_BULK_TRB + 12u, ctrl);
 
     dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_STARTTRANSFER, 0uL, (uint32_t)DWC3_DMA_BULK_TRB, 0uL);
+    res = dwc3_reg_read(DWC3_DEPCMD(phys_ep));
+    bulk_xfer_rsc = (uint8_t)((res >> 16) & 0x7Fu);
+    bulk_xfer_active = 1u;
+}
+
+void dwc3_ep_bulk_in_on_xfer_complete(void) {
+    bulk_xfer_active = 0u;
 }
 
 void dwc3_ep_bulk_in_stop(uint8_t usb_ep_num) {

@@ -1,6 +1,8 @@
 #include "uvc.h"
 #include "dwc3.h"
 #include "video.h"
+#include "hdmirx.h"
+#include "nosig.h"
 
 /*
  * UVC 1.1 Descriptors & VS_PROBE/VS_COMMIT control state for open-ms2130.
@@ -136,6 +138,7 @@ static uint32_t get_u32le(const __xdata uint8_t *p) {
 }
 
 static __xdata uint8_t  stream_active = 0;
+static __xdata uint8_t  switch_to_nosig = 0;
 
 void uvc_init(void) {
     uvc_state.format_index   = 1u;
@@ -144,6 +147,8 @@ void uvc_init(void) {
     uvc_state.max_frame_size = 4147200uL;
     uvc_state.committed      = 0u;
     stream_active            = 0u;
+    switch_to_nosig          = 0u;
+    nosig_init();
 }
 
 void uvc_fill_probe(__xdata uint8_t *buf, uint8_t req_code) {
@@ -185,7 +190,7 @@ void uvc_apply_probe(const __xdata uint8_t *buf, uint8_t is_commit) {
     }
 }
 
-/* --- Stage 2b: Hardware Video-to-DWC3 DMA Streamer --- */
+/* --- Live HDMI Hardware DMA <-> Pre-rendered "NO SIGNAL" Streamer --- */
 
 void uvc_stream_start(void) {
     uint16_t w, h;
@@ -193,15 +198,71 @@ void uvc_stream_start(void) {
     w = (uvc_state.frame_index == 2u) ? 1280u : 1920u;
     h = (uvc_state.frame_index == 2u) ? 720u  : 1080u;
     stream_active = 1u;
-    video_stream_start(w, h, uvc_state.frame_interval);
+    switch_to_nosig = 0u;
+    if (hdmirx_is_locked()) {
+        nosig_invalidate_sram();
+        video_stream_start(w, h, uvc_state.frame_interval);
+    } else {
+        nosig_stream_start(w, h);
+    }
 }
 
 void uvc_stream_stop(void) {
     stream_active = 0u;
+    switch_to_nosig = 0u;
     uvc_state.committed = 0u;
+    nosig_stream_stop();
     video_stream_stop();
 }
 
 void uvc_stream_on_xfer_complete(void) {
-    /* Hardware packetizer + LINK TRB ring runs autonomously without CPU intervention */
+    dwc3_ep_bulk_in_on_xfer_complete();
+    if (!stream_active) return;
+    if (nosig_on_xfer_complete()) {
+        /* Clean EOF handover from NO SIGNAL -> live HDMI hardware DMA */
+        uint16_t w = (uvc_state.frame_index == 2u) ? 1280u : 1920u;
+        uint16_t h = (uvc_state.frame_index == 2u) ? 720u  : 1080u;
+        if (hdmirx_is_locked()) {
+            nosig_invalidate_sram();
+            video_stream_start(w, h, uvc_state.frame_interval);
+        } else {
+            nosig_stream_start(w, h);
+        }
+    }
+}
+
+void uvc_on_hdmi_locked(void) {
+    if (!stream_active) return;
+    if (nosig_is_active()) {
+        nosig_request_hdmi_handover();
+    }
+}
+
+void uvc_on_hdmi_unlocked(void) {
+    if (!stream_active) return;
+    if (!nosig_is_active()) {
+        /* Stop hardware 0xF120 DMA & wait for DEPENDXFER EPCMDCMPLT, then launch NO SIGNAL */
+        switch_to_nosig = 1u;
+        video_stream_stop();
+        if (!dwc3_ep_bulk_in_is_ending()) {
+            uint16_t w = (uvc_state.frame_index == 2u) ? 1280u : 1920u;
+            uint16_t h = (uvc_state.frame_index == 2u) ? 720u  : 1080u;
+            switch_to_nosig = 0u;
+            nosig_stream_start(w, h);
+        }
+    }
+}
+
+void uvc_on_ep7_cmd_complete(void) {
+    if (switch_to_nosig && stream_active) {
+        uint16_t w = (uvc_state.frame_index == 2u) ? 1280u : 1920u;
+        uint16_t h = (uvc_state.frame_index == 2u) ? 720u  : 1080u;
+        switch_to_nosig = 0u;
+        if (hdmirx_is_locked()) {
+            nosig_invalidate_sram();
+            video_stream_start(w, h, uvc_state.frame_interval);
+        } else {
+            nosig_stream_start(w, h);
+        }
+    }
 }
