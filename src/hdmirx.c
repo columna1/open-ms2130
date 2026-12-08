@@ -226,6 +226,7 @@ static void hdmirx_phy_tmds_lock(uint8_t band) {
 
 static __xdata uint8_t  hdmi_locked = 0;
 static __xdata uint8_t  hdmi_stable_cnt = 0;
+static __xdata uint8_t  hdmi_unlock_cnt = 0;
 static __xdata uint16_t hdmi_poll_div = 0;
 static __xdata uint16_t hdmi_last_w = 0;
 static __xdata uint16_t hdmi_last_h = 0;
@@ -297,6 +298,7 @@ static void hdmirx_update_colorspace(uint8_t force) {
 void hdmirx_init(void) {
     hdmi_locked = 0u;
     hdmi_stable_cnt = 0u;
+    hdmi_unlock_cnt = 0u;
     hdmi_poll_div = 0u;
     hdmi_last_cs = HDMI_CS_RGB;
     hdmi_last_band = 0xFFu;
@@ -378,6 +380,7 @@ void hdmirx_poll(void) {
 
     if (has_5v && stable && clk_rate > 800u) {
         uint8_t band = hdmirx_clk_band(clk_rate);
+        hdmi_unlock_cnt = 0u;
         if (!hdmi_locked) {
             /* Debounce 2 consecutive stable polls (~200 ms) before locking PHY on hot-plug */
             if (++hdmi_stable_cnt < 2u) return;
@@ -423,6 +426,10 @@ void hdmirx_poll(void) {
     } else {
         hdmi_stable_cnt = 0u;
         if (hdmi_locked) {
+            /* Debounce ~1.2 s (12 polls) before declaring NO SIGNAL so brief HDMI
+             * resolution-switch blanking never tears down EP 7 / NO SIGNAL mid-stream. */
+            if (++hdmi_unlock_cnt < 12u) return;
+            hdmi_unlock_cnt = 0u;
             /* HDMI signal lost / unplugged -> mute audio & switch cleanly to no-signal pattern */
             hdmi_locked = 0u;
             hdmi_last_w = 0u;
