@@ -802,9 +802,11 @@ void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval
     wd_stall_cnt = 0u;
     cur_is_mjpeg = is_mjpeg;
 
-    /* 0. Pre-compute frame-rate matched timing, halt JPEG & hold video-to-USB bridge in reset */
+    /* 0. Pre-compute frame-rate matched timing, halt & soft-reset video packetizer (0xF12A=0x80),
+     *    halt JPEG & hold video-to-USB bridge in reset. */
     video_compute_matched_timing(width, height, is_120hz);
     XREG(REG_VID_PKT_CTRL)   = VID_PKT_STOP;
+    XREG(REG_VID_PKT_MODE)   = 0x80u;
     XREG(REG_JPEG_CTRL + 3u) = 0x00u;
     XREG(REG_JPEG_RST)       = 0x02u;
     XREG(0xF04C) &= (uint8_t)~0x02u;
