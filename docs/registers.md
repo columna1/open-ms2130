@@ -82,7 +82,7 @@ Autonomously streams UVC-headered 30 KB Bulk payloads from `0xF6xx` directly int
 * `0xF00C`: bit 0 = active-low YUY2/USB bridge reset (pulse low with `0xF00B` bit 7 to flush bridge FIFO cleanly between streams)
 * `0xF014`–`0xF015`: SDRAM clock divider/gate — set `0xF014 = 0x33` *before* releasing `0xF00B` bit 6, then `0xF014 = 0x23` and `0xF015` bit 0 = `0` (`|= 0x16`) for active SDRAM operation & auto-calibration (`0x32` / bit 0 = `1` puts SDRAM into idle/gated state)
 * `0xF030`–`0xF03E`: Video input routing & input CSC:
-  * `0xF038` (`REG_VID_IN_FMT`): bit 1 (`0x02`) = YCbCr input enable (`0` = RGB, `1` = YCbCr)
+  * `0xF038` (`REG_VID_IN_FMT`): bit 1 (`0x02`) = YCbCr input enable (`0` = RGB, `1` = YCbCr); bit 5 (`0x20`) = wide-input (`in_w > 1920`, e.g. 1440p60 / 4K30) or YCbCr 4:2:0 half-clock mode (requires capping pre-scaler SDRAM width `mem_w <= in_w / 2`, i.e. `pre_h >= 2.0x`)
   * `0xF039` (`REG_VID_ROUTE9`): bits 3:0 = `0x04 | mode` (`0x04` = RGB→YUY2 CSC, `0x05` = YCbCr 4:4:4, `0x06` = YCbCr 4:2:2, `0x07` = YCbCr 4:2:0)
   * Static routing defaults: `F030|=0x10`, `F031|=0x01`, `F03A|=0x0A`, `F03B=0x01`, `F03E=0x01`
 * `0xF04C`: bit 1 = format select (`0` = YUY2, `1` = MJPEG), bit 0 = bridge enable
@@ -104,10 +104,10 @@ Autonomously streams UVC-headered 30 KB Bulk payloads from `0xF6xx` directly int
 ## Video Scaler, Timing Generator & Post-Processing (`0xF600`–`0xF6EF`)
 * `0xF600`: bit 0 = latch scaler / video processing registers
 * **Pre-scaler (HDMI input → SDRAM):**
-  * `0xF601`: horizontal filter (`0x47` for 1:1, `0x4B` for downscale `< 2x`)
+  * `0xF601`: horizontal filter (`0x47` for 1:1, `0x4B` for `1x < r < 2x`, `0x53` for `2x <= r < 4x` e.g. 1440p/4K30, `0x63` for `>= 4x`)
   * `0xF602`–`0xF603`: H downscale ratio (`(in_w << 12) / mem_w`, LE; `0x1000` = 1:1)
   * `0xF604`–`0xF605`: `in_w` (LE), `0xF606`–`0xF607`: `mem_w` (LE)
-  * `0xF609`: vertical filter (`0x03` for 1:1, `0x00` for downscale `< 4x`)
+  * `0xF609`: vertical filter (`0x03` for 1:1, `0x00` for `1x < r < 4x`, `0x24` for `>= 4x`)
   * `0xF60A`–`0xF60B`: V downscale ratio (`(in_h << 12) / mem_h`, LE; `0x1000` = 1:1)
   * `0xF60C`–`0xF60D`: `in_h` (LE), `0xF60E`–`0xF60F`: `mem_h` (LE)
   * `0xF618`–`0xF619`: Live detected input active pixel count (RO, reads `0x0780` = 1920 when locked to 1080p)
@@ -142,7 +142,7 @@ All `0xE000`–`0xEFFF` registers are 32-bit little-endian (writes commit on byt
 * `0xE400`: bit 31 must remain `0` for live video output
 * `0xE800`: `HDMI_DMI_DISABLE_IF` — low bits `0..4` are active-high **disable** bits (`VID_DISABLE` etc.)! Must be `0x00005F00` (not `0x401F`!); pulse bit 15 (`0x0000DF00 -> 0x00005F00`) after PHY CDR settles (~20 ms)
 * `0xF900`–`0xF9FF`: 256-byte DDC EDID RAM (write while `0xF062` bit 7 = 1, then clear bit 7 to hand to DDC slave)
-* `0xFC00`–`0xFC10`: TMDS analog PHY PLL wrapper (`0xFC01` bit 6 = powerdown, must be cleared to 0; `0xFC00` bits 2:0 = PLL reset)
+* `0xFC00`–`0xFC10`: TMDS analog PHY PLL wrapper (`0xFC01` bit 6 = powerdown, must be cleared to 0; `0xFC00` bits 2:0 = PLL reset; VCO post-divider bands in `0xFC05`/`0xFC08`: `< 50 MHz` → `0x04`/`0x40`, `50–100 MHz` → `0x05`/`0x80`, `>= 100 MHz` → `0x06`/`0x00`)
 
 ## USB HID Vendor Protocol (Interface 4, Report ID 1, 8-byte feature reports)
 | Cmd | Direction | Meaning |

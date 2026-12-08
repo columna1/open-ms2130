@@ -337,6 +337,24 @@ void uvc_on_hdmi_unlocked(void) {
     }
 }
 
+void uvc_restart_video_stream(void) {
+    if (!stream_active || nosig_is_active()) return;
+    /* Cleanly stop 0xF120 + bridge, wait for EP 7 DEPENDXFER EPCMDCMPLT, then restart */
+    switch_to_nosig = 1u;
+    video_stream_stop();
+    if (!dwc3_ep_bulk_in_is_ending()) {
+        uint16_t w = (uvc_state.frame_index == 2u) ? 1280u : 1920u;
+        uint16_t h = (uvc_state.frame_index == 2u) ? 720u  : 1080u;
+        switch_to_nosig = 0u;
+        if (hdmirx_is_locked()) {
+            nosig_invalidate_sram();
+            video_stream_start(w, h, uvc_state.frame_interval);
+        } else {
+            nosig_stream_start(w, h);
+        }
+    }
+}
+
 void uvc_on_ep7_cmd_complete(void) {
     if (switch_to_nosig && stream_active) {
         uint16_t w = (uvc_state.frame_index == 2u) ? 1280u : 1920u;

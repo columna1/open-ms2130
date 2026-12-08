@@ -12,8 +12,8 @@ Planned features, compatibility work, and improvements over stock MS2130 firmwar
   - Standard UVC Processing Unit (Unit ID 3) backed by hardware BCSH (`0xF6C0`–`0xF6C3`), with per-stage auto-bypass (`0xF6BE`/`0xF6BF`) that keeps bit-exact full-range passthrough whenever controls are at neutral default.
 - [x] **HDMI AVI InfoFrame & Auto Color-Space Conversion (CSC)**
   - Parses HDMI RX AVI InfoFrame packets (`0xE3A0`/`0xE3A4`, with DVI fallback to RGB) to detect RGB vs YCbCr 4:4:4 / 4:2:2 / 4:2:0 and automatically configures the MS2130 input CSC (`0xF038`/`0xF039`) live on lock and mode changes.
-- [ ] **Wider Input Resolutions & EDID Modes**
-  - Expand EDID & `hdmirx_get_input_size()` beyond 1080p/720p to support PC/BIOS/retro modes (`640×480`, `480p`, `576p`, `800×600`, `1024×768`) as well as **1440p60** and **4K30 (`3840×2160@30`)** downscaled via the hardware pre-scaler.
+- [x] **Wider Input Resolutions & EDID Modes**
+  - Expanded EDID (validated with `edid-decode`) & `hdmirx_get_input_size()` to support PC/BIOS/retro modes (`640×480`, `480p`, `576p`, `800×600`, `1024×768`, `1280×800`, `1280×1024`, `1440×900`, `1600×900`), **1440p60 (`2560×1440@60`)**, and **4K30 (`3840×2160@30`)** with multi-band TMDS PHY PLL locking (`0xFC05`/`0xFC08`), `0xF038` bit 5 wide-input mode + `mem_w <= in_w / 2` SDRAM bandwidth cap, and multi-ratio pre-scaler filters (`0xF601`/`0xF609`).
 - [ ] **Windows & macOS Descriptor Verification**
   - Audit and test UVC 1.10 / UAC 1.0 descriptors against Windows (`usbvideo.sys` / `usbaudio.sys`) and macOS CoreMediaIO for plug-and-play cross-platform compatibility.
 - [ ] **USB 2.0 High-Speed Usability**

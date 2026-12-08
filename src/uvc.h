@@ -61,6 +61,7 @@ void uvc_stream_stop(void);
 void uvc_stream_on_xfer_complete(void);
 void uvc_on_hdmi_locked(void);
 void uvc_on_hdmi_unlocked(void);
+void uvc_restart_video_stream(void);
 void uvc_on_ep7_cmd_complete(void);
 
 #endif /* UVC_H */

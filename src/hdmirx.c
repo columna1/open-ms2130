@@ -11,10 +11,13 @@
 /*
  * Clean open-source 256-byte EDID 1.3 + CEA-861 Extension:
  *   - Preferred DTD: 1920x1080 @ 60 Hz (148.50 MHz)
- *   - Second DTD:    1280x720  @ 60 Hz ( 74.25 MHz)
- *   - CEA-861 VICs:  16 (1080p60), 4 (720p60), 47 (720p120), 31 (1080p50), 19 (720p50)
- *   - Audio:         2ch LPCM 48 kHz 16-bit
- *   - HDMI VSDB:     IEEE OUI 00-0C-03, Max TMDS 300 MHz
+ *   - Second DTD:    2560x1440 @ 60 Hz CVT-RB (241.50 MHz)
+ *   - Extension DTDs: 1280x720 @ 120 Hz (148.50 MHz), 3840x2160 @ 30 Hz (297.00 MHz)
+ *   - Standard/Est:  640x480, 800x600, 1024x768, 1280x720, 1280x800, 1280x1024, 1440x900, 1600x900
+ *   - CEA-861 VICs:  16* (1080p60), 4 (720p60), 47 (720p120), 31 (1080p50), 19 (720p50),
+ *                    34 (1080p30), 32 (1080p24), 2/3 (480p60), 17 (576p50), 1 (640x480p60)
+ *   - Audio:         2ch LPCM 32 / 44.1 / 48 kHz 16-bit
+ *   - HDMI 1.4 VSDB: IEEE OUI 00-0C-03, Max TMDS 300 MHz, HDMI VIC 1/2/3 (4K30/25/24)
  */
 static const __code uint8_t open_ms2130_edid[256] = {
     /* --- Block 0: EDID 1.3 (128 bytes) --- */
@@ -25,15 +28,15 @@ static const __code uint8_t open_ms2130_edid[256] = {
     0x01, 0x03,                                     /* EDID 1.3 */
     0x80, 0x3C, 0x22, 0x78, 0x0A,                   /* Digital, 60x34 cm, gamma 2.2 */
     0xEE, 0x91, 0xA3, 0x54, 0x4C, 0x99, 0x26, 0x0F, 0x50, 0x54, /* sRGB chromaticity */
-    0x21, 0x08, 0x00,                               /* Established timings */
-    0xD1, 0xC0, 0x81, 0xC0, 0x01, 0x01, 0x01, 0x01, /* Standard timings: 1920x1080, 1280x720 */
-    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x21, 0x08, 0x00,                               /* Established timings: 640x480, 800x600, 1024x768 @ 60 */
+    0xD1, 0xC0, 0x81, 0xC0, 0x81, 0x00, 0xA9, 0xC0, /* Standard: 1920x1080, 1280x720, 1280x800, 1600x900 @ 60 */
+    0x95, 0x00, 0x81, 0x80, 0x01, 0x01, 0x01, 0x01, /* Standard: 1440x900, 1280x1024 @ 60 */
     /* DTD #1: 1920x1080 @ 60 Hz (148.50 MHz, 2200x1125) */
     0x02, 0x3A, 0x80, 0x18, 0x71, 0x38, 0x2D, 0x40,
     0x58, 0x2C, 0x45, 0x00, 0x58, 0x54, 0x21, 0x00, 0x00, 0x1E,
-    /* DTD #2: 1280x720 @ 60 Hz (74.25 MHz, 1650x750) */
-    0x01, 0x1D, 0x00, 0x72, 0x51, 0xD0, 0x1E, 0x20,
-    0x6E, 0x28, 0x55, 0x00, 0x58, 0x54, 0x21, 0x00, 0x00, 0x1E,
+    /* DTD #2: 2560x1440 @ 60 Hz CVT-RB (241.50 MHz, 2720x1481) */
+    0x56, 0x5E, 0x00, 0xA0, 0xA0, 0xA0, 0x29, 0x50,
+    0x30, 0x20, 0x35, 0x00, 0x58, 0x54, 0x21, 0x00, 0x00, 0x1A,
     /* Monitor Name Descriptor: "open-ms2130" */
     0x00, 0x00, 0x00, 0xFC, 0x00, 'o','p','e','n','-','m','s','2','1','3','0', 0x0A, 0x20,
     /* Monitor Range Limits: 24-120 Hz V, 15-135 kHz H, 300 MHz max */
@@ -42,23 +45,25 @@ static const __code uint8_t open_ms2130_edid[256] = {
     0x00, /* Checksum placeholder (computed on upload) */
 
     /* --- Block 1: CEA-861 Extension (128 bytes) --- */
-    0x02, 0x03, 0x1D, 0x71, /* CEA rev 3, DTD offset 29, YCbCr444/422 + Basic Audio */
-    /* Video Data Block (6 bytes: VIC 16*, 4, 47, 31, 19) */
-    0x45, 0x90, 0x04, 0x2F, 0x1F, 0x13,
-    /* Audio Data Block (4 bytes: 2ch LPCM 48 kHz 16-bit) */
-    0x23, 0x09, 0x04, 0x01,
+    0x02, 0x03, 0x26, 0x71, /* CEA rev 3, DTD offset 38 (0x26), YCbCr444/422 + Basic Audio */
+    /* Video Data Block (12 bytes: VIC 16*, 4, 47, 31, 19, 34, 32, 2, 3, 17, 1) */
+    0x4B, 0x90, 0x04, 0x2F, 0x1F, 0x13, 0x22, 0x20, 0x02, 0x03, 0x11, 0x01,
+    /* Audio Data Block (4 bytes: 2ch LPCM 32/44.1/48 kHz 16-bit) */
+    0x23, 0x09, 0x07, 0x01,
     /* Speaker Allocation (4 bytes: FL/FR) */
     0x83, 0x01, 0x00, 0x00,
-    /* HDMI 1.4 VSDB (8 bytes: OUI 00-0C-03, PA 1.0.0.0, Max TMDS = 300 MHz) */
-    0x67, 0x03, 0x0C, 0x00, 0x10, 0x00, 0x00, 0x3C,
+    /* HDMI 1.4 VSDB (14 bytes: OUI 00-0C-03, PA 1.0.0.0, Max TMDS = 300 MHz, 4K30/25/24) */
+    0x6D, 0x03, 0x0C, 0x00, 0x10, 0x00, 0x00, 0x3C, 0x20, 0x00, 0x60, 0x01, 0x02, 0x03,
     /* DTD #3: 1280x720 @ 120 Hz (148.50 MHz, 1650x750) */
     0x02, 0x3A, 0x00, 0x72, 0x51, 0xD0, 0x1E, 0x20,
     0x6E, 0x28, 0x55, 0x00, 0x58, 0x54, 0x21, 0x00, 0x00, 0x1E,
-    /* Padding to 127 bytes + checksum */
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    /* DTD #4: 3840x2160 @ 30 Hz (297.00 MHz, 4400x2250) */
+    0x04, 0x74, 0x00, 0x30, 0xF2, 0x70, 0x5A, 0x80,
+    0xB0, 0x58, 0x8A, 0x00, 0x58, 0x54, 0x21, 0x00, 0x00, 0x1E,
+    /* Padding to 127 bytes (53 bytes) + checksum */
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
     0x00  /* Checksum placeholder (computed on upload) */
 };
 
@@ -169,7 +174,17 @@ static void dwc_phy_i2c_write_rst(uint8_t reg, uint16_t val) {
     dwc_hdmi_write32(HDMI_PHY_I2C_CTRL, 0x00000040uL);
 }
 
-static void hdmirx_phy_tmds_lock(void) {
+static uint8_t hdmirx_clk_band(uint16_t clk_rate) {
+    /* TMDS PLL VCO post-divider bands: < 50 MHz (0), 50..100 MHz (1), >= 100 MHz (2) */
+    if (clk_rate < 8533u)  return 0u;
+    if (clk_rate < 17067u) return 1u;
+    return 2u;
+}
+
+static void hdmirx_phy_tmds_lock(uint8_t band) {
+    uint8_t fc05 = (band == 0u) ? 0x04u : ((band == 1u) ? 0x05u : 0x06u);
+    uint8_t fc08 = (band == 0u) ? 0x40u : ((band == 1u) ? 0x80u : 0x00u);
+
     /* 1. Lock TMDS analog PHY PLL (0xFC00..0xFC10) */
     XREG(0xFC01) &= (uint8_t)~0x40; /* Clear PHY powerdown bit 6 */
     XREG(0xFC00) |= 0x07;           /* Assert PHY PLL reset */
@@ -179,10 +194,10 @@ static void hdmirx_phy_tmds_lock(void) {
     XREG(0xFC02)  = 0xD0;
     XREG(0xFC03)  = 0x20;
     XREG(0xFC04)  = 0x10;
-    XREG(0xFC05)  = 0x06;
+    XREG(0xFC05)  = fc05;
     XREG(0xFC06)  = 0x01;
     XREG(0xFC07)  = 0x20;
-    XREG(0xFC08)  = 0x00;
+    XREG(0xFC08)  = fc08;
     XREG(0xFC0F)  = 0x00;
     XREG(0xFC00) &= (uint8_t)~0x07; /* Release PHY PLL reset -> 0x60 */
     delay_ms_approx(10u);
@@ -215,6 +230,7 @@ static __xdata uint16_t hdmi_poll_div = 0;
 static __xdata uint16_t hdmi_last_w = 0;
 static __xdata uint16_t hdmi_last_h = 0;
 static __xdata uint8_t  hdmi_last_cs = HDMI_CS_RGB;
+static __xdata uint8_t  hdmi_last_band = 0xFF;
 static __xdata uint32_t hdmi_frame_ticks = 0;
 static __xdata uint32_t hdmi_cand_ticks = 0;
 static __xdata uint8_t  hdmi_ticks_stable = 0;
@@ -283,6 +299,7 @@ void hdmirx_init(void) {
     hdmi_stable_cnt = 0u;
     hdmi_poll_div = 0u;
     hdmi_last_cs = HDMI_CS_RGB;
+    hdmi_last_band = 0xFFu;
     hdmi_frame_ticks = 0uL;
     hdmi_cand_ticks = 0uL;
     hdmi_ticks_stable = 0u;
@@ -333,7 +350,7 @@ void hdmirx_init(void) {
 uint8_t hdmirx_get_input_size(uint16_t *w, uint16_t *h) {
     uint16_t iw = (uint16_t)XREG(HDMI_MD_HACT_PX) | ((uint16_t)XREG(HDMI_MD_HACT_PX + 1u) << 8);
     uint16_t ih = (uint16_t)XREG(HDMI_MD_VAL) | ((uint16_t)XREG(HDMI_MD_VAL + 1u) << 8);
-    if (!hdmi_locked || iw < 320u || iw > 1920u || ih < 240u || ih > 1080u) {
+    if (!hdmi_locked || iw < 320u || iw > 4096u || ih < 240u || ih > 2160u) {
         return 0u;
     }
     *w = iw;
@@ -360,11 +377,13 @@ void hdmirx_poll(void) {
     clk_rate = (uint16_t)(ckm & 0xFFFFu);
 
     if (has_5v && stable && clk_rate > 800u) {
+        uint8_t band = hdmirx_clk_band(clk_rate);
         if (!hdmi_locked) {
             /* Debounce 2 consecutive stable polls (~200 ms) before locking PHY on hot-plug */
             if (++hdmi_stable_cnt < 2u) return;
             hdmi_stable_cnt = 0u;
-            hdmirx_phy_tmds_lock();
+            hdmi_last_band = band;
+            hdmirx_phy_tmds_lock(band);
             hdmi_locked = 1u;
             hdmi_last_w = 0u;
             hdmi_last_h = 0u;
@@ -377,6 +396,14 @@ void hdmirx_poll(void) {
             audio_on_hdmi_lock();
             /* Hand over UVC stream from NO SIGNAL -> live HDMI at clean frame boundary */
             uvc_on_hdmi_locked();
+        } else if (band != hdmi_last_band) {
+            /* Source switched across TMDS PLL frequency bands (e.g. 1080p -> 480p / 720p) */
+            hdmi_last_band = band;
+            hdmi_last_w = 0u;
+            hdmi_last_h = 0u;
+            hdmirx_phy_tmds_lock(band);
+            audio_on_hdmi_lock();
+            uvc_restart_video_stream();
         } else if (XREG(REG_IN_ACTIVE_PX_H) < 0x02u) {
             /* Video active pixel count (0xF618) not locked yet -> re-pulse DMI reset */
             dwc_hdmi_write32(HDMI_DMI_DISABLE_IF, HDMI_DMI_RESET);
@@ -388,6 +415,7 @@ void hdmirx_poll(void) {
                 hdmi_last_w = iw;
                 hdmi_last_h = ih;
                 video_update_scaler();
+                uvc_restart_video_stream();
             }
             hdmirx_update_colorspace(0u);
             hdmirx_poll_framerate(0u);
@@ -401,6 +429,7 @@ void hdmirx_poll(void) {
             hdmi_last_w = 0u;
             hdmi_last_h = 0u;
             hdmi_last_cs = HDMI_CS_RGB;
+            hdmi_last_band = 0xFFu;
             hdmi_frame_ticks = 0uL;
             hdmi_cand_ticks = 0uL;
             hdmi_ticks_stable = 0u;

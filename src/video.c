@@ -3,6 +3,7 @@
 #include "ms2130_regs.h"
 #include "dwc3.h"
 #include "hdmirx.h"
+#include "uvc.h"
 
 /* Helper to write XDATA registers directly */
 #define XREG(addr) (*((volatile __xdata uint8_t *)(addr)))
@@ -169,6 +170,13 @@ static void video_configure_scaler(uint16_t out_w, uint16_t out_h) {
     if (hdmirx_get_input_size(&in_w, &in_h)) {
         mem_w = (in_w < out_w) ? in_w : out_w;
         mem_h = (in_h < out_h) ? in_h : out_h;
+        /* Wide-input (> 1920 px, 0xF038 bit 5): cap SDRAM line width to in_w / 2
+         * (pre_h >= 2.0x) to stay within the MS2130 pre-scaler/SDRAM write rate
+         * (e.g. 2560x1440@60 -> 1280x1080 in SDRAM -> 1920x1080 out; 4K30 -> 1920x1080). */
+        if (in_w > 1920u) {
+            uint16_t max_mem_w = in_w >> 1;
+            if (mem_w > max_mem_w) mem_w = max_mem_w;
+        }
         if (in_w > mem_w) pre_h = (uint16_t)(((uint32_t)in_w << 12) / mem_w);
         if (in_h > mem_h) pre_v = (uint16_t)(((uint32_t)in_h << 12) / mem_h);
         if (mem_w < out_w) post_h = (uint16_t)(((uint32_t)mem_w << 12) / out_w);
@@ -178,13 +186,33 @@ static void video_configure_scaler(uint16_t out_w, uint16_t out_h) {
         mem_h = out_h;
     }
 
-    /* Pre-scaler (input -> SDRAM) */
-    XREG(REG_PRESCALE_H_FILT) = (in_w > mem_w) ? 0x4Bu : 0x47u;
-    write_u16le(REG_PRESCALE_H_RATIO, pre_h);
-    write_u16le(REG_PRESCALE_IN_W, in_w);
-    write_u16le(REG_PRESCALE_MEM_W, mem_w);
-    XREG(0xF608) = 0x11;
-    XREG(REG_PRESCALE_V_FILT) = (in_h > mem_h) ? 0x00u : 0x03u;
+    /* Wide-input (> 1920 px, e.g. 1440p/4K) or YCbCr 4:2:0 half-clock flag (0xF038 bit 5) */
+    if (in_w > 1920u || hdmirx_get_colorspace() == HDMI_CS_YCBCR420) {
+        REG_VID_IN_FMT |= 0x20u;
+    } else {
+        REG_VID_IN_FMT &= (uint8_t)~0x20u;
+    }
+
+    /* Pre-scaler H/V filters by downscale ratio (supports 480p..4K30 -> 1080p/720p) */
+    {
+        uint8_t h_filt = 0x47u;
+        uint8_t v_filt = 0x03u;
+        if (in_w > mem_w) {
+            if (in_w < (uint16_t)(mem_w << 1))      h_filt = 0x4Bu; /* 1x < r < 2x */
+            else if (in_w < (uint16_t)(mem_w << 2)) h_filt = 0x53u; /* 2x <= r < 4x (4K) */
+            else                                    h_filt = 0x63u; /* >= 4x */
+        }
+        if (in_h > mem_h) {
+            if (in_h < (uint16_t)(mem_h << 2))      v_filt = 0x00u; /* 1x < r < 4x (4K) */
+            else                                    v_filt = 0x24u; /* >= 4x */
+        }
+        XREG(REG_PRESCALE_H_FILT) = h_filt;
+        write_u16le(REG_PRESCALE_H_RATIO, pre_h);
+        write_u16le(REG_PRESCALE_IN_W, in_w);
+        write_u16le(REG_PRESCALE_MEM_W, mem_w);
+        XREG(0xF608) = 0x11;
+        XREG(REG_PRESCALE_V_FILT) = v_filt;
+    }
     write_u16le(REG_PRESCALE_V_RATIO, pre_v);
     write_u16le(REG_PRESCALE_IN_H, in_h);
     write_u16le(REG_PRESCALE_MEM_H, mem_h);
@@ -325,13 +353,20 @@ void video_update_framerate(void) {
     video_compute_matched_timing(cur_out_w, cur_out_h, cur_is_120hz);
     if (!video_streaming) return;
     if (match_f006 != cur_f006 || match_htot != cur_htot || match_vtot != cur_vtot) {
+        uint8_t clk_changed = (match_f006 != cur_f006) ? 1u : 0u;
         cur_f006 = match_f006;
         cur_htot = match_htot;
         cur_vtot = match_vtot;
-        XREG(0xF006) = cur_f006;
-        write_u16le(REG_TG_HTOT, cur_htot);
-        write_u16le(REG_TG_VTOT, cur_vtot);
-        XREG(REG_TG_LATCH_ADDR) = 0x01;
+        if (clk_changed && video_streaming) {
+            /* Changing output pixel clock divider (0xF006) live can stall the USB bridge;
+             * cleanly restart EP 7 + bridge so the new clock takes effect glitch-free. */
+            uvc_restart_video_stream();
+        } else {
+            XREG(0xF006) = cur_f006;
+            write_u16le(REG_TG_HTOT, cur_htot);
+            write_u16le(REG_TG_VTOT, cur_vtot);
+            XREG(REG_TG_LATCH_ADDR) = 0x01;
+        }
     }
 }
 
@@ -537,12 +572,11 @@ void video_init(void) {
 void video_watchdog_poll(void) {
     /* While streaming, 0xF620 bit 0 self-clears on each output VSYNC.
      * If it stayed set since the last poll (~100 ms), the video-to-USB
-     * bridge FIFO stalled (e.g. during HDMI hot-unplug) -> pulse bridge reset. */
+     * bridge FIFO stalled (e.g. during live HDMI mode switch) -> cleanly restart stream. */
     if (!video_streaming) return;
     if (XREG(REG_TG_LATCH_ADDR) & 0x01u) {
-        video_bridge_reset();
-        delay_loops(500);
-        video_bridge_enable();
+        uvc_restart_video_stream();
+        return;
     }
     XREG(REG_TG_LATCH_ADDR) = 0x01;
 }
