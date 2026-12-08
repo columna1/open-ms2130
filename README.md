@@ -4,9 +4,10 @@
 
 ## Hardware-Verified Capabilities
 - **USB 3.0 SuperSpeed UVC 1.10 (`345f:2130`)**: Uncompressed YUY2 Bulk streaming on EP `0x83` via the MS2130 hardware video packetizer (`0xF120`–`0xF12F`) and Synopsys DWC3 circular 3-TRB DMA ring (**0% 8051 CPU usage** during streaming).
+- **USB UAC 1.0 HDMI Audio**: 48 kHz 16-bit stereo LPCM Isochronous IN streaming on EP `0x82` (IF 2 Audio Control with Master Mute + IF 3 Audio Streaming Alt 0/1) via the `0xF100`–`0xF109` hardware audio packetizer and automatic HDMI ACR (`N`/`CTS`) sample-rate detection + hardware ASRC (`0xF841`–`0xF847`), running simultaneously with 1080p60/720p120 video at **0% 8051 CPU usage**.
 - **Live HDMI RX Capture**: Open-source 256-byte EDID (`1080p60`, `720p60`, `720p120`), Synopsys DWC HDMI RX + Gen3 TMDS PHY lock, automatic fallback to built-in hardware color bars when no HDMI signal is present.
 - **Supported UVC Modes & Hardware Scaling**:
-  - `1920×1080` @ `60` / `50` / `30` fps (verified `60.01 fps`, 248 MB/s)
+  - `1920×1080` @ `60` / `50` / `30` fps (verified `60.01 fps`, 248 MB/s, **34 ms** end-to-end latency in `llmon`)
   - `1280×720` @ `120` / `60` / `50` / `30` fps (verified `119.99 fps` & `59.99 fps`)
   - Automatic hardware pre-scaler (downscale, e.g. 1080p HDMI → 720p120 UVC) and post-scaler (upscale, e.g. 720p HDMI → 1080p60 UVC), updated live on HDMI resolution changes.
 - **Native Low-Latency Tuning Out of the Box**:
@@ -44,6 +45,7 @@ Unplug and replug the stick to boot the new firmware.
 - `src/usb_hid.c` / `.h` — USB 3.0/2.0 enumeration, EP0 control engine, HID flasher/register server
 - `src/uvc.c` / `.h` — UVC 1.10 descriptors and `VS_PROBE`/`VS_COMMIT` negotiation
 - `src/video.c` / `.h` — PLL2/VPLL, SDRAM auto-calibration & single-buffer FRC, hardware scaler, timing generator, `0xF12x` packetizer
+- `src/audio.c` / `.h` — HDMI RX audio extraction, ACR sample-rate detection, `0xF84x` hardware ASRC & `0xF10x` Isoch IN audio packetizer
 - `src/hdmirx.c` / `.h` — Open-source EDID, Synopsys DWC HDMI RX, Gen3 TMDS PHY I2C lock & resolution detection
 - `src/ms2130_regs.h` — MS2130 SFR & XDATA register definitions
 - `tools/pack_fw.py` — Packs Intel HEX into MS2130 `3C C3` flash image and verifies checksums

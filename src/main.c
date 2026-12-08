@@ -2,6 +2,7 @@
 #include "spi_flash.h"
 #include "usb_hid.h"
 #include "video.h"
+#include "audio.h"
 #include "hdmirx.h"
 
 /*
@@ -28,8 +29,9 @@ void main(void) {
     spi_flash_init();
     usb_hid_init();
 
-    /* 2. Bring up hardware video PLLs, SDRAM FRC, clock routing & timing generator */
+    /* 2. Bring up hardware video PLLs, SDRAM FRC, clock routing, timing generator & audio ASRC */
     video_init();
+    audio_init();
 
     /* 3. Load open-source EDID, initialize Synopsys DWC HDMI RX & assert HPD */
     hdmirx_init();

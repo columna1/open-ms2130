@@ -61,31 +61,58 @@
     /* CS_INTERFACE: VS_COLORFORMAT (6 B; BT.709) */ \
     6, 0x24, 0x0D, 1, 1, 1
 
-#define UVC_COMMON_TAIL_IF2_TO_IF4 \
-    /* IF 2..3: placeholders reserved for UAC audio (2 x 9 = 18 B) */ \
-    9, 0x04, 2, 0, 0, 0xFF, 0x00, 0x00, 0, \
-    9, 0x04, 3, 0, 0, 0xFF, 0x00, 0x00, 0, \
+#define UAC_COMMON_AC_AND_AS_HEAD \
+    /* IAD: Audio Interface Collection (IF 2..3) (8 B) */ \
+    8, 0x0B, 2, 2, 0x01, 0x02, 0x00, 0, \
+    /* IF 2: Audio Control Interface (9 B) */ \
+    9, 0x04, 2, 0, 0, 0x01, 0x01, 0x00, 0, \
+    /* CS_INTERFACE: AC_HEADER (9 B; wTotalLength = 9+12+8+9 = 38 = 0x26) */ \
+    9, 0x24, 0x01, 0x00, 0x01, 0x26, 0x00, 1, 3, \
+    /* CS_INTERFACE: AC_INPUT_TERMINAL (12 B; ID=1, Digital Audio 0x0602, 2ch L+R) */ \
+    12, 0x24, 0x02, 1, 0x02, 0x06, 0, 2, 0x03, 0x00, 0, 0, \
+    /* CS_INTERFACE: AC_FEATURE_UNIT (8 B; ID=2, src=1, Master Mute) */ \
+    8, 0x24, 0x06, 2, 1, 1, 0x01, 0x00, \
+    /* CS_INTERFACE: AC_OUTPUT_TERMINAL (9 B; ID=3, USB Streaming 0x0101, src=2) */ \
+    9, 0x24, 0x03, 3, 0x01, 0x01, 0, 2, 0, \
+    /* IF 3 Alt 0: Audio Streaming zero-bandwidth (9 B) */ \
+    9, 0x04, 3, 0, 0, 0x01, 0x02, 0x00, 0, \
+    /* IF 3 Alt 1: Audio Streaming active, 1 Isoch IN EP 0x82 (9 B) */ \
+    9, 0x04, 3, 1, 1, 0x01, 0x02, 0x00, 0, \
+    /* CS_INTERFACE: AS_GENERAL (7 B; bTerminalLink=3, PCM 0x0001) */ \
+    7, 0x24, 0x01, 3, 0, 0x01, 0x00, \
+    /* CS_INTERFACE: AS_FORMAT_TYPE I (11 B; 2ch, 2B/sample, 16-bit, 48000 Hz) */ \
+    11, 0x24, 0x02, 0x01, 2, 2, 16, 1, 0x80, 0xBB, 0x00, \
+    /* Standard AS Isochronous IN EP 0x82 (9 B; Sync, MPS=192, bInterval=4 -> 1 ms) */ \
+    9, 0x05, 0x82, 0x0D, 0xC0, 0x00, 4, 0, 0
+
+#define UAC_CS_EP_AND_HID_IF4 \
+    /* CS_ENDPOINT: AS_EP_GENERAL (7 B) */ \
+    7, 0x25, 0x01, 0x00, 0x00, 0x00, 0x00, \
     /* IF 4: HID Vendor Interface (9 B + 9 B HID desc = 18 B) */ \
     9, 0x04, 4, 0, 0, 0x03, 0x00, 0x00, 0, \
     9, 0x21, 0x11, 0x01, 0x00, 1, 0x22, 24, 0
 
 const __code uint8_t uvc_desc_config_ss[UVC_CFG_SS_LEN] = {
-    /* Configuration Descriptor (9 B; wTotalLength=241, 5 IFs, 496mA @ 8mA/unit) */
+    /* Configuration Descriptor (9 B; wTotalLength=336, 5 IFs, 496mA @ 8mA/unit) */
     9, 0x02, UVC_CFG_SS_LEN & 0xFF, UVC_CFG_SS_LEN >> 8, 5, 1, 0, 0x80, 62,
     UVC_COMMON_VC_AND_VS_BODY,
     /* Bulk IN EP 0x83 (1024 B) + SuperSpeed Companion (bMaxBurst=15) (13 B) */
     7, 0x05, 0x83, 0x02, 0x00, 0x04, 0x00,
     6, 0x30, 15, 0x00, 0x00, 0x00,
-    UVC_COMMON_TAIL_IF2_TO_IF4
+    UAC_COMMON_AC_AND_AS_HEAD,
+    /* SuperSpeed Endpoint Companion for Isoch IN EP 0x82 (wBytesPerInterval=192) (6 B) */
+    6, 0x30, 0x00, 0x00, 0xC0, 0x00,
+    UAC_CS_EP_AND_HID_IF4
 };
 
 const __code uint8_t uvc_desc_config_hs[UVC_CFG_HS_LEN] = {
-    /* Configuration Descriptor (9 B; wTotalLength=235, 5 IFs, 500mA @ 2mA/unit) */
+    /* Configuration Descriptor (9 B; wTotalLength=324, 5 IFs, 500mA @ 2mA/unit) */
     9, 0x02, UVC_CFG_HS_LEN & 0xFF, UVC_CFG_HS_LEN >> 8, 5, 1, 0, 0x80, 250,
     UVC_COMMON_VC_AND_VS_BODY,
     /* Bulk IN EP 0x83 (512 B) (7 B) */
     7, 0x05, 0x83, 0x02, 0x00, 0x02, 0x00,
-    UVC_COMMON_TAIL_IF2_TO_IF4
+    UAC_COMMON_AC_AND_AS_HEAD,
+    UAC_CS_EP_AND_HID_IF4
 };
 
 __xdata uvc_state_t uvc_state;

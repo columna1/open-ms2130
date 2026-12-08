@@ -1,6 +1,7 @@
 #include "hdmirx.h"
 #include "ms2130_regs.h"
 #include "video.h"
+#include "audio.h"
 
 #define XREG(addr) (*((volatile __xdata uint8_t *)(addr)))
 
@@ -289,6 +290,8 @@ void hdmirx_poll(void) {
             /* Switch from hardware test pattern to live HDMI input */
             XREG(0xF6E9) = 0x00;
             XREG(0xF600) = 0x01;
+            /* Release HDMI RX audio FIFO & configure ASRC for detected sample rate */
+            audio_on_hdmi_lock();
         } else if (XREG(0xF619) < 0x02u) {
             /* Video active pixel count (0xF618) not locked yet -> re-pulse DMI reset */
             dwc_hdmi_write32(0xE800u, 0x0000DF00uL);
@@ -301,6 +304,7 @@ void hdmirx_poll(void) {
                 hdmi_last_h = ih;
                 video_update_scaler();
             }
+            audio_poll_rate();
         }
     } else {
         if (hdmi_locked) {

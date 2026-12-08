@@ -114,19 +114,34 @@ static __xdata uint8_t bulk_xfer_rsc = 0;
 static __xdata uint8_t bulk_ep_ending = 0;
 static __xdata uint8_t bulk_clearstall_pending = 0;
 
-/* Live diagnostics at XDATA 0x1F80..0x1F8F (readable via ms2130_reg dump 0x1F80 0x10) */
-static volatile __xdata __at(0x1F80) uint8_t dbg_ep7[16];
+static __xdata uint8_t isoch_xfer_active = 0;
+static __xdata uint8_t isoch_xfer_rsc = 0;
+static __xdata uint8_t isoch_ep_ending = 0;
 
 void dwc3_ep_bulk_in_reset_state(void) {
     bulk_xfer_active = 0u;
     bulk_xfer_rsc = 0u;
     bulk_ep_ending = 0u;
     bulk_clearstall_pending = 0u;
-    for (uint8_t i = 0; i < 16u; i++) dbg_ep7[i] = 0u;
+}
+
+void dwc3_ep_isoch_in_reset_state(void) {
+    isoch_xfer_active = 0u;
+    isoch_xfer_rsc = 0u;
+    isoch_ep_ending = 0u;
 }
 
 uint8_t dwc3_ep_bulk_in_is_ending(void) {
     return bulk_ep_ending;
+}
+
+uint8_t dwc3_ep_isoch_in_is_ending(void) {
+    return isoch_ep_ending;
+}
+
+void dwc3_ep_start_cfg(void) {
+    /* Reset resource allocation for all non-EP0 endpoints ONCE in SET_CONFIGURATION (XferRscIdx = 2) */
+    dwc3_ep_cmd(0, DWC3_DEPCMD_DEPSTARTCFG | (2uL << 16), 0uL, 0uL, 0uL);
 }
 
 void dwc3_ep_bulk_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t max_burst) {
@@ -143,14 +158,37 @@ void dwc3_ep_bulk_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t max_burst) {
     uint32_t p1 = (1uL << 8) | (1uL << 10) | (1uL << 13) | ((uint32_t)phys_ep << 25);
     uint32_t dalepena;
 
-    /* Reset resource allocation for non-EP0 endpoints (XferRscIdx = 2) */
-    dwc3_ep_cmd(0, DWC3_DEPCMD_DEPSTARTCFG | (2uL << 16), 0uL, 0uL, 0uL);
     dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_DEPCFG, p0, p1, 0uL);
     dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_DEPXFERCFG, 1uL, 0uL, 0uL);
 
     dalepena = dwc3_reg_read(DWC3_DALEPENA);
     dwc3_reg_write(DWC3_DALEPENA, dalepena | (1uL << phys_ep));
     dwc3_ep_bulk_in_reset_state();
+}
+
+void dwc3_ep_isoch_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t binterval) {
+    /*
+     * Physical EP for Isoch IN EP 0x82 -> phys EP 5.
+     * DEPCFG: EPType=1 (Isoch, bits 2:1), MPS=[13:3], FIFONum=2 ([21:17]), BrstSiz=0
+     * p1: XferCompleteEn (8) | XferInProgressEn (9) | XferNotReadyEn (10) | EPCmdCmpltEn (13)
+     *   | bInterval_m1 ([23:16]) | USB EP num ([29:25])
+     */
+    uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
+    uint8_t binterval_m1 = (binterval > 0u) ? (uint8_t)(binterval - 1u) : 0u;
+    uint32_t p0 = (1uL << 1)
+                | ((uint32_t)mps << 3)
+                | (2uL << 17);
+    uint32_t p1 = (1uL << 8) | (1uL << 9) | (1uL << 10) | (1uL << 13)
+                | ((uint32_t)binterval_m1 << 16)
+                | ((uint32_t)phys_ep << 25);
+    uint32_t dalepena;
+
+    dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_DEPCFG, p0, p1, 0uL);
+    dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_DEPXFERCFG, 1uL, 0uL, 0uL);
+
+    dalepena = dwc3_reg_read(DWC3_DALEPENA);
+    dwc3_reg_write(DWC3_DALEPENA, dalepena | (1uL << phys_ep));
+    dwc3_ep_isoch_in_reset_state();
 }
 
 void dwc3_ep_bulk_in_start(uint8_t usb_ep_num, uint16_t buf_addr, uint16_t len) {
@@ -164,13 +202,6 @@ void dwc3_ep_bulk_in_start(uint8_t usb_ep_num, uint16_t buf_addr, uint16_t len) 
     dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_STARTTRANSFER, 0uL, (uint32_t)DWC3_DMA_BULK_TRB, 0uL);
 }
 
-static void dbg_put32(uint8_t off, uint32_t v) {
-    dbg_ep7[off + 0u] = (uint8_t)(v & 0xFFu);
-    dbg_ep7[off + 1u] = (uint8_t)((v >> 8) & 0xFFu);
-    dbg_ep7[off + 2u] = (uint8_t)((v >> 16) & 0xFFu);
-    dbg_ep7[off + 3u] = (uint8_t)((v >> 24) & 0xFFu);
-}
-
 void dwc3_ep_bulk_in_stop(uint8_t usb_ep_num) {
     uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
     if (!bulk_xfer_active || bulk_ep_ending) return;
@@ -181,30 +212,25 @@ void dwc3_ep_bulk_in_stop(uint8_t usb_ep_num) {
     dwc3_ep_cmd(phys_ep,
                 DWC3_DEPCMD_ENDTRANSFER | (1uL << 8) | (1uL << 11) | ((uint32_t)bulk_xfer_rsc << 16),
                 0uL, 0uL, 0uL);
-    dbg_put32(8u, dwc3_reg_read(DWC3_DEPCMD(phys_ep)));
 }
 
 void dwc3_ep_bulk_in_clear_halt(uint8_t usb_ep_num) {
     uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
-    dbg_ep7[2]++;
     if (bulk_ep_ending) {
         /* Defer CLEARSTALL until DEPENDXFER's EPCMDCMPLT arrives */
         bulk_clearstall_pending = 1u;
     } else {
         dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_CLEARSTALL, 0uL, 0uL, 0uL);
-        dbg_put32(12u, dwc3_reg_read(DWC3_DEPCMD(phys_ep)));
     }
 }
 
 void dwc3_ep_bulk_in_on_cmd_complete(uint8_t usb_ep_num) {
     uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
-    dbg_ep7[1]++;
     if (bulk_ep_ending) {
         bulk_ep_ending = 0u;
         if (bulk_clearstall_pending) {
             bulk_clearstall_pending = 0u;
             dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_CLEARSTALL, 0uL, 0uL, 0uL);
-            dbg_put32(12u, dwc3_reg_read(DWC3_DEPCMD(phys_ep)));
         }
     }
 }
@@ -240,10 +266,69 @@ void dwc3_ep_bulk_in_kick_hw_ring(uint8_t usb_ep_num) {
 
     dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_STARTTRANSFER, 0uL, (uint32_t)DWC3_DMA_BULK_TRB, 0uL);
     res = dwc3_reg_read(DWC3_DEPCMD(phys_ep));
-    dbg_ep7[3]++;
-    dbg_put32(4u, res);
     bulk_xfer_rsc = (uint8_t)((res >> 16) & 0x7Fu);
     bulk_xfer_active = 1u;
+}
+
+void dwc3_ep_isoch_in_prepare_hw_ring(void) {
+    uint16_t t0 = DWC3_DMA_AUDIO_TRB;
+    uint16_t t1 = DWC3_DMA_AUDIO_TRB + 16u;
+    uint16_t t2 = DWC3_DMA_AUDIO_TRB + 32u;
+
+    /* Populate circular 3-TRB Isoch IN ring while 0xF100 = 0x00 (stock 0x3206..0x3225) */
+    dwc3_mem_write32(t0 + 0u,  0xF000uL);
+    dwc3_mem_write32(t0 + 4u,  0uL);
+    dwc3_mem_write32(t0 + 8u,  0x00C0uL); /* 192 bytes (1 ms @ 48 kHz 16b 2ch) */
+    dwc3_mem_write32(t0 + 12u, DWC3_TRBCTL_ISOCHRONOUS_FIRST | DWC3_TRB_CTRL_CSP | DWC3_TRB_CTRL_HWO);
+
+    dwc3_mem_write32(t1 + 0u,  0xF200uL);
+    dwc3_mem_write32(t1 + 4u,  0uL);
+    dwc3_mem_write32(t1 + 8u,  0x00C0uL);
+    dwc3_mem_write32(t1 + 12u, DWC3_TRBCTL_ISOCHRONOUS_FIRST | DWC3_TRB_CTRL_CSP | DWC3_TRB_CTRL_HWO);
+
+    dwc3_mem_write32(t2 + 0u,  (uint32_t)t0);
+    dwc3_mem_write32(t2 + 4u,  0uL);
+    dwc3_mem_write32(t2 + 8u,  0uL);
+    dwc3_mem_write32(t2 + 12u, DWC3_TRBCTL_LINK | DWC3_TRB_CTRL_HWO);
+}
+
+void dwc3_ep_isoch_in_kick_hw_ring(uint8_t usb_ep_num, uint16_t cur_uframe) {
+    uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
+    uint16_t target_uf = (uint16_t)((cur_uframe + 16u) & 0xFFF8u);
+    uint32_t res = 0uL;
+
+    if (isoch_ep_ending || isoch_xfer_active) return;
+
+    /* Retry on CMDSTS == 3 (Bus Expiry), matching stock 0x32B0..0x3307 */
+    for (uint8_t tries = 0; tries < 20u; tries++) {
+        dwc3_ep_cmd(phys_ep,
+                    DWC3_DEPCMD_STARTTRANSFER | ((uint32_t)target_uf << 16),
+                    0uL, (uint32_t)DWC3_DMA_AUDIO_TRB, 0uL);
+        res = dwc3_reg_read(DWC3_DEPCMD(phys_ep));
+        if (((res >> 12) & 0x0FuL) != 3uL) {
+            break;
+        }
+        target_uf = (uint16_t)((target_uf + 8u) & 0xFFF8u);
+    }
+
+    if (((res >> 12) & 0x0FuL) == 0uL) {
+        isoch_xfer_rsc = (uint8_t)((res >> 16) & 0x7Fu);
+        isoch_xfer_active = 1u;
+    }
+}
+
+void dwc3_ep_isoch_in_stop(uint8_t usb_ep_num) {
+    uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
+    if (!isoch_xfer_active || isoch_ep_ending) return;
+    isoch_ep_ending = 1u;
+    isoch_xfer_active = 0u;
+    dwc3_ep_cmd(phys_ep,
+                DWC3_DEPCMD_ENDTRANSFER | (1uL << 8) | (1uL << 11) | ((uint32_t)isoch_xfer_rsc << 16),
+                0uL, 0uL, 0uL);
+}
+
+void dwc3_ep_isoch_in_on_cmd_complete(void) {
+    isoch_ep_ending = 0u;
 }
 
 void dwc3_ep0_start_trb(uint8_t ep, uint16_t buf_addr, uint16_t len, uint32_t trb_type) {

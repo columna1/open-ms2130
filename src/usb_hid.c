@@ -3,6 +3,7 @@
 #include "ms2130_regs.h"
 #include "spi_flash.h"
 #include "uvc.h"
+#include "audio.h"
 
 /*
  * Stage 1 USB 2.0/3.0 UVC 1.1 + ms213x_flash-compatible HID firmware.
@@ -68,9 +69,9 @@ static const __code uint8_t desc_str1[24] = {
     24, 0x03,
     'o',0,'p',0,'e',0,'n',0,'-',0,'m',0,'s',0,'2',0,'1',0,'3',0,'0',0
 };
-static const __code uint8_t desc_str2[32] = {
-    32, 0x03,
-    'M',0,'S',0,'2',0,'1',0,'3',0,'0',0,' ',0,'S',0,'t',0,'a',0,'g',0,'e',0,'2',0,'c',0,' ',0
+static const __code uint8_t desc_str2[24] = {
+    24, 0x03,
+    'o',0,'p',0,'e',0,'n',0,'-',0,'m',0,'s',0,'2',0,'1',0,'3',0,'0',0
 };
 static const __code uint8_t desc_str3[18] = {
     18, 0x03,
@@ -103,7 +104,8 @@ enum {
     OUT_NONE = 0,
     OUT_HID_SET,
     OUT_UVC_PROBE,
-    OUT_UVC_COMMIT
+    OUT_UVC_COMMIT,
+    OUT_UAC_MUTE
 };
 
 static __xdata uint8_t evt_pos = 0;
@@ -112,6 +114,7 @@ static __xdata uint8_t ep0_setup_armed = 0;
 static __xdata uint8_t ep0_pending_out = OUT_NONE;
 static __xdata uint8_t usb_is_ss = 0;
 static __xdata uint8_t usb_config_val = 0;
+static __xdata uint8_t audio_alt = 0;
 static __xdata uint8_t setup_pkt[8];
 
 static uint8_t read_sfr_by_addr(uint8_t addr) {
@@ -291,13 +294,20 @@ static void ep0_handle_setup(void) {
                 return;
             case 0x09: /* SET_CONFIGURATION */
                 usb_config_val = (uint8_t)(wVal & 0xFFu);
+                audio_alt = 0u;
                 if (usb_config_val == 1u) {
+                    dwc3_ep_start_cfg();
                     dwc3_ep_bulk_in_cfg(3u, usb_is_ss ? 1024u : 512u, usb_is_ss ? 15u : 0u);
+                    dwc3_ep_isoch_in_cfg(2u, 192u, 4u);
                 }
                 ep0_state = EP0_STATUS2_IN_WAIT;
                 return;
             case 0x08: /* GET_CONFIGURATION */
                 hid_cmd_buf[0] = usb_config_val;
+                ep0_send_xdata(hid_cmd_buf, 1, wLen);
+                return;
+            case 0x0A: /* GET_INTERFACE */
+                hid_cmd_buf[0] = (wIdx == 3u) ? audio_alt : 0u;
                 ep0_send_xdata(hid_cmd_buf, 1, wLen);
                 return;
             case 0x00: /* GET_STATUS */
@@ -309,11 +319,23 @@ static void ep0_handle_setup(void) {
                 if ((bmReq & 0x1Fu) == 0x02u && wIdx == 0x0083u) {
                     uvc_stream_stop();
                     dwc3_ep_bulk_in_clear_halt(3u);
+                } else if ((bmReq & 0x1Fu) == 0x02u && wIdx == 0x0082u) {
+                    audio_stream_stop();
+                    dwc3_ep_cmd(5u, DWC3_DEPCMD_CLEARSTALL, 0uL, 0uL, 0uL);
+                }
+                ep0_state = EP0_STATUS2_IN_WAIT;
+                return;
+            case 0x0B: /* SET_INTERFACE */
+                if (wIdx == 3u) {
+                    uint8_t new_alt = (uint8_t)(wVal & 0xFFu);
+                    audio_alt = new_alt;
+                    if (new_alt == 0u) {
+                        audio_stream_stop();
+                    }
                 }
                 ep0_state = EP0_STATUS2_IN_WAIT;
                 return;
             case 0x03: /* SET_FEATURE */
-            case 0x0B: /* SET_INTERFACE */
             case 0x31: /* SET_ISOCH_DELAY (USB 3.0) */
                 ep0_state = EP0_STATUS2_IN_WAIT;
                 return;
@@ -373,6 +395,34 @@ static void ep0_handle_setup(void) {
                     return;
                 }
             }
+        } else if (iface == 2u) { /* UAC 1.0 Audio Control (Feature Unit ID 2 Mute) */
+            if (cs == 0x01u) {
+                if (bReq == 0x01u && !(bmReq & 0x80u)) { /* SET_CUR mute */
+                    ep0_pending_out = OUT_UAC_MUTE;
+                    ep0_state = EP0_DATA_OUT;
+                    dwc3_ep0_start_trb(0, DWC3_DMA_EP0_DATA, out_mps, DWC3_TRBCTL_CONTROL_DATA);
+                    return;
+                }
+                if (bReq == 0x81u && (bmReq & 0x80u)) { /* GET_CUR mute */
+                    uvc_ctrl_buf[0] = audio_get_mute();
+                    ep0_send_xdata(uvc_ctrl_buf, 1u, wLen);
+                    return;
+                }
+            }
+        } else if ((bmReq & 0x1Fu) == 0x02u && wIdx == 0x0082u) { /* UAC EP 0x82 class control */
+            if (!(bmReq & 0x80u) && bReq == 0x01u) { /* SET_CUR sample rate (ignore, fixed 48 kHz) */
+                ep0_pending_out = OUT_NONE;
+                ep0_state = EP0_DATA_OUT;
+                dwc3_ep0_start_trb(0, DWC3_DMA_EP0_DATA, out_mps, DWC3_TRBCTL_CONTROL_DATA);
+                return;
+            }
+            if ((bmReq & 0x80u) && bReq == 0x81u) { /* GET_CUR sample rate -> 48000 Hz */
+                uvc_ctrl_buf[0] = 0x80u;
+                uvc_ctrl_buf[1] = 0xBBu;
+                uvc_ctrl_buf[2] = 0x00u;
+                ep0_send_xdata(uvc_ctrl_buf, 3u, wLen);
+                return;
+            }
         } else if (iface == 0u) { /* UVC Video Control */
             if (bReq == 0x81 && (bmReq & 0x80u)) { /* GET_CUR (e.g. error code) */
                 uvc_ctrl_buf[0] = 0x00;
@@ -388,6 +438,8 @@ stall:
 }
 
 static __xdata uint8_t ep7_start_pending = 0;
+static __xdata uint8_t ep5_start_pending = 0;
+static __xdata uint16_t ep5_pending_uframe = 0;
 
 static void handle_dwc3_event(uint32_t ev) {
     if (ev & 1uL) {
@@ -395,8 +447,12 @@ static void handle_dwc3_event(uint32_t ev) {
         uint8_t ev_type = (uint8_t)((ev >> 8) & 0x0Fu);
         if (ev_type == 1u) { /* USBRST */
             ep7_start_pending = 0u;
+            ep5_start_pending = 0u;
+            audio_alt = 0u;
             uvc_stream_stop();
+            audio_stream_stop();
             dwc3_ep_bulk_in_reset_state();
+            dwc3_ep_isoch_in_reset_state();
             dwc3_set_address(0u);
             usb_config_val = 0u;
             ep0_arm_setup();
@@ -414,6 +470,30 @@ static void handle_dwc3_event(uint32_t ev) {
         uint8_t ev_type = (uint8_t)((ev >> 6) & 0x0Fu);
         uint8_t ev_status = (uint8_t)((ev >> 12) & 0x0Fu);
 
+        if (ep == 5u) { /* Isoch IN EP 0x82 (UAC Audio) */
+            if (ev_type == 7u) { /* EPCMDCMPLT */
+                uint8_t cmd_type = (uint8_t)((ev >> 24) & 0x0Fu);
+                if (cmd_type == (uint8_t)DWC3_DEPCMD_ENDTRANSFER) {
+                    dwc3_ep_isoch_in_on_cmd_complete();
+                    if (ep5_start_pending && audio_alt == 1u) {
+                        ep5_start_pending = 0u;
+                        audio_stream_start(ep5_pending_uframe);
+                    }
+                }
+            } else if (ev_type == 3u) { /* XFERNOTREADY (bits 31:16 = current uFrame) */
+                uint16_t uframe = (uint16_t)(ev >> 16);
+                if (audio_alt == 1u) {
+                    if (dwc3_ep_isoch_in_is_ending()) {
+                        ep5_start_pending = 1u;
+                        ep5_pending_uframe = uframe;
+                    } else {
+                        audio_stream_start(uframe);
+                    }
+                }
+            }
+            return;
+        }
+
         if (ep == 7u) {
             if (ev_type == 7u) { /* EPCMDCMPLT (stock 0x770D: DEPENDXFER finished) */
                 uint8_t cmd_type = (uint8_t)((ev >> 24) & 0x0Fu);
@@ -425,7 +505,6 @@ static void handle_dwc3_event(uint32_t ev) {
                     }
                 }
             } else if (ev_type == 3u) { /* XFERNOTREADY on Bulk IN EP 0x83 (stock 0xA6EC) */
-                (*((volatile __xdata uint8_t *)0x1F80))++;
                 if (dwc3_ep_bulk_in_is_ending()) {
                     ep7_start_pending = 1u;
                 } else {
@@ -453,6 +532,9 @@ static void handle_dwc3_event(uint32_t ev) {
                     uint8_t is_commit = (ep0_pending_out == OUT_UVC_COMMIT);
                     dwc3_mem_read_bytes(DWC3_DMA_EP0_DATA, uvc_ctrl_buf, UVC_PROBE_LEN);
                     uvc_apply_probe(uvc_ctrl_buf, is_commit);
+                } else if (ep0_pending_out == OUT_UAC_MUTE) {
+                    dwc3_mem_read_bytes(DWC3_DMA_EP0_DATA, uvc_ctrl_buf, 1u);
+                    audio_set_mute(uvc_ctrl_buf[0]);
                 }
                 ep0_pending_out = OUT_NONE;
                 ep0_state = EP0_STATUS3_IN_WAIT;
@@ -482,6 +564,8 @@ void usb_hid_init(void) {
     ep0_setup_armed = 1; /* dwc3_core_init() arms initial SETUP TRB */
     ep0_pending_out = OUT_NONE;
     ep7_start_pending = 0u;
+    ep5_start_pending = 0u;
+    audio_alt = 0u;
     usb_is_ss = 0;
     usb_config_val = 0;
     uvc_init();

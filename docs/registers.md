@@ -33,13 +33,32 @@ Hardware-verified on live MacroSilicon **MS2130** silicon (`open-ms2130` firmwar
   * `0x7800`..`0xEFFF`: Ping-pong video DMA buffer 1 (30 KB, pre-stamped `0x00008C0C`)
   * `0xF800`..`0xF82F`: EP0 TRB pool
   * `0xF830`..`0xF85F`: Bulk IN EP `0x83` (phys EP 7) circular 3-TRB ring (`t0 -> 0x0000`, `t1 -> 0x7800`, `t2 -> LINK 0xF830`; `NORMAL|CSP|HWO`, `len=0`)
+  * `0xF860`..`0xF88F`: Isochronous IN EP `0x82` (phys EP 5) circular 3-TRB ring (`t0 -> 0xF000`, `t1 -> 0xF200`, `t2 -> LINK 0xF860`; `ISOCHRONOUS_FIRST|CSP|HWO`, `len=192`)
   * `0xFA00`..`0xFAFF`: Event Buffer 0 (256 B = 64 × 4-byte events)
   * `0xFB00`..`0xFB07`: EP0 SETUP 8-byte buffer
   * `0xFC00`..`0xFDFF`: EP0 control IN/OUT data buffer
+* **Endpoint Resource & TX FIFO Allocation:**
+  * Issue `DEPSTARTCFG(XferRscIdx = 2)` **once** in `SET_CONFIGURATION` before configuring all non-EP0 endpoints: Bulk IN EP `0x83` (`phys_ep 7`, TX FIFO 1, gets `XferRscIdx 2`) and Isoch IN EP `0x82` (`phys_ep 5`, TX FIFO 2, gets `XferRscIdx 3`).
 * **Clean stream stop/restart on Bulk IN EP 7 (`0x83`):**
   1. Enable `EPCmdCmpltEn` (`1 << 13`) in `DEPCFG` param 1 for EP 7.
   2. On `CLEAR_FEATURE(ENDPOINT_HALT)`: stop `0xF120 = 0x80`, flush bridge (`0xF00B` bit 7 + `0xF00C` bit 0), issue `DEPENDXFER` with `CmdIOC|ForceRM|XferRscIdx`, and defer `CLEARSTALL` (and any queued `XFERNOTREADY`) until `EPCMDCMPLT` (`ev_type == 7`, `cmd_type == 8`) arrives.
   3. On stream start: populate the 3-TRB ring in DWC3 SRAM *while `0xF120 = 0x80`*, then write `0xF120 = 0x89` immediately followed by `DEPSTRTXFER`.
+* **Isochronous IN Audio on EP 5 (`0x82`):**
+  1. `DEPCFG` param 0: `EPType = 1` (Isoch), `MPS = 192`, `FIFONum = 2`; param 1: `bInterval_m1 = 3` (1 ms), `XferCompleteEn | XferInProgressEn | XferNotReadyEn | EPCmdCmpltEn`.
+  2. On `XFERNOTREADY` (when IF 3 Alt 1 is active): read current microframe `ev >> 16`, populate the 3-TRB ring while `0xF100 = 0x00`, write `0xF100 = 0x05`, and schedule `DEPSTRTXFER` at `(uframe + 16) & ~7` (retrying `+= 8` up to 20× on `CMDSTS == 3` Bus Expiry).
+  3. On `SET_INTERFACE(IF 3, Alt 0)`: write `0xF100 = 0x00` and issue async `DEPENDXFER`.
+
+## Hardware Audio-to-USB Packetizer (`0xF100`–`0xF109`), I2S Bridge (`0xF0A0`–`0xF0B6`) & ASRC (`0xF841`–`0xF847`)
+Autonomously streams 48 kHz 16-bit stereo PCM (192 B / 1 ms) from HDMI RX to DWC3 Isoch IN EP `0x82` with **0% 8051 CPU usage**:
+* `0xF0B0`–`0xF0B6`: Audio FIFO / I2S bridge (`F0B1|=0xF3, F0B2=0x0F, F0B3=0x00, F0B4=0xFF, F0B5=0x1F, F0B6=0xDF, F0B1&=~0x02, F0B0|=0x01`)
+* `0xF0A0`–`0xF0A5`: Audio I2S receiver/formatter (`0x09, 0x80, 0x08, 0xFF, 0x08, 0x00`)
+* `0xF00D |= 0x04`, `0xF061 |= 0x40`, `0xF098 |= 0x11`, `0xF084..0xF086 = 0x40, 0x71, 0x02`: Audio clocks & HDMI→USB routing
+* `0xE240` bit 0 & `0xFC3B` bit 0: HDMI RX audio FIFO reset pulse (`E240|=1, FC3B&=~1` → 2 ms → `E240&=~1, FC3B|=1`)
+* `0xE260` bits 10:1 (`0x07FE`): HDMI audio mute (`0` = unmuted, `0x07FE` = muted)
+* `0xE390` (`CTS`, 20-bit) & `0xE394` (`N`, 20-bit): HDMI Audio Clock Regeneration parameters (`fs = TMDS_Hz * N / (128 * CTS)`)
+* `0xF841`–`0xF847`: Hardware audio resampler (ASRC) — `0xF842..0xF844` = 24-bit input rate in Hz (e.g. `48000 = 0x00BB80`), `0xF845..0xF847` = `192000` (`0x02EE00`), `0xF841` bit 0 = enable / bit 3 = bypass
+* `0xF100`: Audio packetizer control (`0x00` = stop/reset, `0x05` = enable Isoch IN packetizer)
+* `0xF102`–`0xF103`: Ping-pong base (`0xF000` LE), `0xF104`–`0xF105`: total size (`0x0400` LE), `0xF106`–`0xF107`: packet length (`0x00C0` = 192 B LE), `0xF108`–`0xF109`: TRB ring base (`0xF860` LE)
 
 ## Hardware Video-to-USB Packetizer (`0xF10C`–`0xF12F`)
 Autonomously streams UVC-headered 30 KB Bulk payloads from `0xF6xx` directly into DWC3 SRAM & TRB ring with **0% 8051 CPU usage**:

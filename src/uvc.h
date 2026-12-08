@@ -6,9 +6,9 @@
 /* UVC 1.1 Probe/Commit control block size (34 bytes per UVC 1.10 spec) */
 #define UVC_PROBE_LEN 34u
 
-/* USB 3.0 & USB 2.0 Config Descriptor total lengths */
-#define UVC_CFG_SS_LEN 241u
-#define UVC_CFG_HS_LEN 235u
+/* USB 3.0 & USB 2.0 Config Descriptor total lengths (UVC IF 0..1 + UAC IF 2..3 + HID IF 4) */
+#define UVC_CFG_SS_LEN 336u
+#define UVC_CFG_HS_LEN 324u
 
 extern const __code uint8_t uvc_desc_config_ss[UVC_CFG_SS_LEN];
 extern const __code uint8_t uvc_desc_config_hs[UVC_CFG_HS_LEN];

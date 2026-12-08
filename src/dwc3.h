@@ -47,12 +47,14 @@
 #define DWC3_TRBCTL_CONTROL_STATUS2 (3uL << 4)
 #define DWC3_TRBCTL_CONTROL_STATUS3 (4uL << 4)
 #define DWC3_TRBCTL_CONTROL_DATA    (5uL << 4)
+#define DWC3_TRBCTL_ISOCHRONOUS_FIRST (6uL << 4)
 #define DWC3_TRBCTL_LINK            (8uL << 4)
 
-/* MS2130 DWC3 DMA RAM map (verified from 0x9D56 / 0xBB09 / 0xB27D) */
-#define DWC3_DMA_BULK_BUF   0xF000u  /* 2 KB Bulk IN UVC payload buffer in DWC3 SRAM (0xF000..0xF7FF) */
+/* MS2130 DWC3 DMA RAM map (verified from 0x9D56 / 0xBB09 / 0xB27D / 0x31BC) */
+#define DWC3_DMA_AUDIO_BUF  0xF000u  /* 1 KB Audio Isoch IN ping-pong buffer (0xF000 & 0xF200) */
 #define DWC3_DMA_EP0_TRB    0xF800u  /* 16-byte EP0 TRB */
-#define DWC3_DMA_BULK_TRB   0xF830u  /* 16-byte Bulk IN EP 0x83 TRB */
+#define DWC3_DMA_BULK_TRB   0xF830u  /* 48-byte Bulk IN EP 0x83 circular 3-TRB ring */
+#define DWC3_DMA_AUDIO_TRB  0xF860u  /* 48-byte Isoch IN EP 0x82 circular 3-TRB ring */
 #define DWC3_DMA_EVT_BUF    0xFA00u  /* 256-byte Event Buffer 0 (64 x 4B) */
 #define DWC3_DMA_EVT_SIZE   0x0100u
 #define DWC3_DMA_EP0_SETUP  0xFB00u  /* 8-byte SETUP packet buffer */
@@ -71,6 +73,7 @@ void     dwc3_mem_write_bytes(uint16_t addr, const uint8_t *src, uint16_t len);
 /* High-level DWC3 device helpers */
 void     dwc3_ep_cmd(uint8_t ep, uint32_t cmd, uint32_t p0, uint32_t p1, uint32_t p2);
 void     dwc3_ep0_cfg(uint8_t ep, uint16_t mps, uint8_t modify);
+void     dwc3_ep_start_cfg(void);
 void     dwc3_ep_bulk_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t max_burst);
 void     dwc3_ep_bulk_in_start(uint8_t usb_ep_num, uint16_t buf_addr, uint16_t len);
 void     dwc3_ep_bulk_in_prepare_hw_ring(void);
@@ -80,6 +83,15 @@ void     dwc3_ep_bulk_in_clear_halt(uint8_t usb_ep_num);
 uint8_t  dwc3_ep_bulk_in_is_ending(void);
 void     dwc3_ep_bulk_in_on_cmd_complete(uint8_t usb_ep_num);
 void     dwc3_ep_bulk_in_reset_state(void);
+
+/* Isochronous IN (UAC Audio EP 0x82 / phys EP 5) */
+void     dwc3_ep_isoch_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t binterval);
+void     dwc3_ep_isoch_in_prepare_hw_ring(void);
+void     dwc3_ep_isoch_in_kick_hw_ring(uint8_t usb_ep_num, uint16_t cur_uframe);
+void     dwc3_ep_isoch_in_stop(uint8_t usb_ep_num);
+uint8_t  dwc3_ep_isoch_in_is_ending(void);
+void     dwc3_ep_isoch_in_on_cmd_complete(void);
+void     dwc3_ep_isoch_in_reset_state(void);
 void     dwc3_ep0_start_trb(uint8_t ep, uint16_t buf_addr, uint16_t len, uint32_t trb_type);
 void     dwc3_ep0_stall(void);
 void     dwc3_set_address(uint8_t addr);
