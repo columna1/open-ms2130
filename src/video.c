@@ -353,20 +353,13 @@ void video_update_framerate(void) {
     video_compute_matched_timing(cur_out_w, cur_out_h, cur_is_120hz);
     if (!video_streaming) return;
     if (match_f006 != cur_f006 || match_htot != cur_htot || match_vtot != cur_vtot) {
-        uint8_t clk_changed = (match_f006 != cur_f006) ? 1u : 0u;
         cur_f006 = match_f006;
         cur_htot = match_htot;
         cur_vtot = match_vtot;
-        if (clk_changed && video_streaming) {
-            /* Changing output pixel clock divider (0xF006) live can stall the USB bridge;
-             * cleanly restart EP 7 + bridge so the new clock takes effect glitch-free. */
-            uvc_restart_video_stream();
-        } else {
-            XREG(0xF006) = cur_f006;
-            write_u16le(REG_TG_HTOT, cur_htot);
-            write_u16le(REG_TG_VTOT, cur_vtot);
-            XREG(REG_TG_LATCH_ADDR) = 0x01;
-        }
+        XREG(0xF006) = cur_f006;
+        write_u16le(REG_TG_HTOT, cur_htot);
+        write_u16le(REG_TG_VTOT, cur_vtot);
+        XREG(REG_TG_LATCH_ADDR) = 0x01;
     }
 }
 
@@ -572,11 +565,12 @@ void video_init(void) {
 void video_watchdog_poll(void) {
     /* While streaming, 0xF620 bit 0 self-clears on each output VSYNC.
      * If it stayed set since the last poll (~100 ms), the video-to-USB
-     * bridge FIFO stalled (e.g. during live HDMI mode switch) -> cleanly restart stream. */
+     * bridge FIFO stalled (e.g. during HDMI hot-unplug) -> pulse bridge reset. */
     if (!video_streaming) return;
     if (XREG(REG_TG_LATCH_ADDR) & 0x01u) {
-        uvc_restart_video_stream();
-        return;
+        video_bridge_reset();
+        delay_loops(500);
+        video_bridge_enable();
     }
     XREG(REG_TG_LATCH_ADDR) = 0x01;
 }

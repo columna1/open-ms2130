@@ -403,7 +403,6 @@ void hdmirx_poll(void) {
             hdmi_last_h = 0u;
             hdmirx_phy_tmds_lock(band);
             audio_on_hdmi_lock();
-            uvc_restart_video_stream();
         } else if (XREG(REG_IN_ACTIVE_PX_H) < 0x02u) {
             /* Video active pixel count (0xF618) not locked yet -> re-pulse DMI reset */
             dwc_hdmi_write32(HDMI_DMI_DISABLE_IF, HDMI_DMI_RESET);
@@ -415,7 +414,7 @@ void hdmirx_poll(void) {
                 hdmi_last_w = iw;
                 hdmi_last_h = ih;
                 video_update_scaler();
-                uvc_restart_video_stream();
+                audio_on_hdmi_lock();
             }
             hdmirx_update_colorspace(0u);
             hdmirx_poll_framerate(0u);

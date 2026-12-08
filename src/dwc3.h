@@ -33,6 +33,7 @@
 #define DWC3_DEPCMD_SETSTALL        0x04uL
 #define DWC3_DEPCMD_CLEARSTALL      0x05uL
 #define DWC3_DEPCMD_STARTTRANSFER   0x06uL
+#define DWC3_DEPCMD_UPDATETRANSFER  0x07uL
 #define DWC3_DEPCMD_ENDTRANSFER     0x08uL
 #define DWC3_DEPCMD_DEPSTARTCFG     0x09uL
 #define DWC3_DEPCMD_CMDIOC          (1uL << 8)
@@ -117,7 +118,9 @@ void     dwc3_ep_isoch_in_prepare_hw_ring(void);
 void     dwc3_ep_isoch_in_kick_hw_ring(uint8_t usb_ep_num, uint16_t cur_uframe);
 void     dwc3_ep_isoch_in_stop(uint8_t usb_ep_num);
 uint8_t  dwc3_ep_isoch_in_is_ending(void);
+uint8_t  dwc3_ep_isoch_in_is_active(void);
 void     dwc3_ep_isoch_in_on_cmd_complete(void);
+void     dwc3_ep_isoch_in_on_xfer_complete(void);
 void     dwc3_ep_isoch_in_reset_state(void);
 void     dwc3_ep0_start_trb(uint8_t ep, uint16_t buf_addr, uint16_t len, uint32_t trb_type);
 void     dwc3_ep0_stall(void);

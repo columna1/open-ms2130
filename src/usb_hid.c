@@ -546,21 +546,15 @@ static void handle_dwc3_event(uint32_t ev) {
                 uint8_t cmd_type = (uint8_t)((ev >> 24) & 0x0Fu);
                 if (cmd_type == (uint8_t)DWC3_DEPCMD_ENDTRANSFER) {
                     dwc3_ep_isoch_in_on_cmd_complete();
-                    if (ep5_start_pending && audio_alt == 1u) {
-                        ep5_start_pending = 0u;
-                        audio_stream_start(ep5_pending_uframe);
-                    }
+                    ep5_start_pending = 0u;
                 }
             } else if (ev_type == DWC3_DEPEVT_XFERNOTREADY) { /* bits 31:16 = current uFrame */
                 uint16_t uframe = (uint16_t)(ev >> 16);
-                if (audio_alt == 1u) {
-                    if (dwc3_ep_isoch_in_is_ending()) {
-                        ep5_start_pending = 1u;
-                        ep5_pending_uframe = uframe;
-                    } else {
-                        audio_stream_start(uframe);
-                    }
+                if (audio_alt == 1u && !dwc3_ep_isoch_in_is_ending()) {
+                    audio_on_xfer_not_ready(uframe);
                 }
+            } else if (ev_type == DWC3_DEPEVT_XFERCOMPLETE) {
+                audio_on_xfer_complete();
             }
             return;
         }
@@ -570,11 +564,10 @@ static void handle_dwc3_event(uint32_t ev) {
                 uint8_t cmd_type = (uint8_t)((ev >> 24) & 0x0Fu);
                 if (cmd_type == (uint8_t)DWC3_DEPCMD_ENDTRANSFER) {
                     dwc3_ep_bulk_in_on_cmd_complete(DWC3_EP_BULK_IN_NUM);
+                    uvc_on_ep7_cmd_complete();
                     if (ep7_start_pending) {
                         ep7_start_pending = 0u;
                         uvc_stream_start();
-                    } else {
-                        uvc_on_ep7_cmd_complete();
                     }
                 }
             } else if (ev_type == DWC3_DEPEVT_XFERNOTREADY) {

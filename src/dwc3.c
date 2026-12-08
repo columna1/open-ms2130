@@ -143,6 +143,10 @@ uint8_t dwc3_ep_isoch_in_is_ending(void) {
     return isoch_ep_ending;
 }
 
+uint8_t dwc3_ep_isoch_in_is_active(void) {
+    return isoch_xfer_active;
+}
+
 void dwc3_ep_start_cfg(void) {
     /* Reset resource allocation for all non-EP0 endpoints ONCE in SET_CONFIGURATION (XferRscIdx = 2) */
     dwc3_ep_cmd(0, DWC3_DEPCMD_DEPSTARTCFG | (2uL << 16), 0uL, 0uL, 0uL);
@@ -346,6 +350,10 @@ void dwc3_ep_isoch_in_stop(uint8_t usb_ep_num) {
 
 void dwc3_ep_isoch_in_on_cmd_complete(void) {
     isoch_ep_ending = 0u;
+}
+
+void dwc3_ep_isoch_in_on_xfer_complete(void) {
+    isoch_xfer_active = 0u;
 }
 
 void dwc3_ep0_start_trb(uint8_t ep, uint16_t buf_addr, uint16_t len, uint32_t trb_type) {

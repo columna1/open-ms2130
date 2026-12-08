@@ -136,6 +136,11 @@ void audio_init(void) {
 void audio_on_hdmi_lock(void) {
     uint32_t rate;
 
+    /* Mute HDMI RX audio during FIFO reset pulse to prevent clicks/pops on mode switches.
+     * Keep the MS2130 ASRC (0xF841), I2S bridge (0xF0B1), and 0xF100 packetizer running
+     * continuously so DWC3 Isoch IN EP 5 never starves or loses TRB ring phase. */
+    mod_hdmi32(HDMI_AUD_MUTE_CTRL, HDMI_AUD_MUTE_MASK, HDMI_AUD_MUTE_MASK);
+
     /* Pulse HDMI RX audio FIFO reset & enable audio wrapper clock */
     mod_hdmi32(HDMI_AUD_FIFO_CTRL, 0x00000001uL, 0x00000001uL);
     XREG(0xFC3B) &= (uint8_t)~0x01;
@@ -143,10 +148,19 @@ void audio_on_hdmi_lock(void) {
     mod_hdmi32(HDMI_AUD_FIFO_CTRL, 0x00000001uL, 0x00000000uL);
     XREG(0xFC3B) |= 0x01;
 
-    /* Detect HDMI ACR sample rate & configure hardware ASRC */
+    /* Detect HDMI ACR sample rate & update ASRC only if the rate actually changed */
     rate = audio_detect_hdmi_rate();
-    audio_last_rate = rate;
-    audio_asrc_configure(rate);
+    if (rate != audio_last_rate) {
+        audio_last_rate = rate;
+        audio_asrc_configure(rate);
+    }
+
+    /* Cleanly tear down EP 5 + 0xF100 so DWC3 re-arms with a fresh TRB ring & uframe
+     * on the next XFERNOTREADY (~1 ms later), preventing silent 0-byte Isoch stalls
+     * after cross-band TMDS PHY relocks (e.g. 1080p <-> 480p). */
+    if (audio_streaming) {
+        audio_stream_stop();
+    }
 
     /* Apply current UAC mute state */
     audio_set_mute(audio_muted);
@@ -162,6 +176,11 @@ void audio_poll_rate(void) {
     if (rate != audio_last_rate) {
         audio_last_rate = rate;
         audio_asrc_configure(rate);
+    }
+    /* If HDMI RX audio FIFO latched full/overflowed (e.g. cold boot into 480p),
+     * pulse FIFO reset cleanly so audio recovers automatically within ~100 ms. */
+    if ((read_hdmi32(0xE25Cu) & 0xFFFFuL) >= 0x01F0uL) {
+        audio_on_hdmi_lock();
     }
 }
 
@@ -191,12 +210,36 @@ void audio_stream_start(uint16_t cur_uframe) {
     /* 3. Enable hardware audio packetizer & immediately kick Isoch DEPSTRTXFER */
     XREG(REG_AUD_PKT_CTRL) = AUD_PKT_RUN;
     dwc3_ep_isoch_in_kick_hw_ring(DWC3_EP_ISOCH_IN_NUM, cur_uframe);
+    if (!dwc3_ep_isoch_in_is_active()) {
+        /* DEPSTRTXFER failed (e.g. Bus Expiry): reset state so next XFERNOTREADY retries */
+        audio_streaming = 0u;
+        XREG(REG_AUD_PKT_CTRL) = AUD_PKT_STOP;
+    }
 }
 
 void audio_stream_stop(void) {
     audio_streaming = 0u;
     XREG(REG_AUD_PKT_CTRL) = AUD_PKT_STOP;
     dwc3_ep_isoch_in_stop(DWC3_EP_ISOCH_IN_NUM);
+}
+
+void audio_on_xfer_complete(void) {
+    /* Isoch IN transfer ended (e.g. missed microframe during TMDS band switch):
+     * clear state so the next XFERNOTREADY cleanly re-arms EP 5 + 0xF100. */
+    dwc3_ep_isoch_in_on_xfer_complete();
+    audio_streaming = 0u;
+    XREG(REG_AUD_PKT_CTRL) = AUD_PKT_STOP;
+}
+
+void audio_on_xfer_not_ready(uint16_t cur_uframe) {
+    if (audio_streaming) {
+        /* Active Isoch ring expired/starved (e.g. during 32 ms cross-band TMDS PHY relock):
+         * cleanly issue DEPENDXFER so the next XFERNOTREADY (~1 ms later) re-arms EP 5
+         * with a fresh TRB ring and current microframe. */
+        audio_stream_stop();
+    } else {
+        audio_stream_start(cur_uframe);
+    }
 }
 
 void audio_set_mute(uint8_t muted) {

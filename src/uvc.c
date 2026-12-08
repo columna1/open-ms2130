@@ -302,16 +302,24 @@ void uvc_stream_stop(void) {
 void uvc_stream_on_xfer_complete(void) {
     dwc3_ep_bulk_in_on_xfer_complete();
     if (!stream_active) return;
-    if (nosig_on_xfer_complete()) {
-        /* Clean EOF handover from NO SIGNAL -> live HDMI hardware DMA */
+    if (nosig_is_active()) {
+        if (nosig_on_xfer_complete()) {
+            /* Clean EOF handover from NO SIGNAL -> live HDMI hardware DMA */
+            uint16_t w = (uvc_state.frame_index == 2u) ? 1280u : 1920u;
+            uint16_t h = (uvc_state.frame_index == 2u) ? 720u  : 1080u;
+            if (hdmirx_is_locked()) {
+                nosig_invalidate_sram();
+                video_stream_start(w, h, uvc_state.frame_interval);
+            } else {
+                nosig_stream_start(w, h);
+            }
+        }
+    } else if (hdmirx_is_locked()) {
+        /* Unexpected XFERCOMPLETE on infinite HW ring (e.g. ZLP race on live restart):
+         * re-arm 0xF120 + EP 7 circular TRB ring immediately. */
         uint16_t w = (uvc_state.frame_index == 2u) ? 1280u : 1920u;
         uint16_t h = (uvc_state.frame_index == 2u) ? 720u  : 1080u;
-        if (hdmirx_is_locked()) {
-            nosig_invalidate_sram();
-            video_stream_start(w, h, uvc_state.frame_interval);
-        } else {
-            nosig_stream_start(w, h);
-        }
+        video_stream_start(w, h, uvc_state.frame_interval);
     }
 }
 
@@ -332,24 +340,6 @@ void uvc_on_hdmi_unlocked(void) {
             uint16_t w = (uvc_state.frame_index == 2u) ? 1280u : 1920u;
             uint16_t h = (uvc_state.frame_index == 2u) ? 720u  : 1080u;
             switch_to_nosig = 0u;
-            nosig_stream_start(w, h);
-        }
-    }
-}
-
-void uvc_restart_video_stream(void) {
-    if (!stream_active || nosig_is_active()) return;
-    /* Cleanly stop 0xF120 + bridge, wait for EP 7 DEPENDXFER EPCMDCMPLT, then restart */
-    switch_to_nosig = 1u;
-    video_stream_stop();
-    if (!dwc3_ep_bulk_in_is_ending()) {
-        uint16_t w = (uvc_state.frame_index == 2u) ? 1280u : 1920u;
-        uint16_t h = (uvc_state.frame_index == 2u) ? 720u  : 1080u;
-        switch_to_nosig = 0u;
-        if (hdmirx_is_locked()) {
-            nosig_invalidate_sram();
-            video_stream_start(w, h, uvc_state.frame_interval);
-        } else {
             nosig_stream_start(w, h);
         }
     }
