@@ -156,6 +156,7 @@ enum {
     OUT_HID_SET,
     OUT_UVC_PROBE,
     OUT_UVC_COMMIT,
+    OUT_UVC_PU,
     OUT_UAC_MUTE
 };
 
@@ -163,6 +164,7 @@ static __xdata uint8_t evt_pos = 0;
 static __xdata uint8_t ep0_state = EP0_SETUP;
 static __xdata uint8_t ep0_setup_armed = 0;
 static __xdata uint8_t ep0_pending_out = OUT_NONE;
+static __xdata uint8_t ep0_pu_cs = 0;
 static __xdata uint8_t usb_is_ss = 0;
 static __xdata uint8_t usb_config_val = 0;
 static __xdata uint8_t audio_alt = 0;
@@ -475,7 +477,25 @@ static void ep0_handle_setup(void) {
                 return;
             }
         } else if (iface == USB_IF_UVC_VC) { /* UVC Video Control */
-            if (bReq == UVC_GET_CUR && (bmReq & USB_RT_DIR_IN)) { /* GET_CUR (e.g. error code) */
+            uint8_t unit_id = (uint8_t)(wIdx >> 8);
+            if (unit_id == UVC_PU_UNIT_ID) {
+                if (bReq == UVC_SET_CUR && !(bmReq & USB_RT_DIR_IN)) {
+                    if (cs == UVC_PU_BRIGHTNESS || cs == UVC_PU_CONTRAST
+                        || cs == UVC_PU_HUE || cs == UVC_PU_SATURATION) {
+                        ep0_pu_cs = cs;
+                        ep0_pending_out = OUT_UVC_PU;
+                        ep0_state = EP0_DATA_OUT;
+                        dwc3_ep0_start_trb(0, DWC3_DMA_EP0_DATA, out_mps, DWC3_TRBCTL_CONTROL_DATA);
+                        return;
+                    }
+                } else if (bmReq & USB_RT_DIR_IN) {
+                    uint8_t n = uvc_pu_get(cs, bReq, uvc_ctrl_buf);
+                    if (n > 0u) {
+                        ep0_send_xdata(uvc_ctrl_buf, n, wLen);
+                        return;
+                    }
+                }
+            } else if (bReq == UVC_GET_CUR && (bmReq & USB_RT_DIR_IN)) { /* GET_CUR (e.g. error code) */
                 uvc_ctrl_buf[0] = 0x00;
                 ep0_send_xdata(uvc_ctrl_buf, 1u, wLen);
                 return;
@@ -585,6 +605,9 @@ static void handle_dwc3_event(uint32_t ev) {
                     uint8_t is_commit = (ep0_pending_out == OUT_UVC_COMMIT);
                     dwc3_mem_read_bytes(DWC3_DMA_EP0_DATA, uvc_ctrl_buf, UVC_PROBE_LEN);
                     uvc_apply_probe(uvc_ctrl_buf, is_commit);
+                } else if (ep0_pending_out == OUT_UVC_PU) {
+                    dwc3_mem_read_bytes(DWC3_DMA_EP0_DATA, uvc_ctrl_buf, 2u);
+                    uvc_pu_set(ep0_pu_cs, uvc_ctrl_buf);
                 } else if (ep0_pending_out == OUT_UAC_MUTE) {
                     dwc3_mem_read_bytes(DWC3_DMA_EP0_DATA, uvc_ctrl_buf, 1u);
                     audio_set_mute(uvc_ctrl_buf[0]);

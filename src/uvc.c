@@ -9,7 +9,7 @@
  * UVC 1.10 / UAC 1.0 USB Descriptors & VS_PROBE/VS_COMMIT stream state for open-ms2130.
  *
  * Exposes:
- *   IF 0:    UVC Video Control (Input Terminal 1 -> Output Terminal 2)
+ *   IF 0:    UVC Video Control (Input Terminal 1 -> Processing Unit 3 -> Output Terminal 2)
  *   IF 1:    UVC Video Streaming (YUY2 uncompressed, Bulk EP 0x83)
  *              Frame #1: 1920x1080 @ 60, 50, 30 fps
  *              Frame #2: 1280x720  @ 120, 60, 50, 30 fps
@@ -22,14 +22,16 @@
     8, 0x0B, 0, 2, 0x0E, 0x03, 0x00, 0, \
     /* IF 0: Video Control Interface (9 B) */ \
     9, 0x04, 0, 0, 0, 0x0E, 0x01, 0x00, 0, \
-    /* CS_INTERFACE: VC_HEADER (13 B; wTotalLength = 13+8+9 = 30) */ \
-    13, 0x24, 0x01, 0x10, 0x01, 30, 0, \
+    /* CS_INTERFACE: VC_HEADER (13 B; wTotalLength = 13+8+12+9 = 42) */ \
+    13, 0x24, 0x01, 0x10, 0x01, 42, 0, \
     0x00, 0x6C, 0xDC, 0x02, /* dwClockFrequency = 48,000,000 Hz */ \
     1, 1,                   /* bInCollection = 1, baInterfaceNr(1) = 1 */ \
     /* CS_INTERFACE: VC_INPUT_TERMINAL (8 B; ID=1, External 0x0200) */ \
     8, 0x24, 0x02, 1, 0x00, 0x02, 0, 0, \
-    /* CS_INTERFACE: VC_OUTPUT_TERMINAL (9 B; ID=2, USB Streaming 0x0101, src=1) */ \
-    9, 0x24, 0x03, 2, 0x01, 0x01, 0, 1, 0, \
+    /* CS_INTERFACE: VC_PROCESSING_UNIT (12 B; ID=3, src=1, Brightness/Contrast/Hue/Saturation) */ \
+    12, 0x24, 0x05, UVC_PU_UNIT_ID, 1, 0x00, 0x00, 2, 0x0F, 0x00, 0, 0x00, \
+    /* CS_INTERFACE: VC_OUTPUT_TERMINAL (9 B; ID=2, USB Streaming 0x0101, src=3) */ \
+    9, 0x24, 0x03, 2, 0x01, 0x01, 0, UVC_PU_UNIT_ID, 0, \
     /* IF 1: Video Streaming Interface (9 B; Bulk EP 0x83) */ \
     9, 0x04, 1, 0, 1, 0x0E, 0x02, 0x00, 0, \
     /* CS_INTERFACE: VS_INPUT_HEADER (14 B; wTotalLength = 14+27+38+42+6 = 127) */ \
@@ -140,6 +142,10 @@ static uint32_t get_u32le(const __xdata uint8_t *p) {
 
 static __xdata uint8_t  stream_active = 0;
 static __xdata uint8_t  switch_to_nosig = 0;
+static __xdata int8_t   pu_brightness = 0;
+static __xdata uint8_t  pu_contrast = 128u;
+static __xdata uint8_t  pu_saturation = 128u;
+static __xdata int8_t   pu_hue = 0;
 
 void uvc_init(void) {
     uvc_state.format_index   = 1u;
@@ -149,6 +155,10 @@ void uvc_init(void) {
     uvc_state.committed      = 0u;
     stream_active            = 0u;
     switch_to_nosig          = 0u;
+    pu_brightness            = 0;
+    pu_contrast              = 128u;
+    pu_saturation            = 128u;
+    pu_hue                   = 0;
     nosig_init();
 }
 
@@ -189,6 +199,79 @@ void uvc_apply_probe(const __xdata uint8_t *buf, uint8_t is_commit) {
     if (is_commit) {
         uvc_state.committed = 1u;
     }
+}
+
+/* --- UVC 1.10 Processing Unit (Unit ID 3: Brightness, Contrast, Hue, Saturation) --- */
+
+uint8_t uvc_pu_get(uint8_t cs, uint8_t req_code, __xdata uint8_t *buf) {
+    uint16_t val;
+    uint8_t is_signed;
+
+    if (cs == UVC_PU_BRIGHTNESS || cs == UVC_PU_HUE) {
+        is_signed = 1u;
+    } else if (cs == UVC_PU_CONTRAST || cs == UVC_PU_SATURATION) {
+        is_signed = 0u;
+    } else {
+        return 0u;
+    }
+
+    if (req_code == UVC_GET_INFO) {
+        buf[0] = 0x03u; /* GET + SET supported */
+        return 1u;
+    }
+
+    switch (req_code) {
+        case UVC_GET_CUR:
+            if (cs == UVC_PU_BRIGHTNESS)      val = (uint16_t)(int16_t)pu_brightness;
+            else if (cs == UVC_PU_HUE)        val = (uint16_t)(int16_t)pu_hue;
+            else if (cs == UVC_PU_CONTRAST)   val = (uint16_t)pu_contrast;
+            else                              val = (uint16_t)pu_saturation;
+            break;
+        case UVC_GET_MIN:
+            val = is_signed ? (uint16_t)(int16_t)-128 : 0u;
+            break;
+        case UVC_GET_MAX:
+            val = is_signed ? 127u : 255u;
+            break;
+        case UVC_GET_RES:
+            val = 1u;
+            break;
+        case UVC_GET_DEF:
+            val = is_signed ? 0u : 128u;
+            break;
+        default:
+            return 0u;
+    }
+
+    buf[0] = (uint8_t)(val & 0xFFu);
+    buf[1] = (uint8_t)(val >> 8);
+    return 2u;
+}
+
+uint8_t uvc_pu_set(uint8_t cs, const __xdata uint8_t *buf) {
+    uint16_t uval = (uint16_t)buf[0] | ((uint16_t)buf[1] << 8);
+    int16_t  sval = (int16_t)uval;
+
+    if (cs == UVC_PU_BRIGHTNESS) {
+        if (sval < -128) sval = -128;
+        if (sval > 127)  sval = 127;
+        pu_brightness = (int8_t)sval;
+    } else if (cs == UVC_PU_HUE) {
+        if (sval < -128) sval = -128;
+        if (sval > 127)  sval = 127;
+        pu_hue = (int8_t)sval;
+    } else if (cs == UVC_PU_CONTRAST) {
+        if (uval > 255u) uval = 255u;
+        pu_contrast = (uint8_t)uval;
+    } else if (cs == UVC_PU_SATURATION) {
+        if (uval > 255u) uval = 255u;
+        pu_saturation = (uint8_t)uval;
+    } else {
+        return 0u;
+    }
+
+    video_set_bcsh(pu_brightness, pu_contrast, pu_saturation, pu_hue);
+    return 1u;
 }
 
 /* --- Live HDMI Hardware DMA <-> Pre-rendered "NO SIGNAL" Streamer --- */

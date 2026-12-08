@@ -118,8 +118,10 @@ Autonomously streams UVC-headered 30 KB Bulk payloads from `0xF6xx` directly int
   * `0xF65D`–`0xF65E`: V upscale ratio (`(mem_h << 12) / out_h`, LE; `0x1000` = 1:1)
   * `0xF660`–`0xF661`: `out_w` (LE), `0xF662`–`0xF663`: `out_h` (LE)
 * **Post-processing & Test Pattern:**
-  * `0xF6B0 = 0x00`, `0xF6B4 = 0x7A`, `0xF6B5 = 0x00`, `0xF6BE = 0x11`, `0xF6BF = 0x11`: Sharpening & luma/chroma range-lift bypass (true full-range passthrough)
-  * `0xF6C0`–`0xF6C3`: Neutral BCSH (`0x00, 0x80, 0x80, 0x00`)
+  * `0xF6B0 = 0x00`, `0xF6B4 = 0x7A`, `0xF6B5 = 0x00`: Sharpening & range-lift bypass
+  * `0xF6BE` (`REG_LUMA_PROC`): Per-stage luma BCSH bypass — bit 0 (`0x01`) = brightness bypass, bit 4 (`0x10`) = contrast bypass (`0x11` = full-range luma passthrough)
+  * `0xF6BF` (`REG_CHROMA_PROC`): Per-stage chroma BCSH bypass — bit 0 (`0x01`) = saturation bypass, bit 4 (`0x10`) = hue bypass (`0x11` = full-range chroma passthrough)
+  * `0xF6C0`–`0xF6C3`: Hardware BCSH — `0xF6C0` Brightness (signed `-128..127`, neutral `0x00`), `0xF6C1` Contrast (`0..255`, neutral `0x80`), `0xF6C2` Saturation (`0..255`, neutral `0x80`), `0xF6C3` Hue (signed `-128..127`, neutral `0x00`)
   * `0xF6E9`: bit 0 = built-in test pattern enable (`0` = live HDMI, `1` = pattern)
   * `0xF6EA`: pattern select (`0` = black, `1` = color bars, `9` = grayscale ramp)
 

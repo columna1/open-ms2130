@@ -103,6 +103,37 @@ static __xdata uint16_t cur_out_w = 1920u;
 static __xdata uint16_t cur_out_h = 1080u;
 static __xdata uint8_t  cur_is_120hz = 0u;
 static __xdata uint8_t  video_streaming = 0u;
+static __xdata int8_t   bcsh_brightness = 0;
+static __xdata uint8_t  bcsh_contrast = 0x80u;
+static __xdata uint8_t  bcsh_saturation = 0x80u;
+static __xdata int8_t   bcsh_hue = 0;
+
+static void video_apply_bcsh(void) {
+    uint8_t luma_bypass   = 0u;
+    uint8_t chroma_bypass = 0u;
+
+    /* Preserve bit-exact full-range passthrough for any control at neutral default */
+    if (bcsh_brightness == 0)     luma_bypass   |= 0x01u; /* bit 0 = brightness bypass */
+    if (bcsh_contrast   == 0x80u) luma_bypass   |= 0x10u; /* bit 4 = contrast bypass */
+    if (bcsh_saturation == 0x80u) chroma_bypass |= 0x01u; /* bit 0 = saturation bypass */
+    if (bcsh_hue        == 0)     chroma_bypass |= 0x10u; /* bit 4 = hue bypass */
+
+    REG_LUMA_PROC             = luma_bypass;
+    REG_CHROMA_PROC           = chroma_bypass;
+    XREG(REG_BCSH_BRIGHTNESS) = (uint8_t)bcsh_brightness;
+    XREG(REG_BCSH_CONTRAST)   = bcsh_contrast;
+    XREG(REG_BCSH_SATURATION) = bcsh_saturation;
+    XREG(REG_BCSH_HUE)        = (uint8_t)bcsh_hue;
+}
+
+void video_set_bcsh(int8_t brightness, uint8_t contrast, uint8_t saturation, int8_t hue) {
+    bcsh_brightness = brightness;
+    bcsh_contrast   = contrast;
+    bcsh_saturation = saturation;
+    bcsh_hue        = hue;
+    video_apply_bcsh();
+    XREG(REG_VID_LATCH) = 0x01;
+}
 
 static void video_configure_scaler(uint16_t out_w, uint16_t out_h) {
     uint16_t in_w = out_w;
@@ -212,18 +243,11 @@ static void video_timing_configure(uint16_t width, uint16_t height, uint8_t is_1
     XREG(0xF66A) = 0x80;
     XREG(0xF66B) = 0x02;
 
-    /* Sharpening & luma/chroma range-lift bypass (native low-latency tuning) */
+    /* Sharpening bypass & hardware BCSH (auto-bypassed when neutral for full-range passthrough) */
     REG_SHARPEN_CTRL = 0x00;
     XREG(0xF6B4)     = 0x7A;
     XREG(0xF6B5)     = 0x00; /* Clear bit 1 to disable range lift */
-    REG_LUMA_PROC    = 0x11;
-    REG_CHROMA_PROC  = 0x11;
-
-    /* Neutral BCSH */
-    XREG(0xF6C0) = 0x00;
-    XREG(0xF6C1) = 0x80;
-    XREG(0xF6C2) = 0x80;
-    XREG(0xF6C3) = 0x00;
+    video_apply_bcsh();
 
     /* Enable built-in hardware color-bar pattern only when HDMI is not locked */
     XREG(REG_PAT_SEL) = 0x01; /* pattern 1 (0 = black, 9 = gray ramp) */
@@ -328,6 +352,10 @@ static void video_sdram_frc_init(void) {
 void video_init(void) {
     current_vpll_div = 0xFF;
     video_streaming = 0u;
+    bcsh_brightness = 0;
+    bcsh_contrast   = 0x80u;
+    bcsh_saturation = 0x80u;
+    bcsh_hue        = 0;
 
     /* 1. Bring up PLL2 (video/SDRAM clock) and VPLL */
     video_pll2_init();

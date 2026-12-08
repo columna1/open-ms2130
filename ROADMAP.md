@@ -2,13 +2,23 @@
 
 Planned features, compatibility work, and improvements over stock MS2130 firmware. Contributions and hardware test reports are welcome!
 
+## Completed
+- [x] **USB 3.0 UVC 1.10 (`1080p60` / `720p120` / `720p60` YUY2) + UAC 1.0 (48 kHz Stereo Audio)**
+  - Hardware-accelerated video (`0xF12x`) and audio (`0xF10x`) DMA streaming at 0% 8051 CPU usage, with automatic pre/post scaling and HDMI ACR sample-rate detection into the hardware ASRC.
+- [x] **Native Low-Latency Tuning Out of the Box**
+  - Single-buffer SDRAM FRC mode (~17 ms latency saved), sharpening & range-lift bypass, and line-rate matched 60.01 Hz output timing (~34 ms end-to-end latency).
+- [x] **Firmware-Rendered Animated `NO SIGNAL` Screen**
+  - Pre-rendered DWC3 SRAM `NO SIGNAL` screen with a subtle animated status indicator when HDMI is disconnected, switching cleanly to/from live HDMI hardware DMA on exact frame boundaries.
+- [x] **Clean HDMI Hot-Unplug / Replug Recovery**
+  - Debounced 5V + TMDS lock detection, video-to-USB bridge stall watchdog, and clean audio mute/unmute across unplug/replug cycles.
+- [x] **UVC 1.10 Processing Unit Controls (Brightness, Contrast, Hue, Saturation)**
+  - Standard UVC Processing Unit (Unit ID 3) backed by hardware BCSH (`0xF6C0`–`0xF6C3`), with per-stage auto-bypass (`0xF6BE`/`0xF6BF`) that keeps bit-exact full-range passthrough whenever controls are at neutral default.
+
 ## Compatibility & Core Parity
 - [ ] **HDMI AVI InfoFrame & Auto Color-Space Conversion (CSC)**
   - Parse HDMI RX AVI InfoFrame packets to detect RGB vs YCbCr 4:4:4 / 4:2:2, BT.601 vs BT.709, and Limited vs Full range, and automatically configure the MS2130 CSC so consoles, cameras, and media players always render accurate colors.
 - [ ] **Wider Input Resolutions & EDID Modes**
   - Expand EDID & `hdmirx_get_input_size()` beyond 1080p/720p to support PC/BIOS/retro modes (`640×480`, `480p`, `576p`, `800×600`, `1024×768`) as well as **1440p60** and **4K30 (`3840×2160@30`)** downscaled via the hardware pre-scaler.
-- [ ] **UVC Processing Unit Controls**
-  - Expose standard UVC Processing Unit controls (Brightness, Contrast, Hue, Saturation, Sharpness) backed by hardware BCSH (`0xF6C0`–`0xF6C3`) and sharpening (`0xF6B0`), keeping neutral/bypass defaults.
 - [ ] **Windows & macOS Descriptor Verification**
   - Audit and test UVC 1.10 / UAC 1.0 descriptors against Windows (`usbvideo.sys` / `usbaudio.sys`) and macOS CoreMediaIO for plug-and-play cross-platform compatibility.
 - [ ] **USB 2.0 High-Speed Usability**

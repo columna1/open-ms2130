@@ -10,12 +10,20 @@
 #define UVC_GET_CUR           0x81u
 #define UVC_GET_MIN           0x82u
 #define UVC_GET_MAX           0x83u
+#define UVC_GET_RES           0x84u
 #define UVC_GET_LEN           0x85u
 #define UVC_GET_INFO          0x86u
 #define UVC_GET_DEF           0x87u
 
 #define UVC_VS_PROBE_CONTROL  0x01u
 #define UVC_VS_COMMIT_CONTROL 0x02u
+
+/* UVC 1.10 Processing Unit (Unit ID 3) control selectors */
+#define UVC_PU_UNIT_ID        3u
+#define UVC_PU_BRIGHTNESS     0x02u
+#define UVC_PU_CONTRAST       0x03u
+#define UVC_PU_HUE            0x06u
+#define UVC_PU_SATURATION     0x07u
 
 /* UVC frame intervals (100 ns units) and buffer sizes */
 #define UVC_IVAL_120FPS       83333uL
@@ -27,8 +35,8 @@
 #define UVC_HDR_DEFAULT       0x00008C0CuL /* 12-byte UVC payload header */
 
 /* USB 3.0 & USB 2.0 Config Descriptor total lengths (UVC IF 0..1 + UAC IF 2..3 + HID IF 4) */
-#define UVC_CFG_SS_LEN 336u
-#define UVC_CFG_HS_LEN 324u
+#define UVC_CFG_SS_LEN 348u
+#define UVC_CFG_HS_LEN 336u
 
 extern const __code uint8_t uvc_desc_config_ss[UVC_CFG_SS_LEN];
 extern const __code uint8_t uvc_desc_config_hs[UVC_CFG_HS_LEN];
@@ -43,10 +51,12 @@ typedef struct {
 
 extern __xdata uvc_state_t uvc_state;
 
-void uvc_init(void);
-void uvc_fill_probe(__xdata uint8_t *buf, uint8_t req_code);
-void uvc_apply_probe(const __xdata uint8_t *buf, uint8_t is_commit);
-void uvc_stream_start(void);
+void    uvc_init(void);
+void    uvc_fill_probe(__xdata uint8_t *buf, uint8_t req_code);
+void    uvc_apply_probe(const __xdata uint8_t *buf, uint8_t is_commit);
+uint8_t uvc_pu_get(uint8_t cs, uint8_t req_code, __xdata uint8_t *buf);
+uint8_t uvc_pu_set(uint8_t cs, const __xdata uint8_t *buf);
+void    uvc_stream_start(void);
 void uvc_stream_stop(void);
 void uvc_stream_on_xfer_complete(void);
 void uvc_on_hdmi_locked(void);

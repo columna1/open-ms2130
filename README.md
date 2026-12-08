@@ -16,6 +16,7 @@ Open-source 8051 C firmware and hardware register reference for MacroSilicon / U
   - `1920×1080` @ `60` / `50` / `30` fps (verified `60.01 fps`, 248 MB/s)
   - `1280×720` @ `120` / `60` / `50` / `30` fps (verified `119.99 fps` & `59.99 fps`)
   - Automatic hardware pre-scaler (downscale, e.g. 1080p HDMI → 720p120 UVC) and post-scaler (upscale, e.g. 720p HDMI → 1080p60 UVC), updated live on HDMI resolution changes.
+- **UVC 1.10 Processing Unit Controls**: Live hardware Brightness (`-128..127`), Contrast (`0..255`), Saturation (`0..255`), and Hue (`-128..127`) via standard V4L2/OBS/UVC controls, with automatic per-stage bypass (`0xF6BE`/`0xF6BF`) preserving bit-exact full-range passthrough when neutral.
 - **Native Low-Latency Tuning Out of the Box**:
   - Single-buffer SDRAM FRC mode (`0xF596=0x00, 0xF589=0x0F`, saving ~17 ms end-to-end latency)
   - Sharpening and luma/chroma range-lift bypassed (`0xF6B0=0x00, 0xF6BE=0x11, 0xF6BF=0x11`)
@@ -25,7 +26,7 @@ Open-source 8051 C firmware and hardware register reference for MacroSilicon / U
 ## Supported Hardware & Current Scope
 - **Tested on:** MS2130 USB 3.0 HDMI capture sticks (standard 25-series SPI NOR flash, USB 3.0 SuperSpeed & USB 2.0 High-Speed).
 - **Not yet tested on:** MS2130S / MS2131 / MS2131S variants (different loop-through/GPIO wiring — back up flash first before experimenting).
-- **Current scope:** Uncompressed YUY2 output (`1920×1080` and `1280×720`) and 48 kHz 16-bit stereo PCM audio (other HDMI sample rates are resampled to 48 kHz by the hardware ASRC). MJPEG and UVC Processing Unit controls (brightness/contrast/hue/saturation) are not implemented yet.
+- **Current scope:** Uncompressed YUY2 output (`1920×1080` and `1280×720`) and 48 kHz 16-bit stereo PCM audio (other HDMI sample rates are resampled to 48 kHz by the hardware ASRC). MJPEG and HDMI AVI InfoFrame auto-CSC are planned — see [ROADMAP.md](ROADMAP.md).
 
 ## Toolchain
 Install **SDCC** (Small Device C Compiler) and Python 3:

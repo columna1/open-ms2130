@@ -186,6 +186,10 @@ __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
 #define REG_POSTSCALE_V_RATIO   0xF65Du
 #define REG_POSTSCALE_OUT_W     0xF660u
 #define REG_POSTSCALE_OUT_H     0xF662u
+#define REG_BCSH_BRIGHTNESS     0xF6C0u  /* Signed 8-bit (-128..127, neutral 0x00) */
+#define REG_BCSH_CONTRAST       0xF6C1u  /* Unsigned 8-bit (0..255, neutral 0x80) */
+#define REG_BCSH_SATURATION     0xF6C2u  /* Unsigned 8-bit (0..255, neutral 0x80) */
+#define REG_BCSH_HUE            0xF6C3u  /* Signed 8-bit (-128..127, neutral 0x00) */
 #define REG_PAT_EN              0xF6E9u
 #define REG_PAT_SEL             0xF6EAu
 

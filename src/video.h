@@ -21,6 +21,9 @@ void video_stream_stop(void);
 /* Recompute pre/post scaler ratios when HDMI input resolution changes */
 void video_update_scaler(void);
 
+/* Apply hardware BCSH (Brightness, Contrast, Saturation, Hue) registers */
+void video_set_bcsh(int8_t brightness, uint8_t contrast, uint8_t saturation, int8_t hue);
+
 /* Periodic watchdog: recover video-to-USB bridge if 0xF620 timing latch stalls */
 void video_watchdog_poll(void);
 
