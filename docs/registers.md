@@ -1,6 +1,6 @@
 # MS2130 Hardware & Register Reference
 
-Mapped from live USB HID register snapshots and 8051 firmware analysis (`MS2130_undated_backup_25ce_b559.bin`).
+Hardware-verified on live MacroSilicon **MS2130** silicon (`open-ms2130` firmware + live USB HID register dumps).
 
 ## SPI Flash Image Format (`3C C3`)
 | Offset | Size | Field |
@@ -13,36 +13,108 @@ Mapped from live USB HID register snapshots and 8051 firmware analysis (`MS2130_
 | `0x32 + code_len` | 2 B | Code checksum: `sum(fw[0x30..0x30+code_len-1]) & 0xFFFF` (BE) |
 
 ## Hardware SPI Flash Controller (SFRs `0xC7`–`0xCA`, `P2.2`)
-Verified from `0xBD17` / `0xBBF6` / `0xBDE3` / `0xA583` / `0x645B`:
 * `XDATA 0xF01F`: `0x00` before GPIO mux setup, `0x10` to enable hardware SPI.
 * `P2.2` (SFR bit `0xA2`): SPI `CS#` (0 = active, 1 = idle).
 * `SFR 0xC8` (`SPICON`): bit 7 (`0xCF` = `SPIF`) set when transfer completes; **write 1 to clear (`SETB 0xCF`)**.
 * `SFR 0xC9` (`SPIDAT`): SPI shift/FIFO data register (write starts shift, read returns RX byte).
 * `SFR 0xCA` (`SPICFG`): bits 7:6 enable 4-byte burst mode; clear (`&= 0x3F`) for single-byte mode.
 
+## System PLLs (`0xD110`–`0xD156`, `0xF00E`, `0xF026`–`0xF028`)
+* `0xF026` (`PLL_PWR0`), `0xF027` (`PLL_PWR1`), `0xF028` (`PLL_RST`): bit 0 = PLL1 (USB3), bit 1 = PLL2 (SDRAM/Video), bit 2 = PLL3/VPLL.
+* `0xF00E` (`PLL_GATE`): bit 0 = VPLL gate, bit 1 = PLL2 gate, bit 2 = PLL1 gate.
+* **PLL1 (`0xD110`–`0xD11B`)**: 250 MHz USB 3.0 clock (`11 02 01 2e f2 02 00 2c 90 10 04 03`, lock = `0xD11B & 0x01`).
+* **PLL2 (`0xD120`–`0xD12B`)**: Video/SDRAM system clock (`11 03 01 4a f4 02 00 2c 90 10 04 03`, lock = `0xD12B & 0x01`).
+* **PLL3 / VPLL (`0xD140`–`0xD156`)**: Fractional video PLL (`0xD148` integer mult, `0xD145` post-div index `[2,4,8,16,32,64,128,256]`, `0xD150=0x01` latch, lock = `(0xD156 & 0x07) == 0x07`).
+
 ## Synopsys DWC3 USB 3.0 Core (SFR Bridges `0xD1`–`0xD6` & `0xD9`–`0xDE`)
-Verified from `0x38D4` / `0x38E1` / `0xA08E` / `0xAFB6` / `0x8461` / `0x91C6` / `0x9D56`:
-* **USB3 IRQ:** 8051 `EXT0` (vector `0x0003`, `IE.0`).
-* **DWC3 Register Bridge (32-bit LE):**
-  * `SFR 0xD5` (`addr_lo`), `SFR 0xD6` (`addr_hi`) — standard Synopsys DWC3 offsets (`0xC110` `GCTL`, `0xC200` `GUSB2PHYCFG0`, `0xC2C0` `GUSB3PIPECTL0`, `0xC400`–`0xC40C` `GEVNT*`, `0xC700` `DCFG`, `0xC704` `DCTL`, `0xC708` `DEVTEN`, `0xC70C` `DSTS`, `0xC720` `DALEPENA`, `0xC800+ep*0x10` `DEPCMD*`).
-  * `SFR 0xD1`..`0xD4`: bytes 0..3 (little-endian). Always mask `EA` during 4-byte access.
-* **DWC3 DMA RAM Bridge (32-bit LE):**
-  * `SFR 0xDD` (`addr_lo`), `SFR 0xDE` (`addr_hi`)
-  * `SFR 0xD9`..`0xDC`: bytes 0..3 (little-endian).
-  * **DMA RAM map:**
-    * `0xF800`..`0xF97F`: EP0–EP7 TRB pools (48 B / 3 TRBs each, stride `0x30`)
-    * `0xFA00`..`0xFAFF`: Event Buffer 0 (256 B = 64 × 4-byte events)
-    * `0xFB00`..`0xFB07`: EP0 SETUP 8-byte buffer
-    * `0xFB10`..`0xFBFF`: EP0 control IN/OUT data buffer
-* **MS2130 USB Clocks / PHY Wrapper (`0xF0xx` / `0xF2xx`):**
-  * `0xF005 |= 0x40`, `0xF00B |= 0x03`, `0xF209 = 0x02`, `0xF221 = 0x03`, `0xF082 = 0x00`, `0xF215 = 0x01`, `0xF12A = 0x00`.
-* **Stock DWC3 Init Constants:**
-  * `0xC19C |= (1 << 14)`
-  * `GUSB2PHYCFG0 (0xC200) = 0x0000140F`
-  * `0xC11C &= ~0x02`
-  * `GCTL (0xC110)`: `PRTCAPDIR = 2` (Device Mode)
-  * `GUSB3PIPECTL0 (0xC2C0) |= 0x01020000`
-  * `DEVTEN (0xC708) = 0x00000C56`
+* **DWC3 Register Bridge (32-bit LE):** `SFR 0xD5`/`0xD6` (`addr_lo`/`hi`), `SFR 0xD1`..`0xD4` (data). Standard Synopsys DWC3 offsets (`0xC110` `GCTL`, `0xC200` `GUSB2PHYCFG0`, `0xC2C0` `GUSB3PIPECTL0`, `0xC400`–`0xC40C` `GEVNT*`, `0xC700` `DCFG`, `0xC704` `DCTL`, `0xC708` `DEVTEN`, `0xC70C` `DSTS`, `0xC720` `DALEPENA`, `0xC800+ep*0x10` `DEPCMD*`). Always mask `EA` during 4-byte access.
+* **DWC3 DMA RAM Bridge (32-bit LE):** `SFR 0xDD`/`0xDE` (`addr_lo`/`hi`), `SFR 0xD9`..`0xDC` (data).
+  * `0x0000`..`0x77FF`: Ping-pong video DMA buffer 0 (30 KB, pre-stamped `0x00008C0C` 12-byte UVC header)
+  * `0x7800`..`0xEFFF`: Ping-pong video DMA buffer 1 (30 KB, pre-stamped `0x00008C0C`)
+  * `0xF800`..`0xF82F`: EP0 TRB pool
+  * `0xF830`..`0xF85F`: Bulk IN EP `0x83` (phys EP 7) circular 3-TRB ring (`t0 -> 0x0000`, `t1 -> 0x7800`, `t2 -> LINK 0xF830`; `NORMAL|CSP|HWO`, `len=0`)
+  * `0xFA00`..`0xFAFF`: Event Buffer 0 (256 B = 64 × 4-byte events)
+  * `0xFB00`..`0xFB07`: EP0 SETUP 8-byte buffer
+  * `0xFC00`..`0xFDFF`: EP0 control IN/OUT data buffer
+* **Clean stream stop/restart on Bulk IN EP 7 (`0x83`):**
+  1. Enable `EPCmdCmpltEn` (`1 << 13`) in `DEPCFG` param 1 for EP 7.
+  2. On `CLEAR_FEATURE(ENDPOINT_HALT)`: stop `0xF120 = 0x80`, flush bridge (`0xF00B` bit 7 + `0xF00C` bit 0), issue `DEPENDXFER` with `CmdIOC|ForceRM|XferRscIdx`, and defer `CLEARSTALL` (and any queued `XFERNOTREADY`) until `EPCMDCMPLT` (`ev_type == 7`, `cmd_type == 8`) arrives.
+  3. On stream start: populate the 3-TRB ring in DWC3 SRAM *while `0xF120 = 0x80`*, then write `0xF120 = 0x89` immediately followed by `DEPSTRTXFER`.
+
+## Hardware Video-to-USB Packetizer (`0xF10C`–`0xF12F`)
+Autonomously streams UVC-headered 30 KB Bulk payloads from `0xF6xx` directly into DWC3 SRAM & TRB ring with **0% 8051 CPU usage**:
+* `0xF10C`–`0xF10D`: DWC3 Event Buffer base (`0xFA00` LE)
+* `0xF120`: Packetizer control — `0x80` = stop/reset, `0x89` = enable Bulk UVC hardware packetizer
+* `0xF122`–`0xF123`: Ping-pong DMA buffer base (`0x0000` LE)
+* `0xF124`–`0xF125`: Total ping-pong size (`0xF000` = 60 KB LE)
+* `0xF126`–`0xF127`: Single buffer half size (`0x7800` = 30 KB LE)
+* `0xF128`–`0xF129`: TRB ring base in DWC3 SRAM (`0xF830` LE)
+* `0xF12A`: `0x00`
+
+## Clocks, Soft Resets & Video Bridge (`0xF003`–`0xF065`)
+* `0xF003`: Video/SDRAM clock enables (bit 6 = SDRAM clock, `0xFF` all enabled)
+* `0xF004`: bit 0 = video clock enable
+* `0xF005`: bit 6 = USB clock enable
+* `0xF006`: Output pixel clock divider from 480 MHz (`f_pix = 480 MHz / (val + 1)`; `0x00` gates clock off! `0x02` = 160 MHz for 1080p60/720p120, `0x05` = 80 MHz for 720p60)
+* `0xF007`: bits 1:0 = YUY2/bridge clock enables
+* `0xF00B`: Active-low soft resets — bits 1:0 = USB, bit 5 = `0xF6xx` video proc, bit 6 = `0xF5xx` SDRAM controller, bit 7 = video-to-USB bridge FIFO
+* `0xF00C`: bit 0 = active-low YUY2/USB bridge reset (pulse low with `0xF00B` bit 7 to flush bridge FIFO cleanly between streams)
+* `0xF014`–`0xF015`: SDRAM clock divider/gate — set `0xF014 = 0x33` *before* releasing `0xF00B` bit 6, then `0xF014 = 0x23` and `0xF015` bit 0 = `0` (`|= 0x16`) for active SDRAM operation & auto-calibration (`0x32` / bit 0 = `1` puts SDRAM into idle/gated state)
+* `0xF030`–`0xF03E`: Video input routing (`F030|=0x10`, `F031|=0x01`, `F039=(&~0x0E)|0x04`, `F03A|=0x0A`, `F03B=0x01`, `F03E=0x01`)
+* `0xF04C`: bit 1 = format select (`0` = YUY2, `1` = MJPEG), bit 0 = bridge enable
+* `0xF04D`: bits 6:5 (`0x60`) = bridge output enable
+* `0xF050`: bit 0 = bridge pause/reset (`0` = running, `1` = paused)
+* `0xF056`: bit 0 = FRC/bridge enable
+* `0xF060`–`0xF065`: HDMI RX / DDC wrapper — `0xF062` bit 7 = CPU EDID RAM access (`0xF900`–`0xF9FF`), `0xF063` bit 3 (`0x08`) = HPD high
+
+## SDRAM Controller & Frame Rate Converter (`0xF500`–`0xF5EF`)
+* `0xF500`: bit 0 = one-shot SDRAM init trigger (self-clears `0xE1 -> 0xE0`; trigger once after init, do not re-trigger while FRC is active)
+* `0xF5ED` bit 0 = SDRAM power up, `0xF5CF` bit 5 = refresh/write inhibit (`0` = active)
+* `0xF5E0`: SDRAM auto-calibration BIST (`0x80 -> 0x81 -> ~50 ms -> 0x00`; reads `0x03` on pass)
+* `0xF5C0`: bit 0 = BIST status (W1C)
+* `0xF581` (`|= 0x21`), `0xF583` (`0x10`), `0xF58B` (`|= 0x80`), `0xF58C` (`0x25`): FRC enable/config
+* `0xF591`–`0xF593` / `0xF584`–`0xF586`: Buffer 0 start (`0x000000`) / end (`0x0FFFFF`)
+* `0xF594`–`0xF596` / `0xF587`–`0xF589`: Buffer 1 start / end — set `F596=0x00, F589=0x0F` (aliasing Buffer 1 to Buffer 0) for **native single-buffer low-latency mode** (~17 ms latency reduction)
+* `0xF597`–`0xF598` & `0xF599`–`0xF59A`: Line stride in 32-bit words (`mem_w / 2`, LE)
+
+## Video Scaler, Timing Generator & Post-Processing (`0xF600`–`0xF6EF`)
+* `0xF600`: bit 0 = latch scaler / video processing registers
+* **Pre-scaler (HDMI input → SDRAM):**
+  * `0xF601`: horizontal filter (`0x47` for 1:1, `0x4B` for downscale `< 2x`)
+  * `0xF602`–`0xF603`: H downscale ratio (`(in_w << 12) / mem_w`, LE; `0x1000` = 1:1)
+  * `0xF604`–`0xF605`: `in_w` (LE), `0xF606`–`0xF607`: `mem_w` (LE)
+  * `0xF609`: vertical filter (`0x03` for 1:1, `0x00` for downscale `< 4x`)
+  * `0xF60A`–`0xF60B`: V downscale ratio (`(in_h << 12) / mem_h`, LE; `0x1000` = 1:1)
+  * `0xF60C`–`0xF60D`: `in_h` (LE), `0xF60E`–`0xF60F`: `mem_h` (LE)
+  * `0xF618`–`0xF619`: Live detected input active pixel count (RO, reads `0x0780` = 1920 when locked to 1080p)
+* **Output Timing Generator:**
+  * `0xF620`: bit 0 = timing latch (self-clears to `0x00` on output VSYNC)
+  * `0xF622`–`0xF623`: `htot` (LE; `2370` @ 160 MHz = 60.01 Hz / 67.51 kHz line rate matching 1080p60; `1778` @ 160 MHz = 119.99 Hz for 720p120; `1778` @ 80 MHz = 59.99 Hz for 720p60)
+  * `0xF624`–`0xF625`: `vtot` (LE; `1125` for 1080p, `750` for 720p)
+  * `0xF62E`–`0xF651`: 3 identical 12-byte active window blocks (`hde_start >= 96` required for SDRAM line prefetch)
+* **Post-scaler (SDRAM → UVC output):**
+  * `0xF65B`–`0xF65C`: H upscale ratio (`(mem_w << 12) / out_w`, LE; `0x1000` = 1:1)
+  * `0xF65D`–`0xF65E`: V upscale ratio (`(mem_h << 12) / out_h`, LE; `0x1000` = 1:1)
+  * `0xF660`–`0xF661`: `out_w` (LE), `0xF662`–`0xF663`: `out_h` (LE)
+* **Post-processing & Test Pattern:**
+  * `0xF6B0 = 0x00`, `0xF6B4 = 0x7A`, `0xF6B5 = 0x00`, `0xF6BE = 0x11`, `0xF6BF = 0x11`: Sharpening & luma/chroma range-lift bypass (true full-range passthrough)
+  * `0xF6C0`–`0xF6C3`: Neutral BCSH (`0x00, 0x80, 0x80, 0x00`)
+  * `0xF6E9`: bit 0 = built-in test pattern enable (`0` = live HDMI, `1` = pattern)
+  * `0xF6EA`: pattern select (`0` = black, `1` = color bars, `9` = grayscale ramp)
+
+## Synopsys DWC HDMI RX (`0xE000`–`0xEFFF`), EDID RAM (`0xF900`–`0xF9FF`) & TMDS PHY (`0xFC00`–`0xFC3F`)
+All `0xE000`–`0xEFFF` registers are 32-bit little-endian (writes commit on byte 3):
+* `0xE000`: bit 0 = HPD assert; bits 27:24 = 5V detect
+* `0xE088`: `HDMI_VIDEO_STS` (`0x07` = H/V/DE locked)
+* `0xE090`: bits 29:28 = AVMUTE / video enable (`0x10000000` = live video unmuted; `0x20000000` = force black)
+* `0xE09C`: `HDMI_CKM_RESULT` — bit 17 = `CLK_RATE_STABLE`, bits 15:0 = TMDS clock rate (`0x6300` ≈ 148.5 MHz)
+* `0xE14E`–`0xE151`: Detected `Htotal` (`0x0898` = 2200) & `Hactive` (`0x0780` = 1920)
+* `0xE168`–`0xE171`: Detected `Vactive` (`0x0438` = 1080) & `Vtotal` (`0x0465` = 1125)
+* `0xE2C0`–`0xE2D4`: Synopsys Gen3 PHY I2C master (`0xE2C8` reg, `0xE2CC` wr data, `0xE2D0` rd data, `0xE2D4` `1`=WR/`2`=RD; **must use RMW** on regs `0x0D`, `0x32`, `0x52`, `0x72`)
+* `0xE400`: bit 31 must remain `0` for live video output
+* `0xE800`: `HDMI_DMI_DISABLE_IF` — low bits `0..4` are active-high **disable** bits (`VID_DISABLE` etc.)! Must be `0x00005F00` (not `0x401F`!); pulse bit 15 (`0x0000DF00 -> 0x00005F00`) after PHY CDR settles (~20 ms)
+* `0xF900`–`0xF9FF`: 256-byte DDC EDID RAM (write while `0xF062` bit 7 = 1, then clear bit 7 to hand to DDC slave)
+* `0xFC00`–`0xFC10`: TMDS analog PHY PLL wrapper (`0xFC01` bit 6 = powerdown, must be cleared to 0; `0xFC00` bits 2:0 = PLL reset)
 
 ## USB HID Vendor Protocol (Interface 4, Report ID 1, 8-byte feature reports)
 | Cmd | Direction | Meaning |
@@ -54,10 +126,3 @@ Verified from `0x38D4` / `0x38E1` / `0xA08E` / `0xAFB6` / `0x8461` / `0x91C6` / 
 | `0xF7` | Set/Get | SPI flash read: `F7 01 <a2> <a1> <a0> <len_hi> <len_lo>`, then `F7 00 00 00 00 <off_hi> <off_lo> 00` |
 | `0xF8` | Set | SPI flash write: `F8 01 <a2> <a1> <a0> <len_hi> <len_lo>`, then `F8 00 <6 bytes>` chunks |
 | `0xFE` | Set | SPI flash chip erase |
-
-## XDATA Video Pipeline Blocks
-* **`0xF0xx`**: `0xF030`/`0xF039` video routing, `0xF060`–`0xF065` DDC/EDID RAM
-* **`0xF1xx`**: `0xF120`–`0xF12F` Output Pixel Clock PLL (`VPLL`)
-* **`0xF5xx`**: SDRAM & FRC — Buffer 0 `0xF591`–`0xF593`/`0xF584`–`0xF586`, Buffer 1 `0xF594`–`0xF596`/`0xF587`–`0xF589` (`F596=0x00, F589=0x0F` = single-buffer low-latency)
-* **`0xF6xx`**: Output Timing Generator (`F620` latch, `F622`–`F625` `htot`/`vtot`, `F62E`–`F651` active windows with `HDE_START >= 96` for SDRAM line prefetch), Sharpening (`F6B0`), Luma/Chroma (`F6BE`/`F6BF`)
-* **`0xFCxx`**: UVC video-to-USB bridge & bulk DMA

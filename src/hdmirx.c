@@ -1,0 +1,319 @@
+#include "hdmirx.h"
+#include "ms2130_regs.h"
+#include "video.h"
+
+#define XREG(addr) (*((volatile __xdata uint8_t *)(addr)))
+
+/*
+ * Clean open-source 256-byte EDID 1.3 + CEA-861 Extension:
+ *   - Preferred DTD: 1920x1080 @ 60 Hz (148.50 MHz)
+ *   - Second DTD:    1280x720  @ 60 Hz ( 74.25 MHz)
+ *   - CEA-861 VICs:  16 (1080p60), 4 (720p60), 47 (720p120), 31 (1080p50), 19 (720p50)
+ *   - Audio:         2ch LPCM 48 kHz 16-bit
+ *   - HDMI VSDB:     IEEE OUI 00-0C-03, Max TMDS 300 MHz
+ */
+static const __code uint8_t open_ms2130_edid[256] = {
+    /* --- Block 0: EDID 1.3 (128 bytes) --- */
+    0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, /* Header */
+    0x39, 0xF3, 0x30, 0x21,                         /* Mfg "OMS", Prod 0x2130 */
+    0x01, 0x00, 0x00, 0x00,                         /* Serial 1 */
+    0x01, 0x24,                                     /* Week 1, Year 2026 */
+    0x01, 0x03,                                     /* EDID 1.3 */
+    0x80, 0x3C, 0x22, 0x78, 0x0A,                   /* Digital, 60x34 cm, gamma 2.2 */
+    0xEE, 0x91, 0xA3, 0x54, 0x4C, 0x99, 0x26, 0x0F, 0x50, 0x54, /* sRGB chromaticity */
+    0x21, 0x08, 0x00,                               /* Established timings */
+    0xD1, 0xC0, 0x81, 0xC0, 0x01, 0x01, 0x01, 0x01, /* Standard timings: 1920x1080, 1280x720 */
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    /* DTD #1: 1920x1080 @ 60 Hz (148.50 MHz, 2200x1125) */
+    0x02, 0x3A, 0x80, 0x18, 0x71, 0x38, 0x2D, 0x40,
+    0x58, 0x2C, 0x45, 0x00, 0x58, 0x54, 0x21, 0x00, 0x00, 0x1E,
+    /* DTD #2: 1280x720 @ 60 Hz (74.25 MHz, 1650x750) */
+    0x01, 0x1D, 0x00, 0x72, 0x51, 0xD0, 0x1E, 0x20,
+    0x6E, 0x28, 0x55, 0x00, 0x58, 0x54, 0x21, 0x00, 0x00, 0x1E,
+    /* Monitor Name Descriptor: "open-ms2130" */
+    0x00, 0x00, 0x00, 0xFC, 0x00, 'o','p','e','n','-','m','s','2','1','3','0', 0x0A, 0x20,
+    /* Monitor Range Limits: 24-120 Hz V, 15-135 kHz H, 300 MHz max */
+    0x00, 0x00, 0x00, 0xFD, 0x00, 0x18, 0x78, 0x0F, 0x87, 0x1E, 0x00, 0x0A, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
+    0x01, /* 1 Extension block */
+    0x00, /* Checksum placeholder (computed on upload) */
+
+    /* --- Block 1: CEA-861 Extension (128 bytes) --- */
+    0x02, 0x03, 0x1D, 0x71, /* CEA rev 3, DTD offset 29, YCbCr444/422 + Basic Audio */
+    /* Video Data Block (6 bytes: VIC 16*, 4, 47, 31, 19) */
+    0x45, 0x90, 0x04, 0x2F, 0x1F, 0x13,
+    /* Audio Data Block (4 bytes: 2ch LPCM 48 kHz 16-bit) */
+    0x23, 0x09, 0x04, 0x01,
+    /* Speaker Allocation (4 bytes: FL/FR) */
+    0x83, 0x01, 0x00, 0x00,
+    /* HDMI 1.4 VSDB (8 bytes: OUI 00-0C-03, PA 1.0.0.0, Max TMDS = 300 MHz) */
+    0x67, 0x03, 0x0C, 0x00, 0x10, 0x00, 0x00, 0x3C,
+    /* DTD #3: 1280x720 @ 120 Hz (148.50 MHz, 1650x750) */
+    0x02, 0x3A, 0x00, 0x72, 0x51, 0xD0, 0x1E, 0x20,
+    0x6E, 0x28, 0x55, 0x00, 0x58, 0x54, 0x21, 0x00, 0x00, 0x1E,
+    /* Padding to 127 bytes + checksum */
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0x00  /* Checksum placeholder (computed on upload) */
+};
+
+static void dwc_hdmi_write32(uint16_t addr, uint32_t val) {
+    XREG(addr + 0u) = (uint8_t)(val & 0xFFu);
+    XREG(addr + 1u) = (uint8_t)((val >> 8) & 0xFFu);
+    XREG(addr + 2u) = (uint8_t)((val >> 16) & 0xFFu);
+    XREG(addr + 3u) = (uint8_t)((val >> 24) & 0xFFu);
+}
+
+static uint32_t dwc_hdmi_read32(uint16_t addr) {
+    return ((uint32_t)XREG(addr + 0u))
+         | ((uint32_t)XREG(addr + 1u) << 8)
+         | ((uint32_t)XREG(addr + 2u) << 16)
+         | ((uint32_t)XREG(addr + 3u) << 24);
+}
+
+static void dwc_hdmi_mod32(uint16_t addr, uint32_t mask, uint32_t val) {
+    uint32_t r = dwc_hdmi_read32(addr);
+    r = (r & ~mask) | (val & mask);
+    dwc_hdmi_write32(addr, r);
+}
+
+static void delay_ms_approx(uint8_t ms) {
+    while (ms--) {
+        for (uint16_t i = 0; i < 4000u; i++) {
+            __asm nop __endasm;
+        }
+    }
+}
+
+static void hdmirx_set_hpd(uint8_t high) {
+    if (high) {
+        XREG(0xF063) |= 0x08;
+        dwc_hdmi_mod32(0xE000u, 0x00000001uL, 0x00000001uL);
+    } else {
+        XREG(0xF063) &= (uint8_t)~0x08;
+        dwc_hdmi_mod32(0xE000u, 0x00000001uL, 0x00000000uL);
+    }
+}
+
+/* Upload 256-byte EDID to XDATA 0xF900..0xF9FF with valid block checksums (stock 0xB202) */
+static void hdmirx_load_edid(void) {
+    uint8_t sum0 = 0, sum1 = 0;
+
+    hdmirx_set_hpd(0u);
+    XREG(0xF062) |= 0x80; /* CPU access to EDID RAM */
+
+    for (uint8_t i = 0; i < 127u; i++) {
+        uint8_t b = open_ms2130_edid[i];
+        XREG(0xF900u + i) = b;
+        sum0 = (uint8_t)(sum0 + b);
+    }
+    XREG(0xF97Fu) = (uint8_t)(0u - sum0);
+
+    for (uint8_t i = 0; i < 127u; i++) {
+        uint8_t b = open_ms2130_edid[128u + i];
+        XREG(0xF980u + i) = b;
+        sum1 = (uint8_t)(sum1 + b);
+    }
+    XREG(0xF9FFu) = (uint8_t)(0u - sum1);
+
+    XREG(0xF062) &= (uint8_t)~0x80; /* Hand EDID RAM to DDC slave */
+}
+
+/* Configure HDMI RX TMDS PHY/PLL wrapper (0xFC00..0xFC3B, stock 0xA674 + live 1080p60 values) */
+static void hdmirx_phy_init(void) {
+    XREG(0xFC22) = 0x00;
+    XREG(0xFC23) = 0x03;
+    XREG(0xFC21) = 0x0A;
+    XREG(0xFC3B) &= (uint8_t)~0x01;
+
+    XREG(0xF061) |= 0x04;
+    XREG(0xF063) |= 0x02;
+    XREG(0xF061) |= 0x08;
+    XREG(0xF061)  = (XREG(0xF061) & (uint8_t)~0x03) | 0x01;
+}
+
+static uint16_t dwc_phy_i2c_read(uint8_t reg) {
+    dwc_hdmi_write32(0xE2C8u, (uint32_t)reg);
+    dwc_hdmi_write32(0xE2D4u, 0x00000002uL); /* RD_OPERATION */
+    for (uint16_t i = 0; i < 600u; i++) {
+        __asm nop __endasm;
+    }
+    return (uint16_t)(dwc_hdmi_read32(0xE2D0u) & 0xFFFFuL);
+}
+
+static void dwc_phy_i2c_write(uint8_t reg, uint16_t val) {
+    dwc_hdmi_write32(0xE2C8u, (uint32_t)reg);
+    dwc_hdmi_write32(0xE2CCu, (uint32_t)val);
+    dwc_hdmi_write32(0xE2D4u, 0x00000001uL); /* WR_OPERATION */
+    for (uint16_t i = 0; i < 600u; i++) {
+        __asm nop __endasm;
+    }
+}
+
+static void dwc_phy_i2c_mod(uint8_t reg, uint16_t mask, uint16_t val) {
+    uint16_t cur = dwc_phy_i2c_read(reg);
+    cur = (uint16_t)((cur & (uint16_t)~mask) | (val & mask));
+    dwc_phy_i2c_write(reg, cur);
+}
+
+static void dwc_phy_i2c_write_rst(uint8_t reg, uint16_t val) {
+    dwc_hdmi_write32(0xE2C0u, 0x00000042uL);
+    delay_ms_approx(1u);
+    dwc_phy_i2c_write(reg, val);
+    dwc_hdmi_write32(0xE2C0u, 0x00000040uL);
+}
+
+static void hdmirx_phy_tmds_lock(void) {
+    /* 1. Lock TMDS analog PHY PLL (0xFC00..0xFC10, stock 0x526E..0x52E6) */
+    XREG(0xFC01) &= (uint8_t)~0x40; /* Clear PHY powerdown bit 6 */
+    XREG(0xFC00) |= 0x07;           /* Assert PHY PLL reset */
+    XREG(0xF063) &= (uint8_t)~0x04;
+    XREG(0xFC01) &= (uint8_t)~0x02;
+    XREG(0xFC00)  = 0x67;
+    XREG(0xFC02)  = 0xD0;
+    XREG(0xFC03)  = 0x20;
+    XREG(0xFC04)  = 0x10;
+    XREG(0xFC05)  = 0x06;
+    XREG(0xFC06)  = 0x01;
+    XREG(0xFC07)  = 0x20;
+    XREG(0xFC08)  = 0x00;
+    XREG(0xFC0F)  = 0x00;
+    XREG(0xFC00) &= (uint8_t)~0x07; /* Release PHY PLL reset -> 0x60 */
+    delay_ms_approx(10u);
+    XREG(0xF063) |= 0x14;
+    XREG(0xFC01) |= 0x02;
+    XREG(0xFC10)  = 0x01;
+
+    /* 2. Enable Synopsys Gen3 PHY MPLL + CH0/1/2 CDR & EQ (stock 0x150F + 0x4A26 + 0x4AF3) */
+    dwc_phy_i2c_write_rst(0x08u, 0x0020u);
+    dwc_phy_i2c_write_rst(0x31u, 0x001Fu);
+    dwc_phy_i2c_write_rst(0x51u, 0x001Fu);
+    dwc_phy_i2c_write_rst(0x71u, 0x001Fu);
+    dwc_phy_i2c_mod(0x32u, 0x0007u, 0x0004u);
+    dwc_phy_i2c_mod(0x52u, 0x0007u, 0x0004u);
+    dwc_phy_i2c_mod(0x72u, 0x0007u, 0x0004u);
+    delay_ms_approx(20u);
+
+    /* 3. HDMI/DVI live video unmute (stock 0xBAF6(1) -> 0xB1D9(1): 0x10000000),
+     *    ensure 0xE400 bit 31 is clear, & pulse DMI soft reset (0xE800 bit 15) */
+    dwc_hdmi_mod32(0xE090u, 0x30000000uL, 0x10000000uL);
+    dwc_hdmi_mod32(0xE400u, 0x80000000uL, 0x00000000uL);
+    dwc_hdmi_write32(0xE800u, 0x0000DF00uL);
+    delay_ms_approx(2u);
+    dwc_hdmi_write32(0xE800u, 0x00005F00uL);
+}
+
+static __xdata uint8_t hdmi_locked = 0;
+static __xdata uint16_t hdmi_poll_div = 0;
+static __xdata uint16_t hdmi_last_w = 0;
+static __xdata uint16_t hdmi_last_h = 0;
+
+void hdmirx_init(void) {
+    hdmi_locked = 0u;
+    hdmi_poll_div = 0u;
+
+    /* 1. Enable HDMI RX clocks & DDC wrapper (stock 0x58AD + 0xA674) */
+    hdmirx_phy_init();
+    XREG(0xF060) |= 0x03;
+    XREG(0xF065) |= 0x08;
+
+    /* 2. Synopsys DWC HDMI RX controller init (stock 0x58AD) */
+    dwc_hdmi_write32(0xE094u, 0x0112FFF0uL); /* HDMI_MODE_RECOVER */
+    dwc_hdmi_write32(0xE098u, 0xFFFF0800uL); /* HDMI_CKM_EVLTM */
+    dwc_hdmi_write32(0xE080u, 0x30110000uL); /* HDMI_SYNC_CTRL */
+    dwc_hdmi_mod32(0xE174u, 0xFF000000uL, 0x11000000uL); /* HDMI_VM_CFG_CH2 */
+    dwc_hdmi_write32(0xE144u, 0x0000223AuL); /* HDMI_PDEC_CTRL */
+    dwc_hdmi_write32(0xE16Cu, 0x00000A92uL); /* HDMI_PDEC_ASP_CTRL */
+    dwc_hdmi_mod32(0xE330u, 0x0000001CuL, 0x00000014uL); /* HDMI_MD_HCTRL1 */
+    dwc_hdmi_mod32(0xE258u, 0x00000060uL, 0x00000000uL); /* HDMI_AUD_SAO_CTRL */
+    dwc_hdmi_mod32(0xE260u, 0x000007FEuL, 0x00000000uL); /* stock 0xBA11(1) */
+    dwc_hdmi_mod32(0xE0A8u, 0x0000003CuL, 0x00000008uL); /* HDMI_CKM_F */
+    dwc_hdmi_mod32(0xE33Cu, 0x00000FFFuL, 0x00000FFFuL); /* HDMI_MD_VCTRL */
+    dwc_hdmi_mod32(0xE808u, 0x00000001uL, 0x00000001uL); /* HDMI_DMI_SW_RST */
+    /* HDMI_DMI_DISABLE_IF (stock 0xB0DE 0x1F00 + 0xBA52 0x4000; clear low disable bits 0..4) */
+    dwc_hdmi_mod32(0xE800u, 0x00005F1FuL, 0x00005F00uL);
+
+    /* 3. Synopsys HDMI RX PHY Gen3 I2C init (stock 0x826F + 0xA1AB) */
+    XREG(0xE2E0) = 0x28;
+    XREG(0xE2E1) = 0x2F;
+    dwc_hdmi_write32(0xE2C0u, 0x00000042uL);
+    delay_ms_approx(2u);
+    dwc_phy_i2c_mod(0x0Du, 0x0002u, 0x0002u);
+    dwc_phy_i2c_write(0x02u, 0x2260u);
+    dwc_phy_i2c_write(0x27u, 0x1394u);
+    dwc_phy_i2c_write(0x28u, 0x24DAu);
+    dwc_phy_i2c_write(0x29u, 0x1291u);
+    dwc_phy_i2c_write(0x2Au, 0x324Au);
+    dwc_phy_i2c_write(0x2Bu, 0x0002u);
+    dwc_phy_i2c_write(0x2Cu, 0x0100u);
+    dwc_phy_i2c_write(0x2Du, 0x0000u);
+    dwc_hdmi_write32(0xE2C0u, 0x00000040uL);
+
+    /* 4. Upload open-source EDID and assert HPD high so source transmits */
+    hdmirx_load_edid();
+    delay_ms_approx(20u);
+    hdmirx_set_hpd(1u);
+}
+
+uint8_t hdmirx_get_input_size(uint16_t *w, uint16_t *h) {
+    uint16_t iw = (uint16_t)XREG(0xE150) | ((uint16_t)XREG(0xE151) << 8);
+    uint16_t ih = (uint16_t)XREG(0xE168) | ((uint16_t)XREG(0xE169) << 8);
+    if (!hdmi_locked || iw < 320u || iw > 1920u || ih < 240u || ih > 1080u) {
+        return 0u;
+    }
+    *w = iw;
+    *h = ih;
+    return 1u;
+}
+
+void hdmirx_poll(void) {
+    uint32_t ckm;
+    uint16_t clk_rate;
+    uint8_t stable;
+
+    /* Run at ~10 Hz inside main loop so USB polling stays ultra-responsive */
+    if (++hdmi_poll_div < 4000u) return;
+    hdmi_poll_div = 0u;
+
+    ckm = dwc_hdmi_read32(0xE09Cu); /* HDMI_CKM_RESULT */
+    stable = (uint8_t)((ckm >> 17) & 1u);
+    clk_rate = (uint16_t)(ckm & 0xFFFFu);
+
+    if (stable && clk_rate > 800u) {
+        if (!hdmi_locked) {
+            hdmirx_phy_tmds_lock();
+            hdmi_locked = 1u;
+            hdmi_last_w = 0u;
+            hdmi_last_h = 0u;
+            /* Switch from hardware test pattern to live HDMI input */
+            XREG(0xF6E9) = 0x00;
+            XREG(0xF600) = 0x01;
+        } else if (XREG(0xF619) < 0x02u) {
+            /* Video active pixel count (0xF618) not locked yet -> re-pulse DMI reset */
+            dwc_hdmi_write32(0xE800u, 0x0000DF00uL);
+            delay_ms_approx(2u);
+            dwc_hdmi_write32(0xE800u, 0x00005F00uL);
+        } else {
+            uint16_t iw, ih;
+            if (hdmirx_get_input_size(&iw, &ih) && (iw != hdmi_last_w || ih != hdmi_last_h)) {
+                hdmi_last_w = iw;
+                hdmi_last_h = ih;
+                video_update_scaler();
+            }
+        }
+    } else {
+        if (hdmi_locked) {
+            /* No HDMI signal -> fall back to hardware test pattern */
+            hdmi_locked = 0u;
+            hdmi_last_w = 0u;
+            hdmi_last_h = 0u;
+            XREG(0xF6E9) = 0x01;
+            XREG(0xF600) = 0x01;
+        }
+    }
+}
+
+uint8_t hdmirx_is_locked(void) {
+    return hdmi_locked;
+}

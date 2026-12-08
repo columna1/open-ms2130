@@ -4,7 +4,7 @@ PYTHON ?= python3
 CFLAGS = -mmcs51 --model-large --opt-code-size --std-c99 -Isrc
 LDFLAGS = -mmcs51 --model-large --code-loc 0x0000 --code-size 0xFC00 --xram-loc 0x1000 --xram-size 0x1000
 
-SRCS = src/main.c src/spi_flash.c src/dwc3.c src/uvc.c src/usb_hid.c
+SRCS = src/main.c src/spi_flash.c src/dwc3.c src/uvc.c src/video.c src/hdmirx.c src/usb_hid.c
 RELS = $(patsubst src/%.c,build/%.rel,$(SRCS))
 
 all: build/open_ms2130.bin
@@ -12,7 +12,7 @@ all: build/open_ms2130.bin
 build:
 	mkdir -p build
 
-build/%.rel: src/%.c src/ms2130_regs.h src/spi_flash.h src/dwc3.h src/uvc.h src/usb_hid.h | build
+build/%.rel: src/%.c src/ms2130_regs.h src/spi_flash.h src/dwc3.h src/uvc.h src/video.h src/hdmirx.h src/usb_hid.h | build
 	$(SDCC) $(CFLAGS) -c $< -o $@
 
 build/open_ms2130.ihx: $(RELS)

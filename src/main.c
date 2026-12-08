@@ -1,6 +1,8 @@
 #include "ms2130_regs.h"
 #include "spi_flash.h"
 #include "usb_hid.h"
+#include "video.h"
+#include "hdmirx.h"
 
 /*
  * open-ms2130 Stage 0 firmware
@@ -22,12 +24,19 @@ void main(void) {
     P3_0 = 0;
     P3_DIR |= 0x02;
 
-    /* 1. Bring up hardware SPI & USB HID bootloader stub */
+    /* 1. Bring up hardware SPI & USB HID bootloader stub FIRST */
     spi_flash_init();
     usb_hid_init();
 
-    /* 2. Main loop: continuously service USB DWC3 & HID flasher commands */
+    /* 2. Bring up hardware video PLLs, SDRAM FRC, clock routing & timing generator */
+    video_init();
+
+    /* 3. Load open-source EDID, initialize Synopsys DWC HDMI RX & assert HPD */
+    hdmirx_init();
+
+    /* 4. Main loop: continuously service USB DWC3, HID flasher & HDMI RX */
     for (;;) {
         usb_hid_poll();
+        hdmirx_poll();
     }
 }

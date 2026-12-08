@@ -1,0 +1,23 @@
+#ifndef VIDEO_H
+#define VIDEO_H
+
+#include <stdint.h>
+
+/*
+ * MS2130 Hardware Video Pipeline (PLL2, VPLL/PLL3, Output Timing Gen 0xF6xx,
+ * and Hardware Video-to-DWC3 Packetizer 0xF120..0xF12F).
+ */
+
+/* Initialize PLL2, video clocks/routing, and default 0xF6xx timing/pattern */
+void video_init(void);
+
+/* Configure output timing + VPLL and start hardware DMA streaming on EP 0x83 */
+void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval_100ns);
+
+/* Stop hardware video packetizer */
+void video_stream_stop(void);
+
+/* Recompute pre/post scaler ratios when HDMI input resolution changes */
+void video_update_scaler(void);
+
+#endif /* VIDEO_H */

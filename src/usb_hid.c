@@ -70,7 +70,7 @@ static const __code uint8_t desc_str1[24] = {
 };
 static const __code uint8_t desc_str2[32] = {
     32, 0x03,
-    'M',0,'S',0,'2',0,'1',0,'3',0,'0',0,' ',0,'S',0,'t',0,'a',0,'g',0,'e',0,'2',0,'a',0,' ',0
+    'M',0,'S',0,'2',0,'1',0,'3',0,'0',0,' ',0,'S',0,'t',0,'a',0,'g',0,'e',0,'2',0,'c',0,' ',0
 };
 static const __code uint8_t desc_str3[18] = {
     18, 0x03,
@@ -308,6 +308,7 @@ static void ep0_handle_setup(void) {
             case 0x01: /* CLEAR_FEATURE */
                 if ((bmReq & 0x1Fu) == 0x02u && wIdx == 0x0083u) {
                     uvc_stream_stop();
+                    dwc3_ep_bulk_in_clear_halt(3u);
                 }
                 ep0_state = EP0_STATUS2_IN_WAIT;
                 return;
@@ -386,12 +387,16 @@ stall:
     ep0_arm_setup();
 }
 
+static __xdata uint8_t ep7_start_pending = 0;
+
 static void handle_dwc3_event(uint32_t ev) {
     if (ev & 1uL) {
         /* Device Event */
         uint8_t ev_type = (uint8_t)((ev >> 8) & 0x0Fu);
         if (ev_type == 1u) { /* USBRST */
+            ep7_start_pending = 0u;
             uvc_stream_stop();
+            dwc3_ep_bulk_in_reset_state();
             dwc3_set_address(0u);
             usb_config_val = 0u;
             ep0_arm_setup();
@@ -410,7 +415,23 @@ static void handle_dwc3_event(uint32_t ev) {
         uint8_t ev_status = (uint8_t)((ev >> 12) & 0x0Fu);
 
         if (ep == 7u) {
-            if (ev_type == 1u) { /* XFERCOMPLETE on Bulk IN EP 0x83 */
+            if (ev_type == 7u) { /* EPCMDCMPLT (stock 0x770D: DEPENDXFER finished) */
+                uint8_t cmd_type = (uint8_t)((ev >> 24) & 0x0Fu);
+                if (cmd_type == (uint8_t)DWC3_DEPCMD_ENDTRANSFER) {
+                    dwc3_ep_bulk_in_on_cmd_complete(3u);
+                    if (ep7_start_pending) {
+                        ep7_start_pending = 0u;
+                        uvc_stream_start();
+                    }
+                }
+            } else if (ev_type == 3u) { /* XFERNOTREADY on Bulk IN EP 0x83 (stock 0xA6EC) */
+                (*((volatile __xdata uint8_t *)0x1F80))++;
+                if (dwc3_ep_bulk_in_is_ending()) {
+                    ep7_start_pending = 1u;
+                } else {
+                    uvc_stream_start();
+                }
+            } else if (ev_type == 1u) { /* XFERCOMPLETE on Bulk IN EP 0x83 */
                 uvc_stream_on_xfer_complete();
             }
             return;
@@ -432,9 +453,6 @@ static void handle_dwc3_event(uint32_t ev) {
                     uint8_t is_commit = (ep0_pending_out == OUT_UVC_COMMIT);
                     dwc3_mem_read_bytes(DWC3_DMA_EP0_DATA, uvc_ctrl_buf, UVC_PROBE_LEN);
                     uvc_apply_probe(uvc_ctrl_buf, is_commit);
-                    if (is_commit) {
-                        uvc_stream_start();
-                    }
                 }
                 ep0_pending_out = OUT_NONE;
                 ep0_state = EP0_STATUS3_IN_WAIT;
@@ -463,6 +481,7 @@ void usb_hid_init(void) {
     ep0_state = EP0_SETUP;
     ep0_setup_armed = 1; /* dwc3_core_init() arms initial SETUP TRB */
     ep0_pending_out = OUT_NONE;
+    ep7_start_pending = 0u;
     usb_is_ss = 0;
     usb_config_val = 0;
     uvc_init();

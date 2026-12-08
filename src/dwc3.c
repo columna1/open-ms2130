@@ -88,7 +88,10 @@ void dwc3_ep_cmd(uint8_t ep, uint32_t cmd, uint32_t p0, uint32_t p1, uint32_t p2
     dwc3_reg_write(DWC3_DEPCMDPAR1(ep), p1);
     dwc3_reg_write(DWC3_DEPCMDPAR0(ep), p0);
     dwc3_reg_write(DWC3_DEPCMD(ep), cmd | DWC3_DEPCMD_CMDACT);
-    while (dwc3_reg_read(DWC3_DEPCMD(ep)) & DWC3_DEPCMD_CMDACT) {
+    for (uint16_t t = 0; t < 50000u; t++) {
+        if ((dwc3_reg_read(DWC3_DEPCMD(ep)) & DWC3_DEPCMD_CMDACT) == 0uL) {
+            break;
+        }
     }
 }
 
@@ -106,17 +109,38 @@ void dwc3_ep0_cfg(uint8_t ep, uint16_t mps, uint8_t modify) {
     }
 }
 
+static __xdata uint8_t bulk_xfer_active = 0;
+static __xdata uint8_t bulk_xfer_rsc = 0;
+static __xdata uint8_t bulk_ep_ending = 0;
+static __xdata uint8_t bulk_clearstall_pending = 0;
+
+/* Live diagnostics at XDATA 0x1F80..0x1F8F (readable via ms2130_reg dump 0x1F80 0x10) */
+static volatile __xdata __at(0x1F80) uint8_t dbg_ep7[16];
+
+void dwc3_ep_bulk_in_reset_state(void) {
+    bulk_xfer_active = 0u;
+    bulk_xfer_rsc = 0u;
+    bulk_ep_ending = 0u;
+    bulk_clearstall_pending = 0u;
+    for (uint8_t i = 0; i < 16u; i++) dbg_ep7[i] = 0u;
+}
+
+uint8_t dwc3_ep_bulk_in_is_ending(void) {
+    return bulk_ep_ending;
+}
+
 void dwc3_ep_bulk_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t max_burst) {
     /*
      * Physical EP for Bulk IN = (usb_ep_num << 1) | 1 (e.g. EP 0x83 -> phys EP 7).
      * DEPCFG: EPType=2 (Bulk, bits 2:1), MPS=[13:3], FIFONum=1 ([21:17]), BrstSiz=[25:22]
+     * p1: XferCompleteEn (bit 8) | XferNotReadyEn (bit 10) | EPCmdCmpltEn (bit 13) | USB EP num
      */
     uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
     uint32_t p0 = (2uL << 1)
                 | ((uint32_t)mps << 3)
                 | (1uL << 17)
                 | ((uint32_t)(max_burst & 0x0Fu) << 22);
-    uint32_t p1 = (1uL << 8) | ((uint32_t)phys_ep << 25);
+    uint32_t p1 = (1uL << 8) | (1uL << 10) | (1uL << 13) | ((uint32_t)phys_ep << 25);
     uint32_t dalepena;
 
     /* Reset resource allocation for non-EP0 endpoints (XferRscIdx = 2) */
@@ -126,6 +150,7 @@ void dwc3_ep_bulk_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t max_burst) {
 
     dalepena = dwc3_reg_read(DWC3_DALEPENA);
     dwc3_reg_write(DWC3_DALEPENA, dalepena | (1uL << phys_ep));
+    dwc3_ep_bulk_in_reset_state();
 }
 
 void dwc3_ep_bulk_in_start(uint8_t usb_ep_num, uint16_t buf_addr, uint16_t len) {
@@ -137,6 +162,88 @@ void dwc3_ep_bulk_in_start(uint8_t usb_ep_num, uint16_t buf_addr, uint16_t len) 
     dwc3_mem_write32(DWC3_DMA_BULK_TRB + 12u, ctrl);
 
     dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_STARTTRANSFER, 0uL, (uint32_t)DWC3_DMA_BULK_TRB, 0uL);
+}
+
+static void dbg_put32(uint8_t off, uint32_t v) {
+    dbg_ep7[off + 0u] = (uint8_t)(v & 0xFFu);
+    dbg_ep7[off + 1u] = (uint8_t)((v >> 8) & 0xFFu);
+    dbg_ep7[off + 2u] = (uint8_t)((v >> 16) & 0xFFu);
+    dbg_ep7[off + 3u] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+void dwc3_ep_bulk_in_stop(uint8_t usb_ep_num) {
+    uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
+    if (!bulk_xfer_active || bulk_ep_ending) return;
+    /* DEPENDXFER with CmdIOC (bit 8), ForceRM (bit 11) and saved XferRscIdx (bits 22:16).
+     * DWC3 signals completion asynchronously via EPCMDCMPLT (ev_type = 7). */
+    bulk_ep_ending = 1u;
+    bulk_xfer_active = 0u;
+    dwc3_ep_cmd(phys_ep,
+                DWC3_DEPCMD_ENDTRANSFER | (1uL << 8) | (1uL << 11) | ((uint32_t)bulk_xfer_rsc << 16),
+                0uL, 0uL, 0uL);
+    dbg_put32(8u, dwc3_reg_read(DWC3_DEPCMD(phys_ep)));
+}
+
+void dwc3_ep_bulk_in_clear_halt(uint8_t usb_ep_num) {
+    uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
+    dbg_ep7[2]++;
+    if (bulk_ep_ending) {
+        /* Defer CLEARSTALL until DEPENDXFER's EPCMDCMPLT arrives */
+        bulk_clearstall_pending = 1u;
+    } else {
+        dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_CLEARSTALL, 0uL, 0uL, 0uL);
+        dbg_put32(12u, dwc3_reg_read(DWC3_DEPCMD(phys_ep)));
+    }
+}
+
+void dwc3_ep_bulk_in_on_cmd_complete(uint8_t usb_ep_num) {
+    uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
+    dbg_ep7[1]++;
+    if (bulk_ep_ending) {
+        bulk_ep_ending = 0u;
+        if (bulk_clearstall_pending) {
+            bulk_clearstall_pending = 0u;
+            dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_CLEARSTALL, 0uL, 0uL, 0uL);
+            dbg_put32(12u, dwc3_reg_read(DWC3_DEPCMD(phys_ep)));
+        }
+    }
+}
+
+void dwc3_ep_bulk_in_prepare_hw_ring(void) {
+    uint16_t t0 = DWC3_DMA_BULK_TRB;
+    uint16_t t1 = DWC3_DMA_BULK_TRB + 16u;
+    uint16_t t2 = DWC3_DMA_BULK_TRB + 32u;
+
+    /* Must be called while hardware video packetizer is stopped (0xF120 = 0x80)
+     * so 8051 TRB writes never race with 0xF12x hardware TRB length updates. */
+    dwc3_mem_write32(t0 + 0u,  0x0000uL);
+    dwc3_mem_write32(t0 + 4u,  0uL);
+    dwc3_mem_write32(t0 + 8u,  0uL);
+    dwc3_mem_write32(t0 + 12u, DWC3_TRBCTL_NORMAL | DWC3_TRB_CTRL_CSP | DWC3_TRB_CTRL_HWO);
+
+    dwc3_mem_write32(t1 + 0u,  0x7800uL);
+    dwc3_mem_write32(t1 + 4u,  0uL);
+    dwc3_mem_write32(t1 + 8u,  0uL);
+    dwc3_mem_write32(t1 + 12u, DWC3_TRBCTL_NORMAL | DWC3_TRB_CTRL_CSP | DWC3_TRB_CTRL_HWO);
+
+    dwc3_mem_write32(t2 + 0u,  (uint32_t)t0);
+    dwc3_mem_write32(t2 + 4u,  0uL);
+    dwc3_mem_write32(t2 + 8u,  0uL);
+    dwc3_mem_write32(t2 + 12u, DWC3_TRBCTL_LINK | DWC3_TRB_CTRL_HWO);
+}
+
+void dwc3_ep_bulk_in_kick_hw_ring(uint8_t usb_ep_num) {
+    uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
+    uint32_t res;
+
+    if (bulk_ep_ending || bulk_xfer_active) return;
+
+    dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_STARTTRANSFER, 0uL, (uint32_t)DWC3_DMA_BULK_TRB, 0uL);
+    res = dwc3_reg_read(DWC3_DEPCMD(phys_ep));
+    dbg_ep7[3]++;
+    dbg_put32(4u, res);
+    bulk_xfer_rsc = (uint8_t)((res >> 16) & 0x7Fu);
+    bulk_xfer_active = 1u;
 }
 
 void dwc3_ep0_start_trb(uint8_t ep, uint16_t buf_addr, uint16_t len, uint32_t trb_type) {
