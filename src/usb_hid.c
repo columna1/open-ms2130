@@ -480,8 +480,9 @@ static void ep0_handle_setup(void) {
             uint8_t unit_id = (uint8_t)(wIdx >> 8);
             if (unit_id == UVC_PU_UNIT_ID) {
                 if (bReq == UVC_SET_CUR && !(bmReq & USB_RT_DIR_IN)) {
-                    if (cs == UVC_PU_BRIGHTNESS || cs == UVC_PU_CONTRAST
-                        || cs == UVC_PU_HUE || cs == UVC_PU_SATURATION) {
+                    if (cs == UVC_PU_BACKLIGHT_COMP || cs == UVC_PU_BRIGHTNESS
+                        || cs == UVC_PU_CONTRAST || cs == UVC_PU_HUE
+                        || cs == UVC_PU_SATURATION) {
                         ep0_pu_cs = cs;
                         ep0_pending_out = OUT_UVC_PU;
                         ep0_state = EP0_DATA_OUT;

@@ -28,16 +28,16 @@
     1, 1,                   /* bInCollection = 1, baInterfaceNr(1) = 1 */ \
     /* CS_INTERFACE: VC_INPUT_TERMINAL (8 B; ID=1, External 0x0200) */ \
     8, 0x24, 0x02, 1, 0x00, 0x02, 0, 0, \
-    /* CS_INTERFACE: VC_PROCESSING_UNIT (12 B; ID=3, src=1, Brightness/Contrast/Hue/Saturation) */ \
-    12, 0x24, 0x05, UVC_PU_UNIT_ID, 1, 0x00, 0x00, 2, 0x0F, 0x00, 0, 0x00, \
+    /* CS_INTERFACE: VC_PROCESSING_UNIT (12 B; ID=3, src=1, Brightness/Contrast/Hue/Saturation + BacklightComp=Pillarbox) */ \
+    12, 0x24, 0x05, UVC_PU_UNIT_ID, 1, 0x00, 0x00, 2, 0x0F, 0x01, 0, 0x00, \
     /* CS_INTERFACE: VC_OUTPUT_TERMINAL (9 B; ID=2, USB Streaming 0x0101, src=3) */ \
     9, 0x24, 0x03, 2, 0x01, 0x01, 0, UVC_PU_UNIT_ID, 0, \
     /* IF 1: Video Streaming Interface (9 B; Bulk EP 0x83) */ \
     9, 0x04, 1, 0, 1, 0x0E, 0x02, 0x00, 0, \
-    /* CS_INTERFACE: VS_INPUT_HEADER (14 B; wTotalLength = 14+27+38+42+6 = 127) */ \
-    14, 0x24, 0x01, 1, 127, 0, 0x83, 0, 2, 0, 0, 0, 1, 0, \
-    /* CS_INTERFACE: VS_FORMAT_UNCOMPRESSED #1 (YUY2, 16bpp, 2 frames) (27 B) */ \
-    27, 0x24, 0x04, 1, 2, \
+    /* CS_INTERFACE: VS_INPUT_HEADER (14 B; wTotalLength = 14+27+38+42+34+34+6 = 195) */ \
+    14, 0x24, 0x01, 1, 195, 0, 0x83, 0, 2, 0, 0, 0, 1, 0, \
+    /* CS_INTERFACE: VS_FORMAT_UNCOMPRESSED #1 (YUY2, 16bpp, 4 frames) (27 B) */ \
+    27, 0x24, 0x04, 1, 4, \
     'Y','U','Y','2', 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71, \
     16, 1, 0, 0, 0, 0, \
     /* CS_INTERFACE: VS_FRAME_UNCOMPRESSED #1: 1920x1080 @ 60/50/30 fps (38 B) */ \
@@ -62,6 +62,26 @@
     0x85, 0x45, 0x01, 0x00, /* 120 fps */ \
     0x0A, 0x8B, 0x02, 0x00, /* 60 fps */ \
     0x40, 0x0D, 0x03, 0x00, /* 50 fps */ \
+    0x15, 0x16, 0x05, 0x00, /* 30 fps */ \
+    /* CS_INTERFACE: VS_FRAME_UNCOMPRESSED #3: 1024x768 @ 60/30 fps (native 4:3) (34 B) */ \
+    34, 0x24, 0x05, 3, 0x00, \
+    0x00, 0x04, 0x00, 0x03, /* 1024 x 768 */ \
+    0x00, 0x00, 0x80, 0x16, /* dwMinBitRate = 377,487,360 */ \
+    0x00, 0x00, 0x00, 0x2D, /* dwMaxBitRate = 754,974,720 */ \
+    0x00, 0x00, 0x18, 0x00, /* dwMaxVideoFrameBufferSize = 1,572,864 */ \
+    0x0A, 0x8B, 0x02, 0x00, /* dwDefaultFrameInterval = 166,666 (60 fps) */ \
+    2,                      /* 2 discrete intervals */ \
+    0x0A, 0x8B, 0x02, 0x00, /* 60 fps */ \
+    0x15, 0x16, 0x05, 0x00, /* 30 fps */ \
+    /* CS_INTERFACE: VS_FRAME_UNCOMPRESSED #4: 640x480 @ 60/30 fps (native 4:3) (34 B) */ \
+    34, 0x24, 0x05, 4, 0x00, \
+    0x80, 0x02, 0xE0, 0x01, /* 640 x 480 */ \
+    0x00, 0x00, 0xCA, 0x08, /* dwMinBitRate = 147,456,000 */ \
+    0x00, 0x00, 0x94, 0x11, /* dwMaxBitRate = 294,912,000 */ \
+    0x00, 0x60, 0x09, 0x00, /* dwMaxVideoFrameBufferSize = 614,400 */ \
+    0x0A, 0x8B, 0x02, 0x00, /* dwDefaultFrameInterval = 166,666 (60 fps) */ \
+    2,                      /* 2 discrete intervals */ \
+    0x0A, 0x8B, 0x02, 0x00, /* 60 fps */ \
     0x15, 0x16, 0x05, 0x00, /* 30 fps */ \
     /* CS_INTERFACE: VS_COLORFORMAT (6 B; BT.709) */ \
     6, 0x24, 0x0D, 1, 1, 1
@@ -123,7 +143,17 @@ const __code uint8_t uvc_desc_config_hs[UVC_CFG_HS_LEN] = {
 __xdata uvc_state_t uvc_state;
 
 static uint32_t frame_size_for_idx(uint8_t idx) {
-    return (idx == 2u) ? UVC_FRAME_720P_SIZE : UVC_FRAME_1080P_SIZE;
+    if (idx == 2u) return UVC_FRAME_720P_SIZE;
+    if (idx == 3u) return UVC_FRAME_1024_SIZE;
+    if (idx == 4u) return UVC_FRAME_640_SIZE;
+    return UVC_FRAME_1080P_SIZE;
+}
+
+static void uvc_get_frame_dims(uint8_t idx, uint16_t *w, uint16_t *h) {
+    if (idx == 2u)      { *w = 1280u; *h = 720u; }
+    else if (idx == 3u) { *w = 1024u; *h = 768u; }
+    else if (idx == 4u) { *w = 640u;  *h = 480u; }
+    else                { *w = 1920u; *h = 1080u; }
 }
 
 static void put_u32le(__xdata uint8_t *p, uint32_t v) {
@@ -146,6 +176,7 @@ static __xdata int8_t   pu_brightness = 0;
 static __xdata uint8_t  pu_contrast = 128u;
 static __xdata uint8_t  pu_saturation = 128u;
 static __xdata int8_t   pu_hue = 0;
+static __xdata uint8_t  pu_pillarbox = 1u;
 
 void uvc_init(void) {
     uvc_state.format_index   = 1u;
@@ -159,6 +190,7 @@ void uvc_init(void) {
     pu_contrast              = 128u;
     pu_saturation            = 128u;
     pu_hue                   = 0;
+    pu_pillarbox             = 1u;
     nosig_init();
 }
 
@@ -189,7 +221,7 @@ void uvc_apply_probe(const __xdata uint8_t *buf, uint8_t is_commit) {
     uint8_t fidx = buf[3];
     uint32_t ival = get_u32le(buf + 4);
 
-    if (fidx < 1u || fidx > 2u) fidx = 1u;
+    if (fidx < 1u || fidx > 4u) fidx = 1u;
     if (ival == 0uL) ival = (fidx == 2u) ? UVC_IVAL_120FPS : UVC_IVAL_60FPS;
 
     uvc_state.format_index   = 1u;
@@ -206,6 +238,24 @@ void uvc_apply_probe(const __xdata uint8_t *buf, uint8_t is_commit) {
 uint8_t uvc_pu_get(uint8_t cs, uint8_t req_code, __xdata uint8_t *buf) {
     uint16_t val;
     uint8_t is_signed;
+
+    if (cs == UVC_PU_BACKLIGHT_COMP) {
+        if (req_code == UVC_GET_INFO) {
+            buf[0] = 0x03u;
+            return 1u;
+        }
+        switch (req_code) {
+            case UVC_GET_CUR: val = (uint16_t)pu_pillarbox; break;
+            case UVC_GET_MIN: val = 0u; break;
+            case UVC_GET_MAX: val = 1u; break;
+            case UVC_GET_RES: val = 1u; break;
+            case UVC_GET_DEF: val = 1u; break;
+            default: return 0u;
+        }
+        buf[0] = (uint8_t)(val & 0xFFu);
+        buf[1] = 0u;
+        return 2u;
+    }
 
     if (cs == UVC_PU_BRIGHTNESS || cs == UVC_PU_HUE) {
         is_signed = 1u;
@@ -252,6 +302,12 @@ uint8_t uvc_pu_set(uint8_t cs, const __xdata uint8_t *buf) {
     uint16_t uval = (uint16_t)buf[0] | ((uint16_t)buf[1] << 8);
     int16_t  sval = (int16_t)uval;
 
+    if (cs == UVC_PU_BACKLIGHT_COMP) {
+        pu_pillarbox = (uval != 0u) ? 1u : 0u;
+        video_set_pillarbox(pu_pillarbox);
+        return 1u;
+    }
+
     if (cs == UVC_PU_BRIGHTNESS) {
         if (sval < -128) sval = -128;
         if (sval > 127)  sval = 127;
@@ -279,8 +335,7 @@ uint8_t uvc_pu_set(uint8_t cs, const __xdata uint8_t *buf) {
 void uvc_stream_start(void) {
     uint16_t w, h;
     if (stream_active) return;
-    w = (uvc_state.frame_index == 2u) ? 1280u : 1920u;
-    h = (uvc_state.frame_index == 2u) ? 720u  : 1080u;
+    uvc_get_frame_dims(uvc_state.frame_index, &w, &h);
     stream_active = 1u;
     switch_to_nosig = 0u;
     if (hdmirx_is_locked()) {
@@ -300,13 +355,13 @@ void uvc_stream_stop(void) {
 }
 
 void uvc_stream_on_xfer_complete(void) {
+    uint16_t w, h;
     dwc3_ep_bulk_in_on_xfer_complete();
     if (!stream_active) return;
     if (nosig_is_active()) {
         if (nosig_on_xfer_complete()) {
             /* Clean EOF handover from NO SIGNAL -> live HDMI hardware DMA */
-            uint16_t w = (uvc_state.frame_index == 2u) ? 1280u : 1920u;
-            uint16_t h = (uvc_state.frame_index == 2u) ? 720u  : 1080u;
+            uvc_get_frame_dims(uvc_state.frame_index, &w, &h);
             if (hdmirx_is_locked()) {
                 nosig_invalidate_sram();
                 video_stream_start(w, h, uvc_state.frame_interval);
@@ -317,8 +372,7 @@ void uvc_stream_on_xfer_complete(void) {
     } else if (hdmirx_is_locked()) {
         /* Unexpected XFERCOMPLETE on infinite HW ring (e.g. ZLP race on live restart):
          * re-arm 0xF120 + EP 7 circular TRB ring immediately. */
-        uint16_t w = (uvc_state.frame_index == 2u) ? 1280u : 1920u;
-        uint16_t h = (uvc_state.frame_index == 2u) ? 720u  : 1080u;
+        uvc_get_frame_dims(uvc_state.frame_index, &w, &h);
         video_stream_start(w, h, uvc_state.frame_interval);
     }
 }
@@ -337,8 +391,8 @@ void uvc_on_hdmi_unlocked(void) {
         switch_to_nosig = 1u;
         video_stream_stop();
         if (!dwc3_ep_bulk_in_is_ending()) {
-            uint16_t w = (uvc_state.frame_index == 2u) ? 1280u : 1920u;
-            uint16_t h = (uvc_state.frame_index == 2u) ? 720u  : 1080u;
+            uint16_t w, h;
+            uvc_get_frame_dims(uvc_state.frame_index, &w, &h);
             switch_to_nosig = 0u;
             nosig_stream_start(w, h);
         }
@@ -347,8 +401,8 @@ void uvc_on_hdmi_unlocked(void) {
 
 void uvc_on_ep7_cmd_complete(void) {
     if (switch_to_nosig && stream_active) {
-        uint16_t w = (uvc_state.frame_index == 2u) ? 1280u : 1920u;
-        uint16_t h = (uvc_state.frame_index == 2u) ? 720u  : 1080u;
+        uint16_t w, h;
+        uvc_get_frame_dims(uvc_state.frame_index, &w, &h);
         switch_to_nosig = 0u;
         if (hdmirx_is_locked()) {
             nosig_invalidate_sram();

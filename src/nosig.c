@@ -192,12 +192,24 @@ void nosig_stream_start(uint16_t width, uint16_t height) {
         ns_text_y1 = 552u;
         ns_ind_y0  = 576u;
         ns_ind_y1  = 588u;
-    } else {
+    } else if (width == 1280u) {
         ns_scale   = 8u;
         ns_text_y0 = 308u;
         ns_text_y1 = 364u;
         ns_ind_y0  = 384u;
         ns_ind_y1  = 392u;
+    } else if (width == 1024u) {
+        ns_scale   = 6u;
+        ns_text_y0 = 342u;
+        ns_text_y1 = 384u;
+        ns_ind_y0  = 402u;
+        ns_ind_y1  = 408u;
+    } else {
+        ns_scale   = 4u;
+        ns_text_y0 = 212u;
+        ns_text_y1 = 240u;
+        ns_ind_y0  = 252u;
+        ns_ind_y1  = 256u;
     }
 
     /* Ensure hardware video packetizer is off while CPU owns DWC3 SRAM */

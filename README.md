@@ -15,8 +15,9 @@ Open-source 8051 C firmware and hardware register reference for MacroSilicon / U
 - **Supported UVC Modes & Hardware Scaling**:
   - `1920×1080` @ `60` / `50` / `30` fps (verified `60.01 fps`, 248 MB/s)
   - `1280×720` @ `120` / `60` / `50` / `30` fps (verified `119.99 fps` & `59.99 fps`)
-  - Automatic hardware pre-scaler (downscale, e.g. `4K30` / `1440p60` → `1080p`, `1080p` → `720p120`) and post-scaler (upscale, e.g. `480p` / `720p` → `1080p60`), updated live on HDMI resolution changes.
-- **UVC 1.10 Processing Unit Controls**: Live hardware Brightness (`-128..127`), Contrast (`0..255`), Saturation (`0..255`), and Hue (`-128..127`) via standard V4L2/OBS/UVC controls, with automatic per-stage bypass (`0xF6BE`/`0xF6BF`) preserving bit-exact full-range passthrough when neutral.
+  - `1024×768` @ `60` / `30` fps and `640×480` @ `60` / `30` fps (native 4:3 YUY2 modes)
+  - Automatic hardware pre-scaler (downscale, e.g. `4K30` / `1440p60` → `1080p`, `1080p` → `720p120`) and post-scaler (upscale, e.g. `480p` / `720p` → `1080p60`), with hardware aspect-ratio pillarboxing/letterboxing (`0xF62E`/`0xF646` inside `0xF63A`) and live stretch toggle via UVC Backlight Compensation (`0` = Stretch, `1` = Pillarbox/Letterbox).
+- **UVC 1.10 Processing Unit Controls**: Live hardware Brightness (`-128..127`), Contrast (`0..255`), Saturation (`0..255`), Hue (`-128..127`), and Backlight Compensation (`0..1` = Stretch / Aspect-Ratio Pillarbox) via standard V4L2/OBS/UVC controls, with automatic per-stage BCSH bypass (`0xF6BE`/`0xF6BF`) preserving bit-exact full-range passthrough when neutral.
 - **Native Low-Latency Tuning & Exact Frame-Rate Matching Out of the Box**:
   - Single-buffer SDRAM FRC mode (`0xF596=0x00, 0xF589=0x0F`, saving ~17 ms end-to-end latency)
   - Sharpening and luma/chroma range-lift bypassed (`0xF6B0=0x00, 0xF6BE=0x11, 0xF6BF=0x11` when neutral)

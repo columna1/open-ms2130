@@ -20,6 +20,7 @@
 
 /* UVC 1.10 Processing Unit (Unit ID 3) control selectors */
 #define UVC_PU_UNIT_ID        3u
+#define UVC_PU_BACKLIGHT_COMP 0x01u /* 0 = Stretch, 1 = Aspect-Ratio Pillarbox/Letterbox */
 #define UVC_PU_BRIGHTNESS     0x02u
 #define UVC_PU_CONTRAST       0x03u
 #define UVC_PU_HUE            0x06u
@@ -31,12 +32,14 @@
 #define UVC_IVAL_30FPS        333333uL
 #define UVC_FRAME_1080P_SIZE  4147200uL /* 1920 * 1080 * 2 */
 #define UVC_FRAME_720P_SIZE   1843200uL /* 1280 * 720 * 2 */
+#define UVC_FRAME_1024_SIZE   1572864uL /* 1024 * 768 * 2 */
+#define UVC_FRAME_640_SIZE    614400uL  /* 640 * 480 * 2 */
 #define UVC_MAX_PAYLOAD_SIZE  30720uL   /* 30 KB (0x7800 ping-pong half) */
 #define UVC_HDR_DEFAULT       0x00008C0CuL /* 12-byte UVC payload header */
 
 /* USB 3.0 & USB 2.0 Config Descriptor total lengths (UVC IF 0..1 + UAC IF 2..3 + HID IF 4) */
-#define UVC_CFG_SS_LEN 348u
-#define UVC_CFG_HS_LEN 336u
+#define UVC_CFG_SS_LEN 416u
+#define UVC_CFG_HS_LEN 404u
 
 extern const __code uint8_t uvc_desc_config_ss[UVC_CFG_SS_LEN];
 extern const __code uint8_t uvc_desc_config_hs[UVC_CFG_HS_LEN];

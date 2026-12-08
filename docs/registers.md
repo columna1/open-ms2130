@@ -115,7 +115,7 @@ Autonomously streams UVC-headered 30 KB Bulk payloads from `0xF6xx` directly int
   * `0xF620`: bit 0 = timing latch (self-clears to `0x00` on output VSYNC)
   * `0xF622`–`0xF623`: `htot` (LE; `2370` @ 160 MHz = 60.01 Hz / 67.51 kHz line rate matching 1080p60; `1778` @ 160 MHz = 119.99 Hz for 720p120; `1778` @ 80 MHz = 59.99 Hz for 720p60)
   * `0xF624`–`0xF625`: `vtot` (LE; `1125` for 1080p, `750` for 720p)
-  * `0xF62E`–`0xF651`: 3 identical 12-byte active window blocks (`hde_start >= 96` required for SDRAM line prefetch)
+  * `0xF62E`–`0xF651`: 3 active window blocks (`0xF62E` Win 0, `0xF63A` Win 1, `0xF646` Win 2; `hde_start >= 96` required for SDRAM line prefetch). Win 1 defines the full UVC output frame (`out_w × out_h`); Win 0 & Win 2 define the centered active video window (`disp_w × disp_h`, matching `0xF660`–`0xF663`) with pure black hardware pillarbox/letterbox borders outside Win 0/2.
 * **Post-scaler (SDRAM → UVC output):**
   * `0xF65B`–`0xF65C`: H upscale ratio (`(mem_w << 12) / out_w`, LE; `0x1000` = 1:1)
   * `0xF65D`–`0xF65E`: V upscale ratio (`(mem_h << 12) / out_h`, LE; `0x1000` = 1:1)

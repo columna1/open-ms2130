@@ -33,8 +33,8 @@ Planned features, compatibility work, and improvements over stock MS2130 firmwar
   - Reads the exact VSYNC-to-VSYNC HDMI input period (`0xE160`, 24 MHz ticks) and runs a fast single-division incremental 2D `(htot, vtot, 0xF006)` search to lock output cadence within ~1–20 ppm across 23.976/24/29.97/30/40/50/59.94/60/119.88/120 Hz (including 2:1 / 1:2 harmonics).
 - [ ] **Idle Power & Thermal Reduction**
   - MS2130 sticks run hot even when idle. Gate off unused video clocks, SDRAM, and HDMI analog PHY (`0xFC01`) when no UVC/UAC stream is active, waking cleanly on stream start.
-- [ ] **Aspect-Ratio-Preserving 4:3 Pillarbox Mode**
-  - Prevent 4:3 retro consoles and BIOS screens (`640×480`, `800×600`, `1024×768`) from stretching to 16:9 by adjusting the active window / scaler (or exposing native 4:3 UVC modes).
+- [x] **Aspect-Ratio-Preserving 4:3 Pillarbox Mode**
+  - Hardware pillarboxing/letterboxing via centered active windows (`0xF62E`/`0xF646` inside full `0xF63A` UVC frame) so 4:3, 5:4, and 16:10 inputs (`640×480`, `800×600`, `1024×768`, `1280×800`, `1280×1024`, `1440×900`) preserve exact square pixels without stretching, plus a live UVC `Backlight Compensation` toggle (`0` = Stretch, `1` = Pillarbox/Letterbox) and native 4:3 UVC modes (`1024×768@60/30` and `640×480@60/30`).
 - [ ] **Smart Diagnostic Status Screens (`OUT OF RANGE` / `HDCP`)**
   - Extend the DWC3 SRAM status renderer beyond `NO SIGNAL` to detect and clearly display `OUT OF RANGE` or `HDCP BLOCKED` instead of a confusing black screen.
 - [ ] **Live EDID Upload & Preset Switching over HID (No Reflashing)**

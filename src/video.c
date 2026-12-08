@@ -160,16 +160,74 @@ void video_set_input_colorspace(uint8_t cs) {
     REG_VID_ROUTE9 = (uint8_t)((REG_VID_ROUTE9 & (uint8_t)~0x0Fu) | 0x04u | mode);
 }
 
+static __xdata uint8_t  aspect_pillarbox = 1;
+static __xdata uint32_t sc_lhs;
+static __xdata uint32_t sc_rhs;
+
+static void video_write_active_windows(uint16_t out_w, uint16_t out_h,
+                                       uint16_t disp_w, uint16_t disp_h) {
+    uint16_t hde_start = 96u;
+    uint16_t vde_start = 20u;
+    uint16_t pad_x = ((out_w - disp_w) >> 1) & (uint16_t)~1u;
+    uint16_t pad_y = (out_h - disp_h) >> 1;
+    uint16_t x0 = hde_start + pad_x;
+    uint16_t x1 = x0 + disp_w;
+    uint16_t y0 = vde_start + pad_y;
+    uint16_t y1 = y0 + disp_h;
+
+    /* Window 0 (0xF62E) & Window 2 (0xF646): centered active image window */
+    write_u16le(REG_TG_WIN0 + 0u,  x0);
+    write_u16le(REG_TG_WIN0 + 2u,  x1);
+    write_u16le(REG_TG_WIN0 + 4u,  y0);
+    write_u16le(REG_TG_WIN0 + 6u,  y1);
+    write_u16le(REG_TG_WIN0 + 8u,  y0);
+    write_u16le(REG_TG_WIN0 + 10u, y1);
+
+    write_u16le(REG_TG_WIN0 + 24u, x0);
+    write_u16le(REG_TG_WIN0 + 26u, x1);
+    write_u16le(REG_TG_WIN0 + 28u, y0);
+    write_u16le(REG_TG_WIN0 + 30u, y1);
+    write_u16le(REG_TG_WIN0 + 32u, y0);
+    write_u16le(REG_TG_WIN0 + 34u, y1);
+
+    /* Window 1 (0xF63A): full UVC output frame window (black outside Win 0/2) */
+    write_u16le(REG_TG_WIN0 + 12u, hde_start);
+    write_u16le(REG_TG_WIN0 + 14u, hde_start + out_w);
+    write_u16le(REG_TG_WIN0 + 16u, vde_start);
+    write_u16le(REG_TG_WIN0 + 18u, vde_start + out_h);
+    write_u16le(REG_TG_WIN0 + 20u, vde_start);
+    write_u16le(REG_TG_WIN0 + 22u, vde_start + out_h);
+}
+
 static void video_configure_scaler(uint16_t out_w, uint16_t out_h) {
     uint16_t in_w = out_w;
     uint16_t in_h = out_h;
+    uint16_t disp_w = out_w;
+    uint16_t disp_h = out_h;
     uint16_t mem_w, mem_h;
     uint16_t pre_h = 0x1000u, pre_v = 0x1000u;
     uint16_t post_h = 0x1000u, post_v = 0x1000u;
 
     if (hdmirx_get_input_size(&in_w, &in_h)) {
-        mem_w = (in_w < out_w) ? in_w : out_w;
-        mem_h = (in_h < out_h) ? in_h : out_h;
+        if (aspect_pillarbox) {
+            sc_lhs = (uint32_t)in_w * (uint32_t)out_h;
+            sc_rhs = (uint32_t)out_w * (uint32_t)in_h;
+            if (sc_lhs < sc_rhs) {
+                /* Pillarbox (e.g. 4:3 / 5:4 / 16:10 inside 16:9) */
+                disp_w = (uint16_t)((sc_lhs + (uint32_t)(in_h >> 1)) / (uint32_t)in_h);
+                disp_w &= (uint16_t)~1u;
+                if (disp_w > out_w || (out_w - disp_w) <= 4u) disp_w = out_w;
+                if (disp_w < 64u) disp_w = 64u;
+            } else if (sc_lhs > sc_rhs) {
+                /* Letterbox (e.g. 16:9 inside 4:3) */
+                disp_h = (uint16_t)((sc_rhs + (uint32_t)(in_w >> 1)) / (uint32_t)in_w);
+                disp_h &= (uint16_t)~1u;
+                if (disp_h > out_h || (out_h - disp_h) <= 4u) disp_h = out_h;
+                if (disp_h < 64u) disp_h = 64u;
+            }
+        }
+        mem_w = (in_w < disp_w) ? in_w : disp_w;
+        mem_h = (in_h < disp_h) ? in_h : disp_h;
         /* Wide-input (> 1920 px, 0xF038 bit 5): cap SDRAM line width to in_w / 2
          * (pre_h >= 2.0x) to stay within the MS2130 pre-scaler/SDRAM write rate
          * (e.g. 2560x1440@60 -> 1280x1080 in SDRAM -> 1920x1080 out; 4K30 -> 1920x1080). */
@@ -179,8 +237,8 @@ static void video_configure_scaler(uint16_t out_w, uint16_t out_h) {
         }
         if (in_w > mem_w) pre_h = (uint16_t)(((uint32_t)in_w << 12) / mem_w);
         if (in_h > mem_h) pre_v = (uint16_t)(((uint32_t)in_h << 12) / mem_h);
-        if (mem_w < out_w) post_h = (uint16_t)(((uint32_t)mem_w << 12) / out_w);
-        if (mem_h < out_h) post_v = (uint16_t)(((uint32_t)mem_h << 12) / out_h);
+        if (mem_w < disp_w) post_h = (uint16_t)(((uint32_t)mem_w << 12) / disp_w);
+        if (mem_h < disp_h) post_v = (uint16_t)(((uint32_t)mem_h << 12) / disp_h);
     } else {
         mem_w = out_w;
         mem_h = out_h;
@@ -223,13 +281,16 @@ static void video_configure_scaler(uint16_t out_w, uint16_t out_h) {
     XREG(0xF614) = 0x0C;
     XREG(0xF615) = 0x03;
 
-    /* Post-scaler (SDRAM -> UVC output) */
+    /* Post-scaler (SDRAM -> centered disp_w x disp_h active window) */
     XREG(0xF65A) = 0x00;
     write_u16le(REG_POSTSCALE_H_RATIO, post_h);
     write_u16le(REG_POSTSCALE_V_RATIO, post_v);
     XREG(0xF65F) = 0x06;
-    write_u16le(REG_POSTSCALE_OUT_W, out_w);
-    write_u16le(REG_POSTSCALE_OUT_H, out_h);
+    write_u16le(REG_POSTSCALE_OUT_W, disp_w);
+    write_u16le(REG_POSTSCALE_OUT_H, disp_h);
+
+    /* Active display windows (Win 0/2 = centered image, Win 1 = full UVC frame) */
+    video_write_active_windows(out_w, out_h, disp_w, disp_h);
 
     /* SDRAM FRC stride = mem_w / 2 in 32-bit words */
     write_u16le(0xF597, mem_w >> 1);
@@ -237,8 +298,15 @@ static void video_configure_scaler(uint16_t out_w, uint16_t out_h) {
 }
 
 void video_update_scaler(void) {
+    if (cur_out_w == 0u || cur_out_h == 0u) return;
     video_configure_scaler(cur_out_w, cur_out_h);
+    XREG(REG_TG_LATCH_ADDR) = 0x01;
     XREG(REG_VID_LATCH) = 0x01;
+}
+
+void video_set_pillarbox(uint8_t enabled) {
+    aspect_pillarbox = enabled ? 1u : 0u;
+    video_update_scaler();
 }
 
 /* Working XDATA temporaries & cache for 1-division incremental frame-rate search */
@@ -274,10 +342,14 @@ static void video_compute_matched_timing(uint16_t width, uint16_t height, uint8_
     if (match_tmp == 0uL) {
         if (width == 1920u) {
             match_f006 = 0x02u; match_htot = 2370u; match_vtot = 1125u;
-        } else if (is_120hz) {
+        } else if (width == 1280u && is_120hz) {
             match_f006 = 0x02u; match_htot = 1778u; match_vtot = 750u;
-        } else {
+        } else if (width == 1280u) {
             match_f006 = 0x05u; match_htot = 1778u; match_vtot = 750u;
+        } else if (width == 1024u) {
+            match_f006 = 0x05u; match_htot = 1666u; match_vtot = 800u;
+        } else {
+            match_f006 = 0x05u; match_htot = 2540u; match_vtot = 525u;
         }
         return;
     }
@@ -298,8 +370,14 @@ static void video_compute_matched_timing(uint16_t width, uint16_t height, uint8_
         match_tmp <<= 1;
     }
 
-    /* 0xF006: 2 -> div 3 (160 MHz), 5 -> div 6 (80 MHz for 720p60 or < ~36 Hz 1080p) */
-    match_f006 = ((width < 1920u && !is_120hz) || (match_tmp > 660000uL)) ? 0x05u : 0x02u;
+    /* 0xF006: 2 -> div 3 (160 MHz), 5 -> div 6 (80 MHz), 11 -> div 12 (40 MHz for 640x480@30) */
+    if (width < 1024u && match_tmp > 660000uL) {
+        match_f006 = 0x0Bu;
+    } else if ((width < 1920u && !is_120hz) || (match_tmp > 660000uL)) {
+        match_f006 = 0x05u;
+    } else {
+        match_f006 = 0x02u;
+    }
     div = (uint8_t)(match_f006 + 1u);
 
     match_num = match_tmp * 20uL;
@@ -367,11 +445,6 @@ void video_update_framerate(void) {
  * Configure Output Timing Generator (0xF600..0xF6EF) and Pre/Post Scalers.
  */
 static void video_timing_configure(uint16_t width, uint16_t height, uint8_t is_120hz) {
-    uint16_t hde_start = 96u;
-    uint16_t hde_end   = hde_start + width;
-    uint16_t vde_start = 20u;
-    uint16_t vde_end   = vde_start + height;
-
     cur_out_w = width;
     cur_out_h = height;
     cur_is_120hz = is_120hz;
@@ -382,7 +455,7 @@ static void video_timing_configure(uint16_t width, uint16_t height, uint8_t is_1
     cur_vtot = match_vtot;
     XREG(0xF006) = cur_f006;
 
-    /* Pre/post scaler & FRC stride */
+    /* Pre/post scaler, active windows (pillarbox/letterbox), & FRC stride */
     video_configure_scaler(width, height);
 
     /* Timing generator totals & sync widths (0xF621..0xF629) */
@@ -391,17 +464,6 @@ static void video_timing_configure(uint16_t width, uint16_t height, uint8_t is_1
     write_u16le(REG_TG_VTOT, cur_vtot);
     write_u16le(REG_TG_HSYNC_W, 44u);
     write_u16le(REG_TG_VSYNC_W, 5u);
-
-    /* Active windows: all 3 identical blocks (0xF62E, 0xF63A, 0xF646) */
-    for (uint8_t b = 0; b < 3u; b++) {
-        uint16_t base = REG_TG_WIN0 + (uint16_t)(b * 12u);
-        write_u16le(base + 0u,  hde_start);
-        write_u16le(base + 2u,  hde_end);
-        write_u16le(base + 4u,  vde_start);
-        write_u16le(base + 6u,  vde_end);
-        write_u16le(base + 8u,  vde_start);
-        write_u16le(base + 10u, vde_end);
-    }
 
     /* Output formatter YUY2 defaults */
     XREG(0xF669) = 0x80;
@@ -521,6 +583,7 @@ void video_init(void) {
     bcsh_contrast   = 0x80u;
     bcsh_saturation = 0x80u;
     bcsh_hue        = 0;
+    aspect_pillarbox = 1u;
 
     /* 1. Bring up PLL2 (video/SDRAM clock) and VPLL */
     video_pll2_init();

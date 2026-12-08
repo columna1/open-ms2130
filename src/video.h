@@ -27,6 +27,9 @@ void video_update_framerate(void);
 /* Apply hardware BCSH (Brightness, Contrast, Saturation, Hue) registers */
 void video_set_bcsh(int8_t brightness, uint8_t contrast, uint8_t saturation, int8_t hue);
 
+/* Toggle aspect-ratio-preserving pillarbox/letterbox (1) vs stretch-to-fill (0) */
+void video_set_pillarbox(uint8_t enabled);
+
 /* Configure MS2130 input color-space converter (HDMI_CS_RGB / YCBCR422 / YCBCR444 / YCBCR420) */
 void video_set_input_colorspace(uint8_t cs);
 
