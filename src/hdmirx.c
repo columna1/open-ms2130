@@ -2,6 +2,7 @@
 #include "ms2130_regs.h"
 #include "video.h"
 #include "audio.h"
+#include "usb_hid.h"
 
 #define XREG(addr) (*((volatile __xdata uint8_t *)(addr)))
 
@@ -81,6 +82,7 @@ static void dwc_hdmi_mod32(uint16_t addr, uint32_t mask, uint32_t val) {
 
 static void delay_ms_approx(uint8_t ms) {
     while (ms--) {
+        usb_hid_poll();
         for (uint16_t i = 0; i < 4000u; i++) {
             __asm nop __endasm;
         }
@@ -205,13 +207,15 @@ static void hdmirx_phy_tmds_lock(void) {
     dwc_hdmi_write32(0xE800u, 0x00005F00uL);
 }
 
-static __xdata uint8_t hdmi_locked = 0;
+static __xdata uint8_t  hdmi_locked = 0;
+static __xdata uint8_t  hdmi_stable_cnt = 0;
 static __xdata uint16_t hdmi_poll_div = 0;
 static __xdata uint16_t hdmi_last_w = 0;
 static __xdata uint16_t hdmi_last_h = 0;
 
 void hdmirx_init(void) {
     hdmi_locked = 0u;
+    hdmi_stable_cnt = 0u;
     hdmi_poll_div = 0u;
 
     /* 1. Enable HDMI RX clocks & DDC wrapper (stock 0x58AD + 0xA674) */
@@ -272,17 +276,25 @@ void hdmirx_poll(void) {
     uint32_t ckm;
     uint16_t clk_rate;
     uint8_t stable;
+    uint8_t has_5v;
 
     /* Run at ~10 Hz inside main loop so USB polling stays ultra-responsive */
     if (++hdmi_poll_div < 4000u) return;
     hdmi_poll_div = 0u;
 
-    ckm = dwc_hdmi_read32(0xE09Cu); /* HDMI_CKM_RESULT */
-    stable = (uint8_t)((ckm >> 17) & 1u);
+    /* Check video-to-USB bridge watchdog (stock 0x60B4/0xB1B0) */
+    video_watchdog_poll();
+
+    has_5v   = (uint8_t)((dwc_hdmi_read32(0xE000u) >> 24) & 0x0FuL);
+    ckm      = dwc_hdmi_read32(0xE09Cu); /* HDMI_CKM_RESULT */
+    stable   = (uint8_t)((ckm >> 17) & 1u);
     clk_rate = (uint16_t)(ckm & 0xFFFFu);
 
-    if (stable && clk_rate > 800u) {
+    if (has_5v && stable && clk_rate > 800u) {
         if (!hdmi_locked) {
+            /* Debounce 2 consecutive stable polls (~200 ms) before locking PHY on hot-plug */
+            if (++hdmi_stable_cnt < 2u) return;
+            hdmi_stable_cnt = 0u;
             hdmirx_phy_tmds_lock();
             hdmi_locked = 1u;
             hdmi_last_w = 0u;
@@ -307,11 +319,15 @@ void hdmirx_poll(void) {
             audio_poll_rate();
         }
     } else {
+        hdmi_stable_cnt = 0u;
         if (hdmi_locked) {
-            /* No HDMI signal -> fall back to hardware test pattern */
+            /* HDMI signal lost / unplugged -> mute audio & switch cleanly to no-signal pattern */
             hdmi_locked = 0u;
             hdmi_last_w = 0u;
             hdmi_last_h = 0u;
+            audio_on_hdmi_unlock();
+            dwc_hdmi_mod32(0xE090u, 0x30000000uL, 0x20000000uL); /* AVMUTE */
+            video_update_scaler(); /* Restore 1:1 scaler for test pattern */
             XREG(0xF6E9) = 0x01;
             XREG(0xF600) = 0x01;
         }

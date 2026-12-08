@@ -1,5 +1,6 @@
 #include "audio.h"
 #include "dwc3.h"
+#include "usb_hid.h"
 #include "ms2130_regs.h"
 
 #define XREG(addr) (*((volatile __xdata uint8_t *)(addr)))
@@ -30,6 +31,7 @@ static void mod_hdmi32(uint16_t addr, uint32_t mask, uint32_t val) {
 
 static void delay_ms_approx(uint8_t ms) {
     while (ms--) {
+        usb_hid_poll();
         for (uint16_t i = 0; i < 4000u; i++) {
             __asm nop __endasm;
         }
@@ -147,6 +149,11 @@ void audio_on_hdmi_lock(void) {
 
     /* Apply current UAC mute state (stock 0xBA11) */
     audio_set_mute(audio_muted);
+}
+
+void audio_on_hdmi_unlock(void) {
+    /* Mute HDMI RX audio output while no signal so there is no static/noise */
+    mod_hdmi32(0xE260u, 0x000007FEuL, 0x000007FEuL);
 }
 
 void audio_poll_rate(void) {

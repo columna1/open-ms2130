@@ -170,15 +170,19 @@ void dwc3_ep_isoch_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t binterval) {
     /*
      * Physical EP for Isoch IN EP 0x82 -> phys EP 5.
      * DEPCFG: EPType=1 (Isoch, bits 2:1), MPS=[13:3], FIFONum=2 ([21:17]), BrstSiz=0
-     * p1: XferCompleteEn (8) | XferInProgressEn (9) | XferNotReadyEn (10) | EPCmdCmpltEn (13)
+     * p1: XferCompleteEn (8) | XferNotReadyEn (10) | EPCmdCmpltEn (13)
      *   | bInterval_m1 ([23:16]) | USB EP num ([29:25])
+     * Note: XferInProgressEn (bit 9) is intentionally NOT enabled because the
+     * hardware audio packetizer manages the circular TRB ring autonomously;
+     * enabling bit 9 generates 1000 events/sec and risks overflowing the 64-entry
+     * DWC3 Event Buffer during HDMI hot-plug PHY lock delays.
      */
     uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
     uint8_t binterval_m1 = (binterval > 0u) ? (uint8_t)(binterval - 1u) : 0u;
     uint32_t p0 = (1uL << 1)
                 | ((uint32_t)mps << 3)
                 | (2uL << 17);
-    uint32_t p1 = (1uL << 8) | (1uL << 9) | (1uL << 10) | (1uL << 13)
+    uint32_t p1 = (1uL << 8) | (1uL << 10) | (1uL << 13)
                 | ((uint32_t)binterval_m1 << 16)
                 | ((uint32_t)phys_ep << 25);
     uint32_t dalepena;

@@ -106,6 +106,7 @@ static void video_vpll_set(uint8_t post_div_idx) {
 static __xdata uint16_t cur_out_w = 1920u;
 static __xdata uint16_t cur_out_h = 1080u;
 static __xdata uint8_t  cur_is_120hz = 0u;
+static __xdata uint8_t  video_streaming = 0u;
 
 static void video_configure_scaler(uint16_t out_w, uint16_t out_h) {
     uint16_t in_w = out_w;
@@ -330,6 +331,7 @@ static void video_sdram_frc_init(void) {
 
 void video_init(void) {
     current_vpll_div = 0xFF;
+    video_streaming = 0u;
 
     /* 1. Bring up PLL2 (video/SDRAM clock) and VPLL */
     video_pll2_init();
@@ -371,6 +373,19 @@ void video_init(void) {
     video_timing_configure(1920u, 1080u, 0u);
 }
 
+void video_watchdog_poll(void) {
+    /* Stock 0x60B4..0x60E3: while streaming, 0xF620 bit 0 must self-clear on each
+     * output VSYNC. If it stayed set since the last poll (~100 ms), the video-to-USB
+     * bridge FIFO stalled (e.g. during HDMI hot-unplug) -> pulse bridge reset (0xB1B0). */
+    if (!video_streaming) return;
+    if (XREG(0xF620) & 0x01u) {
+        video_bridge_reset();
+        delay_loops(500);
+        video_bridge_enable();
+    }
+    XREG(0xF620) = 0x01;
+}
+
 void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval_100ns) {
     uint8_t is_120hz = (width == 1280u && frame_interval_100ns <= 100000uL) ? 1u : 0u;
 
@@ -406,11 +421,13 @@ void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval
     dwc3_ep_bulk_in_prepare_hw_ring();
 
     /* 4. Enable hardware packetizer & immediately kick DWC3 DEPSTRTXFER back-to-back */
+    video_streaming = 1u;
     XREG(0xF120) = 0x89;
     dwc3_ep_bulk_in_kick_hw_ring(3u);
 }
 
 void video_stream_stop(void) {
+    video_streaming = 0u;
     XREG(0xF120) = 0x80; /* Stop hardware video packetizer */
     video_bridge_reset(); /* Flush video-to-USB bridge FIFO */
     dwc3_ep_bulk_in_stop(3u);
