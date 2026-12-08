@@ -17,9 +17,59 @@
  *      reentrancy hazards on the 8051 SFR-to-AXI register bridges).
  */
 
+/*
+ * SDCC's stock crtxinit (__mcs51_genXINIT) copies initialized __xdata variables
+ * with `movx @r0`, using P2 as the high address byte. The MS2130 8051 core does
+ * NOT page `movx @Ri` through P2 (P2 is a real GPIO port here, P2.2 = SPI CS), so
+ * the copy lands in XDATA page 0 (0x00xx) and every initialized __xdata variable
+ * (XISEG, 0x1000+) starts out as power-on garbage. Redo the copy with 16-bit
+ * `movx @dptr` before anything else runs. Verify with `ms2130_reg dump 140C 7C`
+ * vs the XINIT bytes in the .ihx (see docs/DEVELOPMENT.md).
+ */
+static void xinit_fixup(void) __naked {
+    __asm
+        mov     r6,#<l_XINIT
+        mov     r7,#>l_XINIT
+        mov     a,r6
+        orl     a,r7
+        jz      00003$
+        mov     r0,#<s_XINIT
+        mov     r1,#>s_XINIT
+        mov     r2,#<s_XISEG
+        mov     r3,#>s_XISEG
+00001$:
+        mov     dpl,r0
+        mov     dph,r1
+        clr     a
+        movc    a,@a+dptr
+        inc     dptr
+        mov     r0,dpl
+        mov     r1,dph
+        mov     dpl,r2
+        mov     dph,r3
+        movx    @dptr,a
+        inc     dptr
+        mov     r2,dpl
+        mov     r3,dph
+        mov     a,r6
+        jnz     00002$
+        dec     r7
+00002$:
+        dec     r6
+        mov     a,r6
+        orl     a,r7
+        jnz     00001$
+00003$:
+        ret
+    __endasm;
+}
+
 void main(void) {
     /* Keep interrupts masked; DWC3 events are polled cleanly in the main loop */
     IE = 0x00;
+
+    /* Must run first: initialize XISEG (see xinit_fixup) */
+    xinit_fixup();
 
     /* Early GPIO defaults */
     P2_0 = 1;
