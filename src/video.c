@@ -819,6 +819,38 @@ void video_init(void) {
     video_timing_configure(1920u, 1080u, 0u);
 }
 
+/*
+ * Packetizer flush after a stop. A stop leaves part of the last frame inside 0xF120 (after
+ * MJPEG typically BUF1 = 0x6xxx bytes, a JPEG fragment), and the next stream sent it ahead
+ * of its first frame: an MJPEG frame with a stale SOI + partial scan in front (silently
+ * corrupt), or a YUY2 frame flagged as an error / short (10/24 restarts across format and
+ * size changes). Holding the USB-side reset (0xF12A = 0x80) with 0xF120 running and the
+ * bridge in reset clears it (0/48). It is non-blocking: video_stream_stop() starts it, the
+ * ~10 Hz watchdog tick or the next stream start (live or NO SIGNAL) ends it. Do not wait for
+ * VSYNC here: 0xF620 never clears while the bridge is in reset, and a ~1 s busy wait in the
+ * stop path starved EP0 (HID control transfers timed out).
+ */
+__xdata uint8_t vid_dbg_flush_ms = 20u;   /* minimum hold when a start ends the flush early */
+__xdata uint8_t vid_dbg_flushes = 0u;     /* flushes started (wrap-around) */
+static __xdata uint8_t pkt_flush_ticks = 0u;
+
+static void video_pkt_flush_begin(void) {
+    XREG(REG_VID_PKT_CTRL) = VID_PKT_RUN;
+    XREG(REG_VID_PKT_MODE) = 0x80u;
+    pkt_flush_ticks = 2u; /* 100..200 ms at the watchdog tick */
+    vid_dbg_flushes++;
+}
+
+void video_pkt_flush_end(void) {
+    uint8_t ms;
+    if (!pkt_flush_ticks) return;
+    /* A stream restarted right away: hold the reset a little longer (~1 ms per step) */
+    for (ms = vid_dbg_flush_ms; ms; ms--) delay_loops(450);
+    pkt_flush_ticks = 0u;
+    XREG(REG_VID_PKT_MODE) = 0x00u;
+    XREG(REG_VID_PKT_CTRL) = VID_PKT_STOP;
+}
+
 static __xdata uint32_t wd_last_sig = 0xFFFFFFFFuL;
 static __xdata uint8_t  wd_stall_cnt = 0u;
 static __xdata uint8_t  wd_good_cnt = 0u;
@@ -868,6 +900,10 @@ void video_watchdog_poll(void) {
      * stages (see video_wd_escalate). The escalation phase is only reset after
      * sustained progress, so a phase-0 pulse that does not help escalates to phase 1. */
     if (!video_streaming) {
+        if (pkt_flush_ticks && --pkt_flush_ticks == 0u) {
+            XREG(REG_VID_PKT_MODE) = 0x00u;
+            XREG(REG_VID_PKT_CTRL) = VID_PKT_STOP;
+        }
         wd_stall_cnt = 0u;
         wd_good_cnt = 0u;
         wd_recover_phase = 0u;
@@ -944,6 +980,7 @@ __xdata uint8_t vid_dbg_start_cnt[2] = {0u, 0u}; /* starts at TRB0 / TRB1 (wrap-
 
 void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval_100ns, uint8_t is_mjpeg) {
     uint8_t is_120hz = (!is_mjpeg && width == 1280u && frame_interval_100ns <= 100000uL) ? 1u : 0u;
+    video_pkt_flush_end();
     video_aborted = 0u;
     wd_stall_cnt = 0u;
     wd_f12a_pulse = 0u;
@@ -1023,6 +1060,7 @@ void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval
 }
 
 void video_stream_stop(void) {
+    uint8_t was_live = video_streaming;
     video_streaming = 0u;
     video_aborted = 1u;
     wd_stall_cnt = 0u;
@@ -1035,6 +1073,7 @@ void video_stream_stop(void) {
     XREG(0xF04C) &= (uint8_t)~0x02u;
     video_bridge_reset(); /* Flush video-to-USB bridge FIFO */
     dwc3_ep_bulk_in_stop(DWC3_EP_BULK_IN_NUM);
+    if (was_live) video_pkt_flush_begin(); /* EP 7 is ending: nothing reaches the host */
 }
 
 /* --- MJPEG bitrate telemetry (sampled at ~10 Hz from hdmirx_poll) --- */

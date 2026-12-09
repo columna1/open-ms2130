@@ -106,6 +106,8 @@ Watchdog debug variables in `src/video.c` (find addresses with `grep wd_dbg buil
 - `wd_dbg_pulse_cnt` / `wd_dbg_rearm_cnt` / `wd_dbg_vsync_cnt`: wrap-around counts of phase-0 `0xF12A` pulses, phase-1 full EP7/`0xF120` re-arms, and `0xF620` VSYNC-stall bridge resets. Read them before and after a stress run.
 - `wd_dbg_force`: write `1` (force a phase-0 pulse) or `2` (force a phase-1 full re-arm) with `ms2130_reg write <addr> 02` to exercise recovery paths on demand during a live stream.
 - `vid_dbg_start_trb` / `vid_dbg_start_cnt[2]`: DWC3 TRB chosen by the last `video_stream_start()` and how many starts used TRB0/TRB1 (packetizer phase alignment).
+- `vid_dbg_flushes`: post-stop packetizer flushes started (see `0xF12A` in registers.md). `vid_dbg_flush_ms` (default 20): minimum hold when a stream start ends a flush early; writable for experiments.
+- `hdmi_dbg_avi_q` / `hdmi_dbg_avi_vic`: AVI RGB quantization bits (`0xFF` = DVI) and VIC that select the CSC input range (`hdmirx_rgb_full_range()`: explicit Q wins, else VIC > 1 = limited CE timing, VIC 0/1 and DVI = full). Also in status page 13 / `open-ms2130-ctl`.
 - `dwc3_dbg_cmd_timeouts` / `dwc3_dbg_to_ep` / `dwc3_dbg_to_cmd`: DEPCMDs whose CmdAct never cleared within 50000 polls (each one blocks the main loop, EP0 and HID for ~1 s). `dwc3_dbg_max_*`: slowest completed command.
 - `aud_dbg_end_timeouts`: EP 5 async End Transfers whose EPCMDCMPLT never arrived (cleared by `audio_watchdog_poll()` after ~500 ms).
 
