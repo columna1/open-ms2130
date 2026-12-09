@@ -138,7 +138,7 @@ You can test register hypotheses (e.g. VPLL dividers, `0xF039` CSC bits, `0xF6E9
 v4l2-ctl -d /dev/video0 --list-formats-ext
 v4l2-ctl -d /dev/video0 --list-ctrls
 ```
-Verify both `YUYV` and `MJPG` enumerate at `1920×1080`, `1280×720`, `1024×768`, and `640×480`, and Processing Unit controls (`brightness`, `contrast`, `saturation`, `hue`, `backlight_compensation`) are present.
+Verify both `YUYV` and `MJPG` enumerate the 11 sizes (`1920×1080` … `640×480`; 111 intervals at SuperSpeed, 84 at High-Speed), and Processing Unit controls (`brightness`, `contrast`, `saturation`, `hue`, `backlight_compensation`) are present.
 
 ### 2. Verify Steady-State FPS, Payload Size & Zero Errors
 ```bash
@@ -148,6 +148,8 @@ v4l2-ctl -d /dev/video0 --stream-mmap=4 --stream-count=60 --verbose
 Check that:
 - `bytesused` is exact (`4147200` for 1080p YUYV, `1843200` for 720p, `1572864` for 1024×768, `614400` for 640×480).
 - `delta` is stable (`~16.67 ms` @ 60 Hz, `~8.33 ms` @ 120 Hz) with zero `(error` flags.
+
+The whole list in one go (~8 min at SuperSpeed): `tools/uvc_mode_matrix.py /dev/video0 [filter]` streams every listed format × size × rate and checks frame count, measured fps (±3 %), error flags, exact YUY2 sizes and that every JPEG decodes. Run it at both link speeds (`open-ms2130-ctl usb2 on`, replug) after any timing, descriptor or packetizer change. Frame-rate cadence: `tools/pi_kms_pattern.py` `pat counter` (the Pi page-flips a 16-bit counter every vblank) and check the counter steps per captured frame (30 fps from 60 Hz → always +2, no top/bottom mismatch = no tearing).
 
 ### 3. Validate MJPEG Bitstream Integrity (SOI/EOI & Zero Decode Errors)
 Capture 30 MJPEG frames and verify every JPEG frame decodes with zero `ffmpeg` warnings/errors:
@@ -187,7 +189,10 @@ arecord -D plughw:<CARD>,0 -f S16_LE -r 48000 -c 2 -d 5 /tmp/test_audio.wav
 ```
 Check 10 ms chunks (`1920 B` each) for unexpected all-zero silent dropouts or clipping.
 
-### 6. Validate EDID Changes
+### 6. Validate Scaling & Placement
+With the Pi drawing `pat geom` (1-px border + fiducial squares) at each input mode, capture raw YUYV and run `tools/geom_check.py capture.yuv OUT_W OUT_H IN_W IN_H`: `dy`/`dx` are each fiducial edge's error from ideal in output pixels (0 or ±1 rounding for non-integer ratios). Cover 1:1, pre-scaler downscales (`1080p` → `720p` / `640×480`, `4K30` → `1080p`) and post-scaler upscales (`720p` / `1024×768` → `1080p`), and compare patch chroma (`pat patches`) between a 1:1 and a scaled capture.
+
+### 7. Validate EDID Changes
 Whenever editing `edid_256` in `src/hdmirx.c`, dump the 256-byte array and run:
 ```bash
 edid-decode /tmp/edid.bin

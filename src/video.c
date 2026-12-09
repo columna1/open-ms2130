@@ -107,15 +107,17 @@ static void video_vpll_set(uint8_t post_div_idx) {
 }
 
 /*
- * Program output pixel clock divider (0xF006) together with VPLL = 2 * pixel_clk
- * (required by the MS2130 hardware MJPEG encoder & output serializer).
+ * Program output pixel clock divider (0xF006, pclk = 480 MHz / (div + 1)) together with a
+ * VPLL of at least 2 x pclk (the MJPEG encoder & output serializer need it). Stock uses the
+ * same three VPLL settings and leaves VPLL at the slowest one for every slower pixel clock
+ * (measured: 0xF006 up to 0x75 = 4 MHz for 640x480 MJPEG @ 10 fps, D145 = 4).
  */
 static void video_apply_pixel_clock(uint8_t f006_val) {
-    uint8_t vpll_idx = 2u; /* 0x02 (160 MHz) -> VPLL 320 MHz */
-    if (f006_val == 0x05u) {
-        vpll_idx = 3u;     /* 0x05 ( 80 MHz) -> VPLL 160 MHz */
-    } else if (f006_val >= 0x0Bu) {
-        vpll_idx = 4u;     /* 0x0B ( 40 MHz) -> VPLL  80 MHz */
+    uint8_t vpll_idx = 2u;     /* 0x02..0x04 (160..96 MHz) -> VPLL 320 MHz */
+    if (f006_val >= 0x0Bu) {
+        vpll_idx = 4u;         /* <= 40 MHz -> VPLL  80 MHz */
+    } else if (f006_val >= 0x05u) {
+        vpll_idx = 3u;         /* <= 80 MHz -> VPLL 160 MHz */
     }
     if (vpll_idx != current_vpll_div) {
         XREG(0xF006) = 0xF0u; /* hold output clock slow while VPLL relocks */
@@ -185,6 +187,8 @@ static __xdata uint8_t  cur_is_mjpeg = 0u;
 static __xdata uint8_t  cur_f006 = 0x02u;
 static __xdata uint16_t cur_htot = 2370u;
 static __xdata uint16_t cur_vtot = 1125u;
+static __xdata uint32_t cur_ival = 166666uL;  /* committed UVC frame interval (100 ns) */
+static __xdata uint8_t  wd_frame_ticks = 1u;  /* watchdog ticks per output frame (>= 1) */
 static __xdata uint8_t  video_streaming = 0u;
 static __xdata uint8_t  video_aborted = 0u;
 static __xdata int8_t   bcsh_brightness = 0;
@@ -254,8 +258,24 @@ static __xdata uint8_t  aspect_pillarbox = 1;
 static __xdata uint32_t sc_lhs;
 static __xdata uint32_t sc_rhs;
 
+/*
+ * Scaler delay compensation (video_configure_scaler). Measured with a Pi 5 drawing a 1-px
+ * border and fiducial squares: the pre-scaler's filtered modes (0xF601 0x4B/0x53, 0xF609
+ * 0x00/0x24) put the image one output pixel right and one line down, and the post-scaler's
+ * vertical upscale one line down (row 0 black, last line half cut). No phase register was
+ * found (0xF608, 0xF610..0xF617, 0xF65A/0xF65F, 0xF582/0xF58A; 0xF65A bits 5/6 only select
+ * nearest-neighbour); the unfiltered modes (0xF601 0x43, 0xF609 0x03) are exact but alias.
+ *   SC_H_PRE / SC_V_PRE: the pre-scaler writes one extra pixel / line to SDRAM and the image
+ *     window starts one pixel / line early, so the delayed first sample is outside the frame.
+ *   SC_V_POST: the window starts and ends one line early (a window taller than the
+ *     post-scaler output corrupts its second line); only the last line is lost, as before.
+ */
+#define SC_H_PRE  0x01u
+#define SC_V_PRE  0x02u
+#define SC_V_POST 0x04u
+
 static void video_write_active_windows(uint16_t out_w, uint16_t out_h,
-                                       uint16_t disp_w, uint16_t disp_h) {
+                                       uint16_t disp_w, uint16_t disp_h, uint8_t comp) {
     uint16_t hde_start = 96u;
     uint16_t vde_start = 20u;
     uint16_t pad_x = ((out_w - disp_w) >> 1) & (uint16_t)~1u;
@@ -264,6 +284,10 @@ static void video_write_active_windows(uint16_t out_w, uint16_t out_h,
     uint16_t x1 = x0 + disp_w;
     uint16_t y0 = vde_start + pad_y;
     uint16_t y1 = y0 + disp_h;
+
+    if (comp & SC_H_PRE) x0--;
+    if (comp & (SC_V_PRE | SC_V_POST)) y0--;
+    if (comp & SC_V_POST) y1--;
 
     /* Window 0 (0xF62E) & Window 2 (0xF646): centered active image window */
     write_u16le(REG_TG_WIN0 + 0u,  x0);
@@ -297,6 +321,7 @@ static void video_configure_scaler(uint16_t out_w, uint16_t out_h) {
     uint16_t mem_w, mem_h;
     uint16_t pre_h = 0x1000u, pre_v = 0x1000u;
     uint16_t post_h = 0x1000u, post_v = 0x1000u;
+    uint8_t comp = 0u;
 
     if (hdmirx_get_input_size(&in_w, &in_h)) {
         if (aspect_pillarbox) {
@@ -334,6 +359,12 @@ static void video_configure_scaler(uint16_t out_w, uint16_t out_h) {
         mem_h = out_h;
     }
 
+    /* Delay compensation (see video_write_active_windows). The wide-input path (0xF038
+     * bit 5) is exact horizontally (4K -> 1080p measured), so only V is compensated there. */
+    if (pre_v != 0x1000u)       comp |= SC_V_PRE;
+    else if (post_v != 0x1000u) comp |= SC_V_POST;
+    if (pre_h != 0x1000u && in_w <= 1920u) comp |= SC_H_PRE;
+
     /* Wide-input (> 1920 px, e.g. 1440p/4K) or YCbCr 4:2:0 half-clock flag (0xF038 bit 5) */
     if (in_w > 1920u || hdmirx_get_colorspace() == HDMI_CS_YCBCR420) {
         REG_VID_IN_FMT |= 0x20u;
@@ -357,13 +388,13 @@ static void video_configure_scaler(uint16_t out_w, uint16_t out_h) {
         XREG(REG_PRESCALE_H_FILT) = h_filt;
         write_u16le(REG_PRESCALE_H_RATIO, pre_h);
         write_u16le(REG_PRESCALE_IN_W, in_w);
-        write_u16le(REG_PRESCALE_MEM_W, mem_w);
+        write_u16le(REG_PRESCALE_MEM_W, mem_w + ((comp & SC_H_PRE) ? 1u : 0u));
         XREG(0xF608) = 0x11;
         XREG(REG_PRESCALE_V_FILT) = v_filt;
     }
     write_u16le(REG_PRESCALE_V_RATIO, pre_v);
     write_u16le(REG_PRESCALE_IN_H, in_h);
-    write_u16le(REG_PRESCALE_MEM_H, mem_h);
+    write_u16le(REG_PRESCALE_MEM_H, mem_h + ((comp & SC_V_PRE) ? 1u : 0u));
     XREG(0xF610) = 0x0F;
     XREG(0xF611) = 0x5B;
     XREG(0xF612) = 0x03;
@@ -376,13 +407,14 @@ static void video_configure_scaler(uint16_t out_w, uint16_t out_h) {
     write_u16le(REG_POSTSCALE_H_RATIO, post_h);
     write_u16le(REG_POSTSCALE_V_RATIO, post_v);
     XREG(0xF65F) = 0x06;
-    write_u16le(REG_POSTSCALE_OUT_W, disp_w);
-    write_u16le(REG_POSTSCALE_OUT_H, disp_h);
+    write_u16le(REG_POSTSCALE_OUT_W, disp_w + ((comp & SC_H_PRE) ? 1u : 0u));
+    write_u16le(REG_POSTSCALE_OUT_H, disp_h + ((comp & SC_V_PRE) ? 1u : 0u));
 
     /* Active display windows (Win 0/2 = centered image, Win 1 = full UVC frame) */
-    video_write_active_windows(out_w, out_h, disp_w, disp_h);
+    video_write_active_windows(out_w, out_h, disp_w, disp_h, comp);
 
-    /* SDRAM FRC stride = mem_w / 2 in 32-bit words */
+    /* SDRAM FRC stride = stored width / 2 in 32-bit words (1921 x 1081 still fits a buffer) */
+    if (comp & SC_H_PRE) mem_w += 2u;
     write_u16le(0xF597, mem_w >> 1);
     write_u16le(0xF599, mem_w >> 1);
 }
@@ -413,72 +445,80 @@ static __xdata uint16_t match_h_min;
 static __xdata uint16_t match_v_max;
 static __xdata uint16_t match_v;
 static __xdata uint16_t match_h;
+static __xdata uint32_t match_tin;
+static __xdata uint32_t match_treq;
+static __xdata uint32_t match_tout;      /* chosen output frame period, 24 MHz ticks */
 
-static __xdata uint8_t  match_frc_drop;  /* input faster than output (2:1 harmonic) */
+static __xdata uint8_t  match_frc_drop;  /* input faster than output */
 
 static __xdata uint16_t match_cache_w = 0;
 static __xdata uint16_t match_cache_h = 0;
 static __xdata uint8_t  match_cache_120 = 0xFF;
 static __xdata uint32_t match_cache_tin = 0;
+static __xdata uint32_t match_cache_treq = 0;
 
 /*
- * Compute output clock divider (0xF006) and even htot x vtot totals that lock
- * output cadence to the exact measured HDMI input frame period (0xE160, 24 MHz ticks).
- * Uses a single-division incremental 2D search (< 1 ms on 8051) with result caching,
- * achieving ~1-15 ppm accuracy across 23.976/24/29.97/30/40/50/59.94/60/119.88/120 Hz.
+ * Output frame period, pixel clock divider (0xF006) and even htot x vtot.
+ *
+ * Period: the committed UVC frame interval is honoured, locked to the measured HDMI input
+ * period (0xE160, 24 MHz ticks) wherever that is possible, so the cadence has no judder:
+ *   - input not faster than requested (within 10 %): 1:1 with the input (59.94 Hz for a
+ *     60 fps request; a 30 Hz source stays 30 fps rather than repeating frames);
+ *   - input faster: the nearest integer divisor of the input rate if it is within 5 % of
+ *     the request (60 Hz -> 30/20/10 fps, 120 Hz -> 60), else free-running at the requested
+ *     rate (60 Hz -> 50 fps); the FRC drops input frames (0xF58E bit 1) in both cases;
+ *   - 720p YUY2 at 120 fps from a ~60 Hz source: 2:1 (every frame twice);
+ *   - no input measurement: free-running at the requested rate.
+ * Pixel clock: like stock, standard-looking blanking and a slower clock for lower rates
+ * (stock 1080p10 = 2133 x 1125 at 24 MHz), which also spreads a frame over its period
+ * (lower USB burst rate). Never above 160 MHz (0xF006 = 2), at most 256 (0xF006 = 0xFF).
+ * The (htot, vtot) search is a single-division incremental 2D scan (< 1 ms on the 8051),
+ * cached; ~1-15 ppm from the target.
  */
 static void video_compute_matched_timing(uint16_t width, uint16_t height, uint8_t is_120hz) {
     uint8_t div;
 
-    match_tmp = hdmirx_get_frame_ticks();
-    if (match_tmp == 0uL) {
-        match_frc_drop = 0u;
-        if (width == 1920u) {
-            match_f006 = 0x02u; match_htot = 2370u; match_vtot = 1125u;
-        } else if (width == 1280u && is_120hz) {
-            match_f006 = 0x02u; match_htot = 1778u; match_vtot = 750u;
-        } else if (width == 1280u) {
-            match_f006 = 0x05u; match_htot = 1778u; match_vtot = 750u;
-        } else if (width == 1024u) {
-            match_f006 = 0x05u; match_htot = 1666u; match_vtot = 800u;
-        } else {
-            match_f006 = 0x0Bu; match_htot = 1270u; match_vtot = 525u;
-        }
+    match_tin  = hdmirx_get_frame_ticks();
+    match_treq = (cur_ival * 12uL) / 5uL;            /* 100 ns -> 24 MHz ticks */
+    if (width == match_cache_w && height == match_cache_h && is_120hz == match_cache_120
+        && match_tin == match_cache_tin && match_treq == match_cache_treq) {
         return;
     }
+    match_cache_w    = width;
+    match_cache_h    = height;
+    match_cache_120  = is_120hz;
+    match_cache_tin  = match_tin;
+    match_cache_treq = match_treq;
 
-    if (width == match_cache_w && height == match_cache_h
-        && is_120hz == match_cache_120 && match_tmp == match_cache_tin) {
-        return;
-    }
-    match_cache_w   = width;
-    match_cache_h   = height;
-    match_cache_120 = is_120hz;
-    match_cache_tin = match_tmp;
-
-    /* Select exact 1:1, 2:1 (e.g. 60 Hz -> 720p120), or 1:2 (120 Hz -> 1080p60) harmonic */
     match_frc_drop = 0u;
-    if (is_120hz && match_tmp >= 350000uL) {
-        match_tmp >>= 1;
-    } else if (!is_120hz && match_tmp < 320000uL) {
-        match_tmp <<= 1;
+    if (match_tin == 0uL) {
+        match_tmp = match_treq;
+    } else if (is_120hz) {
+        match_tmp = (match_tin >= 350000uL) ? (match_tin >> 1) : match_tin;
+    } else if (match_tin + match_tin / 10uL >= match_treq) {
+        match_tmp = match_tin;
+    } else {
+        match_num = (match_treq + (match_tin >> 1)) / match_tin;   /* nearest n >= 1 */
+        match_tmp = match_num * match_tin;
+        match_num = (match_tmp > match_treq) ? match_tmp - match_treq : match_treq - match_tmp;
+        if (match_num > match_treq / 20uL) match_tmp = match_treq;
         match_frc_drop = 1u;
     }
+    match_tout = match_tmp;
 
-    /* 0xF006: 2 -> div 3 (160 MHz), 5 -> div 6 (80 MHz), 11 -> div 12 (40 MHz for 640x480) */
-    if (width < 1024u) {
-        match_f006 = 0x0Bu;
-    } else if ((width < 1920u && !is_120hz) || (match_tmp > 660000uL)) {
-        match_f006 = 0x05u;
-    } else {
-        match_f006 = 0x02u;
-    }
-    div = (uint8_t)(match_f006 + 1u);
-
-    match_num = match_tmp * 20uL;
-    match_num += (uint32_t)(div >> 1);
-    match_den = (uint32_t)div;
-    match_target_px = match_num / match_den;
+    /* Divider: the slowest clock that still fits ~standard blanking, then fit htot <= cap */
+    match_num = match_tmp * 20uL;                    /* pixels per frame x divider */
+    match_den = (uint32_t)(width + 112u + (width >> 2)) * (uint32_t)(height + 45u);
+    match_den = match_num / match_den;
+    if (match_den < 3uL) match_den = 3uL;
+    if (match_den > 256uL) match_den = 256uL;
+    div = (uint8_t)(match_den - 1uL);                /* 0xF006 value */
+    match_den = (uint32_t)(((width << 1) + 112u > 4094u) ? 4094u : (width << 1) + 112u)
+              * (uint32_t)(height + 100u);
+    while (div < 0xFFu && match_num / ((uint32_t)div + 1uL) > match_den) div++;
+    match_f006 = div;
+    match_den = (uint32_t)div + 1uL;
+    match_target_px = (match_num + (match_den >> 1)) / match_den;
 
     match_h_min    = (uint16_t)(width + 112u);  /* hde_start(96) + width + 16 front porch */
     match_v        = (uint16_t)(height + 24u);  /* vde_start(20) + height + 4 front porch */
@@ -534,6 +574,8 @@ static void video_mjpeg_configure(uint16_t width, uint16_t height);
 static void video_apply_frc_drop(void) {
     if (match_frc_drop) XREG(0xF58E) |= 0x02u;
     else                XREG(0xF58E) &= (uint8_t)~0x02u;
+    /* Watchdog ticks (~10 Hz, but loop-count based: allow 2x) per output frame */
+    wd_frame_ticks = (uint8_t)(match_tout / 1200000uL + 1uL);
 }
 
 void video_update_framerate(void) {
@@ -597,7 +639,9 @@ static void video_timing_configure(uint16_t width, uint16_t height, uint8_t is_1
     write_u16le(REG_TG_HSYNC_W, 44u);
     write_u16le(REG_TG_VSYNC_W, 5u);
 
-    /* Output formatter YUY2 defaults */
+    /* Output formatter fill colour outside the image window (pillar/letterbox bars):
+     * 0xF668 = Y, 0xF669/0xF66A = Cb/Cr. Y 16 = limited-range black (stock leaves 0) */
+    XREG(0xF668) = 0x10;
     XREG(0xF669) = 0x80;
     XREG(0xF66A) = 0x80;
     XREG(0xF66B) = 0x02;
@@ -927,6 +971,7 @@ __xdata uint8_t wd_dbg_vsync_cnt = 0u;  /* 0xF620 VSYNC-stall bridge resets issu
 __xdata uint8_t wd_dbg_force = 0u;      /* 1 = force phase 0, 2 = force phase 1 on next tick */
 
 static __xdata uint8_t  wd_grace = 0u;
+static __xdata uint8_t  wd_vs_div = 0u;
 
 static uint32_t video_pkt_progress(void) {
     /* BUF0's 12-byte UVC header (BFH/PTS/SCR) is re-stamped by 0xF120 every time
@@ -993,6 +1038,10 @@ void video_watchdog_poll(void) {
         video_wd_escalate();
         return;
     }
+    /* The latch is re-armed below and must have cleared by the next check: at low output
+     * rates only check once per output frame period (wd_frame_ticks: 1 at >= 30 fps, 5 at 5) */
+    if (++wd_vs_div < wd_frame_ticks) goto progress;
+    wd_vs_div = 0u;
     if (XREG(REG_TG_LATCH_ADDR) & 0x01u) {
         wd_dbg_vsync_cnt++;
         video_bridge_reset();
@@ -1012,6 +1061,7 @@ void video_watchdog_poll(void) {
     }
     XREG(REG_TG_LATCH_ADDR) = 0x01;
 
+progress:
     sig = video_pkt_progress();
     if (wd_grace) {
         /* A fresh 0xF120 start needs ~300 ms before BUF0 is first refilled; do not
@@ -1023,7 +1073,8 @@ void video_watchdog_poll(void) {
     }
     if (sig == wd_last_sig) {
         wd_good_cnt = 0u;
-        if (++wd_stall_cnt >= 2u) {
+        /* BUF0 is refilled at least every other frame (a small MJPEG frame fits one half) */
+        if (++wd_stall_cnt >= (uint8_t)(wd_frame_ticks << 1)) {
             wd_stall_cnt = 0u;
             video_wd_escalate();
         }
@@ -1043,7 +1094,9 @@ __xdata uint8_t vid_dbg_start_trb = 0u;      /* DWC3 start TRB chosen by the las
 __xdata uint8_t vid_dbg_start_cnt[2] = {0u, 0u}; /* starts at TRB0 / TRB1 (wrap-around) */
 
 void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval_100ns, uint8_t is_mjpeg) {
-    uint8_t is_120hz = (!is_mjpeg && width == 1280u && frame_interval_100ns <= 100000uL) ? 1u : 0u;
+    uint8_t is_120hz = (!is_mjpeg && width == 1280u && height == 720u
+                        && frame_interval_100ns <= 100000uL) ? 1u : 0u;
+    cur_ival = frame_interval_100ns ? frame_interval_100ns : 166666uL;
     video_pkt_flush_end();
     video_power_up();
     video_aborted = 0u;
@@ -1105,7 +1158,8 @@ void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval
     dwc3_mem_write32(DWC3_DMA_VID_BUF1, 0x00008C0CuL);
     wd_last_sig = 0xFFFFFFFFuL;
     wd_good_cnt = 0u;
-    wd_grace = 10u; /* ~1 s at the ~10 Hz watchdog tick */
+    wd_grace = (uint8_t)(10u + 2u * wd_frame_ticks); /* ~1 s at the ~10 Hz tick, + 2 frames */
+    wd_vs_div = 0u;
     dwc3_ep_bulk_in_prepare_hw_ring();
 
     /* 5. The 0xF120 packetizer keeps its BUF0/BUF1 ping-pong position across

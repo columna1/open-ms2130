@@ -199,7 +199,8 @@ static __xdata uint8_t ep5_start_pending = 0;
 static __xdata uint16_t ep5_pending_uframe = 0;
 static __xdata uint8_t setup_pkt[8];
 
-#define HID_STATUS_PROTO_VER    8u
+/* 9: page 3 bFrameIndex numbers the 11-size list (1 = 1920x1080 .. 11 = 640x480, uvc.c) */
+#define HID_STATUS_PROTO_VER    9u
 #define HID_STATUS_NUM_PAGES    15u
 
 /*
@@ -628,8 +629,9 @@ static void ep0_arm_setup(void) {
 
 static void ep0_send_code(const __code uint8_t *src, uint16_t len, uint16_t wLength) {
     if (len > wLength) len = wLength;
-    if (len > DWC3_DMA_EP0_MAXLEN) len = DWC3_DMA_EP0_MAXLEN;
-    /* Copy from CODE to DWC3 DMA RAM in 4-byte LE words */
+    if (len > 2u * DWC3_DMA_EP0_MAXLEN) len = 2u * DWC3_DMA_EP0_MAXLEN;
+    /* Copy from CODE to DWC3 DMA RAM in 4-byte LE words: the first 1 KB to
+     * DWC3_DMA_EP0_DATA, the rest (UVC config descriptors) to DWC3_DMA_EP0_DATA2 */
     uint16_t i = 0;
     while (i < len) {
         uint32_t w = 0;
@@ -637,11 +639,16 @@ static void ep0_send_code(const __code uint8_t *src, uint16_t len, uint16_t wLen
             uint8_t v = (i + b < len) ? src[i + b] : 0u;
             w |= ((uint32_t)v << (b * 8u));
         }
-        dwc3_mem_write32((uint16_t)(DWC3_DMA_EP0_DATA + i), w);
+        if (i < DWC3_DMA_EP0_MAXLEN) dwc3_mem_write32((uint16_t)(DWC3_DMA_EP0_DATA + i), w);
+        else dwc3_mem_write32((uint16_t)(DWC3_DMA_EP0_DATA2 + (i - DWC3_DMA_EP0_MAXLEN)), w);
         i += 4;
     }
     ep0_state = EP0_DATA_IN;
-    dwc3_ep0_start_trb(1, DWC3_DMA_EP0_DATA, len, DWC3_TRBCTL_CONTROL_DATA);
+    if (len > DWC3_DMA_EP0_MAXLEN) {
+        dwc3_ep0_start_data_in_chained((uint16_t)(len - DWC3_DMA_EP0_MAXLEN));
+    } else {
+        dwc3_ep0_start_trb(1, DWC3_DMA_EP0_DATA, len, DWC3_TRBCTL_CONTROL_DATA);
+    }
 }
 
 static void ep0_send_xdata(const __xdata uint8_t *src, uint16_t len, uint16_t wLength) {

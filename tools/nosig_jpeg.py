@@ -39,14 +39,14 @@ def dc_code(cat):
 
 def layout(w, h):
     """Returns dict with geometry in MCU-row / pixel units (all block aligned)."""
-    gp = 16 if w == 1920 else 8                 # glyph pixel size (px), multiple of 8
+    gp = 16 if w >= 1600 else 8                 # glyph pixel size (px), multiple of 8
     text_w = 53 * gp
     text_x0 = ((w - text_w) // 2) & ~7
     rows_per_font_row = gp // 8                 # MCU rows (8 px tall) per glyph row
-    seg_w, gap = (48, 32) if w == 1920 else (32, 16)
+    seg_w, gap = (48, 32) if w >= 1600 else (32, 16)
     ind_w = 4 * seg_w + 3 * gap
     ind_x0 = ((w - ind_w) // 2) & ~15
-    ind_rows = 2 if w == 1920 else 1
+    ind_rows = 2 if w >= 1600 else 1
     mcu_rows = h // 8
     text_rows = 7 * rows_per_font_row
     block_h = text_rows + 2 + ind_rows          # text, 2-row gap, indicator

@@ -41,13 +41,14 @@
 #define UVC_MAX_PAYLOAD_SIZE_HS 15360uL
 #define UVC_HDR_DEFAULT       0x00008C0CuL /* 12-byte UVC payload header */
 
-/* USB 3.0 & USB 2.0 Config Descriptor total lengths (UVC IF 0..1 + UAC IF 2..3 + HID IF 4) */
-#define UVC_CFG_SS_LEN 591u
-#define UVC_CFG_HS_LEN 459u
+/* USB 3.0 & USB 2.0 Config Descriptor total lengths (UVC IF 0..1 + UAC IF 2..3 + HID IF 4).
+ * Both exceed the 1 KB EP0 buffer: usb_hid.c sends them with a chained second TRB. */
+#define UVC_CFG_SS_LEN 1315u
+#define UVC_CFG_HS_LEN 1189u
 #define HID_REPORT_DESC_LEN 23u
 
-extern const __code uint8_t uvc_desc_config_ss[UVC_CFG_SS_LEN];
-extern const __code uint8_t uvc_desc_config_hs[UVC_CFG_HS_LEN];
+extern const __code uint8_t uvc_desc_config_ss[];
+extern const __code uint8_t uvc_desc_config_hs[];
 
 typedef struct {
     uint8_t  format_index;

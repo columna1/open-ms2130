@@ -339,13 +339,15 @@ static const char *cs_desc(const status_t *s) {
     return b;
 }
 
-static void frame_dims(uint8_t idx, unsigned *w, unsigned *h) {
-    switch (idx) {
-        case 2: *w = 1280; *h = 720; break;
-        case 3: *w = 1024; *h = 768; break;
-        case 4: *w = 640; *h = 480; break;
-        default: *w = 1920; *h = 1080; break;
-    }
+static void frame_dims(const status_t *s, unsigned *w, unsigned *h) {
+    /* protocol >= 9: stock's 11 sizes; before: 1080p, 720p, 1024x768, 640x480 */
+    static const unsigned short sz9[11][2] = {
+        {1920, 1080}, {1600, 1200}, {1360, 768}, {1280, 1024}, {1280, 960}, {1280, 720},
+        {1024, 768}, {800, 600}, {720, 576}, {720, 480}, {640, 480}};
+    static const unsigned short sz8[4][2] = {{1920, 1080}, {1280, 720}, {1024, 768}, {640, 480}};
+    unsigned i = s->frame_idx ? s->frame_idx - 1u : 0u;
+    if (s->proto >= 9) { if (i >= 11) i = 0; *w = sz9[i][0]; *h = sz9[i][1]; }
+    else               { if (i >= 4) i = 0;  *w = sz8[i][0]; *h = sz8[i][1]; }
 }
 
 static double in_fps(const status_t *s) { return s->frame_ticks ? 24e6 / s->frame_ticks : 0.0; }
@@ -372,7 +374,7 @@ static double with_headers(double bytes) {
 static bw_t bandwidth(const status_t *s) {
     bw_t b = { 0 };
     unsigned ow, oh;
-    frame_dims(s->frame_idx, &ow, &oh);
+    frame_dims(s, &ow, &oh);
     /* SuperSpeed: 5 Gbps after 8b/10b = 500 MB/s raw; High-Speed bulk max = 13 x 512 B per 125 us */
     b.link_mbps = (s->flags & 0x20) ? 500.0 : 53.248;
     if (s->proto < 2 || !s->hw_live || !s->htot || !s->vtot) return b;
@@ -403,7 +405,7 @@ static const char *latency_name(const status_t *s) {
 
 static void print_status(const status_t *s) {
     unsigned ow, oh;
-    frame_dims(s->frame_idx, &ow, &oh);
+    frame_dims(s, &ow, &oh);
     if (s->flags & 0x01) {
         printf("HDMI input : %ux%u @ %.3f Hz, %s, TMDS %.2f MHz\n",
                s->in_w, s->in_h, in_fps(s), cs_desc(s), tmds_mhz(s));
@@ -461,7 +463,7 @@ static void print_status(const status_t *s) {
 
 static void print_json(const status_t *s) {
     unsigned ow, oh;
-    frame_dims(s->frame_idx, &ow, &oh);
+    frame_dims(s, &ow, &oh);
     printf("{\"proto\":%u,\"locked\":%s,\"plus5v\":%s,\"tmds_stable\":%s,"
            "\"input\":{\"width\":%u,\"height\":%u,\"fps\":%.4f,\"frame_ticks_24mhz\":%u,"
            "\"colorspace\":\"%s\",\"rgb_range\":\"%s\",\"avi_q\":%d,\"vic\":%u,\"tmds_mhz\":%.3f},"

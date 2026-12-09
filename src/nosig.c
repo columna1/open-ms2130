@@ -75,19 +75,25 @@ static void fill_solid_words(uint16_t addr, uint16_t word_cnt, uint32_t yuyv) {
     }
 }
 
+/* Glyph pixel size for a frame width: even (whole YUYV words), 12 at 1920, 4 at <= 800 */
+static uint8_t nosig_scale(uint16_t width) {
+    uint8_t scale = (uint8_t)((width / 160u) & (uint16_t)~1u);
+    return (scale < 4u) ? 4u : scale;
+}
+
 /*
- * Pre-render all static rows into DWC3 SRAM once for the active width (1920 or 1280).
+ * Pre-render all static rows into DWC3 SRAM once for the active width (up to 1920).
  * Calls usb_hid_poll() between rows so USB EP0/HID/Audio stay completely responsive.
  */
 static void nosig_render_sram(uint16_t width) {
     uint16_t row_words = width >> 1; /* 2 pixels per 32-bit YUYV word */
-    uint8_t  scale     = (width == 1920u) ? 12u : 8u;
+    uint8_t  scale     = nosig_scale(width);
     uint16_t text_w    = (uint16_t)(53u * scale);
-    uint16_t text_x0   = (width - text_w) >> 1;
-    uint16_t seg_w     = (width == 1920u) ? 48u : 32u;
-    uint16_t seg_gap   = (width == 1920u) ? 24u : 16u;
+    uint16_t text_x0   = ((width - text_w) >> 1) & (uint16_t)~1u;
+    uint16_t seg_w     = (uint16_t)(4u * scale);
+    uint16_t seg_gap   = (uint16_t)(2u * scale);
     uint16_t ind_tot_w = (uint16_t)(4u * seg_w + 3u * seg_gap);
-    uint16_t ind_x0    = (width - ind_tot_w) >> 1;
+    uint16_t ind_x0    = ((width - ind_tot_w) >> 1) & (uint16_t)~1u;
 
     /* 1. Fill BUF_BG4 (4 solid dark-slate rows) */
     write_uvc_hdr(NOSIG_BUF_BG4, 0x80u);
@@ -161,6 +167,12 @@ static void nosig_send_next_chunk(void) {
         rows_this = 4u;
         /* 12 + 4 rows is 15372 B at 1920 wide: over the 15360 B High-Speed payload */
         if ((uint16_t)(12u + 4u * (ns_width << 1)) > uvc_max_payload()) rows_this = 2u;
+        /* Never run into the text / indicator rows or past the frame end */
+        {
+            uint16_t lim = (ns_cur_y < ns_text_y0) ? ns_text_y0
+                         : (ns_cur_y < ns_ind_y0)  ? ns_ind_y0 : ns_height;
+            if ((uint16_t)(ns_cur_y + rows_this) > lim) rows_this = (uint16_t)(lim - ns_cur_y);
+        }
     }
 
     ns_cur_y = (uint16_t)(ns_cur_y + rows_this);
@@ -358,18 +370,18 @@ static uint8_t nsj_kind(uint16_t r) {
 }
 
 static void nsj_render_sram(void) {
-    uint16_t gp = (ns_width == 1920u) ? 16u : 8u;
+    uint16_t gp = (ns_width >= 1600u) ? 16u : 8u;
     uint16_t ind_w;
 
     /* Geometry (block aligned; mirrors tools/nosig_jpeg.py layout()) */
-    nsj_gp_shift      = (ns_width == 1920u) ? 4u : 3u;
+    nsj_gp_shift      = (ns_width >= 1600u) ? 4u : 3u;
     nsj_rows_per_font = (uint8_t)(gp >> 3);
     nsj_text_x0       = (uint16_t)(((ns_width - 53u * gp) >> 1) & 0xFFF8u);
-    nsj_seg_w         = (ns_width == 1920u) ? 48u : 32u;
-    nsj_seg_pitch     = (uint16_t)(nsj_seg_w + ((ns_width == 1920u) ? 32u : 16u));
+    nsj_seg_w         = (ns_width >= 1600u) ? 48u : 32u;
+    nsj_seg_pitch     = (uint16_t)(nsj_seg_w + ((ns_width >= 1600u) ? 32u : 16u));
     ind_w             = (uint16_t)(4u * nsj_seg_w + 3u * (nsj_seg_pitch - nsj_seg_w));
     nsj_ind_x0        = (uint16_t)(((ns_width - ind_w) >> 1) & 0xFFF0u);
-    nsj_ind_rows      = (ns_width == 1920u) ? 2u : 1u;
+    nsj_ind_rows      = (ns_width >= 1600u) ? 2u : 1u;
     nsj_mcu_rows      = ns_height >> 3;
     nsj_text_r0       = (uint16_t)((nsj_mcu_rows - (7u * nsj_rows_per_font + 2u + nsj_ind_rows)) >> 1);
     nsj_ind_r0        = (uint16_t)(nsj_text_r0 + 7u * nsj_rows_per_font + 2u);
@@ -509,31 +521,12 @@ void nosig_stream_start(uint16_t width, uint16_t height, uint8_t is_mjpeg, uint3
         return;
     }
 
-    if (width == 1920u) {
-        ns_scale   = 12u;
-        ns_text_y0 = 468u;
-        ns_text_y1 = 552u;
-        ns_ind_y0  = 576u;
-        ns_ind_y1  = 588u;
-    } else if (width == 1280u) {
-        ns_scale   = 8u;
-        ns_text_y0 = 308u;
-        ns_text_y1 = 364u;
-        ns_ind_y0  = 384u;
-        ns_ind_y1  = 392u;
-    } else if (width == 1024u) {
-        ns_scale   = 6u;
-        ns_text_y0 = 342u;
-        ns_text_y1 = 384u;
-        ns_ind_y0  = 402u;
-        ns_ind_y1  = 408u;
-    } else {
-        ns_scale   = 4u;
-        ns_text_y0 = 212u;
-        ns_text_y1 = 240u;
-        ns_ind_y0  = 252u;
-        ns_ind_y1  = 256u;
-    }
+    /* Text (7 glyph rows) + 2-row gap + indicator (1 row), centred: 468/552/576/588 at 1080p */
+    ns_scale   = nosig_scale(width);
+    ns_text_y0 = (uint16_t)(((height - 10u * ns_scale) >> 1) - ns_scale);
+    ns_text_y1 = (uint16_t)(ns_text_y0 + 7u * ns_scale);
+    ns_ind_y0  = (uint16_t)(ns_text_y1 + 2u * ns_scale);
+    ns_ind_y1  = (uint16_t)(ns_ind_y0 + ns_scale);
 
     /* Ensure hardware video packetizer is off while CPU owns DWC3 SRAM */
     xdata_write(REG_VID_PKT_CTRL, VID_PKT_STOP);

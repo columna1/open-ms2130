@@ -432,6 +432,26 @@ void dwc3_ep0_start_trb(uint8_t ep, uint16_t buf_addr, uint16_t len, uint32_t tr
     dwc3_ep_cmd(ep, DWC3_DEPCMD_STARTTRANSFER, 0uL, (uint32_t)DWC3_DMA_EP0_TRB, 0uL);
 }
 
+/*
+ * Control IN data stage over 1 KB (the UVC configuration descriptors): two chained TRBs,
+ * as Linux dwc3 does for ep0 (first CHN, last LST | IOC, both CONTROL_DATA): 1 KB from
+ * DWC3_DMA_EP0_DATA, then the rest from DWC3_DMA_EP0_DATA2. One XferComplete at the end.
+ */
+void dwc3_ep0_start_data_in_chained(uint16_t len1) {
+    dwc3_mem_write32(DWC3_DMA_EP0_TRB + 0u, (uint32_t)DWC3_DMA_EP0_DATA);
+    dwc3_mem_write32(DWC3_DMA_EP0_TRB + 4u, 0uL);
+    dwc3_mem_write32(DWC3_DMA_EP0_TRB + 8u, (uint32_t)DWC3_DMA_EP0_MAXLEN);
+    dwc3_mem_write32(DWC3_DMA_EP0_TRB + 12u, DWC3_TRBCTL_CONTROL_DATA | DWC3_TRB_CTRL_HWO
+                     | DWC3_TRB_CTRL_CHN | DWC3_TRB_CTRL_ISP_IMI);
+    dwc3_mem_write32(DWC3_DMA_EP0_TRB + 16u, (uint32_t)DWC3_DMA_EP0_DATA2);
+    dwc3_mem_write32(DWC3_DMA_EP0_TRB + 20u, 0uL);
+    dwc3_mem_write32(DWC3_DMA_EP0_TRB + 24u, (uint32_t)len1);
+    dwc3_mem_write32(DWC3_DMA_EP0_TRB + 28u, DWC3_TRBCTL_CONTROL_DATA | DWC3_TRB_CTRL_HWO
+                     | DWC3_TRB_CTRL_LST | DWC3_TRB_CTRL_ISP_IMI | DWC3_TRB_CTRL_IOC);
+
+    dwc3_ep_cmd(1, DWC3_DEPCMD_STARTTRANSFER, 0uL, (uint32_t)DWC3_DMA_EP0_TRB, 0uL);
+}
+
 void dwc3_ep0_stall(void) {
     dwc3_ep_cmd(0, DWC3_DEPCMD_SETSTALL, 0uL, 0uL, 0uL);
 }

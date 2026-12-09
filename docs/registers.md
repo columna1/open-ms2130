@@ -54,7 +54,7 @@ The header is programmed after the data, so a torn save leaves no valid header a
   * `0xD147`: bit 0 = fractional mode enable (`1` = fractional, `0` = integer)
   * `0xD148`: integer multiplier (`M`); `0xD149`–`0xD14B`: 20-bit LE fractional multiplier (`F / 2^20`), `f_VCO = 24 MHz * (M + F / 2^20)`
   * `0xD14F`: `0x00`; `0xD150`: write `0x01` to latch; `0xD156`: lock status (`(val & 0x07) == 0x07`)
-  * **Hardware constraint:** VPLL **must** track **`2 × output_pixel_clock` (`960 MHz / (0xF006 + 1)`)** for the hardware MJPEG encoder to lock cleanly without vertical squishing or MCU slips. Setting `M = 106 (0x6A)`, `F = 0x0AAAAB` (`VCO = 2560.000 MHz`) yields exact `2×` across all standard dividers via `0xD145` alone: `idx 2` (`/8`) = `320 MHz` (`0xF006=0x02`, 160 MHz pclk), `idx 3` (`/16`) = `160 MHz` (`0xF006=0x05`, 80 MHz pclk), `idx 4` (`/32`) = `80 MHz` (`0xF006=0x0B`, 40 MHz pclk). Hold `0xF006 = 0xF0` while re-locking VPLL.
+  * **Hardware constraint:** VPLL must be **at least** `2 × output_pixel_clock` (stock streams down to `0xF006 = 0x75`, 4 MHz, with the VPLL at `idx 4` = 80 MHz; ours does the same below 40 MHz). Originally written as "must track" (`960 MHz / (0xF006 + 1)`)** for the hardware MJPEG encoder to lock cleanly without vertical squishing or MCU slips. Setting `M = 106 (0x6A)`, `F = 0x0AAAAB` (`VCO = 2560.000 MHz`) yields exact `2×` across all standard dividers via `0xD145` alone: `idx 2` (`/8`) = `320 MHz` (`0xF006=0x02`, 160 MHz pclk), `idx 3` (`/16`) = `160 MHz` (`0xF006=0x05`, 80 MHz pclk), `idx 4` (`/32`) = `80 MHz` (`0xF006=0x0B`, 40 MHz pclk). Hold `0xF006 = 0xF0` while re-locking VPLL.
 
 ## Synopsys DWC3 USB 3.0 Core (SFR Bridges `0xD1`–`0xD6` & `0xD9`–`0xDE`)
 * **DWC3 Register Bridge (32-bit LE):** `SFR 0xD5`/`0xD6` (`addr_lo`/`hi`), `SFR 0xD1`..`0xD4` (data). Standard Synopsys DWC3 offsets (`0xC110` `GCTL`, `0xC200` `GUSB2PHYCFG0`, `0xC2C0` `GUSB3PIPECTL0`, `0xC400`–`0xC40C` `GEVNT*`, `0xC700` `DCFG`, `0xC704` `DCTL`, `0xC708` `DEVTEN`, `0xC70C` `DSTS`, `0xC720` `DALEPENA`, `0xC800+ep*0x10` `DEPCMD*`). Always mask `EA` during 4-byte access.
@@ -68,7 +68,8 @@ The header is programmed after the data, so a torn save leaves no valid header a
   * `0xF860`..`0xF88F`: Isochronous IN EP `0x82` (phys EP 5) circular 3-TRB ring (`t0 -> 0xF000`, `t1 -> 0xF200`, `t2 -> LINK 0xF860`; `ISOCHRONOUS_FIRST|CSP|HWO`, `len=192`)
   * `0xFA00`..`0xFAFF`: Event Buffer 0 (256 B = 64 × 4-byte events)
   * `0xFB00`..`0xFB07`: EP0 SETUP 8-byte buffer
-  * `0xFC00`..`0xFFFF`: EP0 control IN/OUT data buffer (1024 B, holds full SS/HS UVC+UAC+HID config descriptors)
+  * `0xF400`..`0xF7FF`: EP0 IN overflow buffer: the UVC configuration descriptors (1315 B SS / 1189 B HS) are sent as two chained CONTROL_DATA TRBs (`0xF800` = 1 KB at `0xFC00` with `CHN`, `0xF810` = the rest here with `LST|IOC`)
+  * `0xFC00`..`0xFFFF`: EP0 control IN/OUT data buffer (1024 B)
 * **Endpoint Resource & TX FIFO Allocation:**
   * Issue `DEPSTARTCFG(XferRscIdx = 2)` **once** in `SET_CONFIGURATION` before configuring all non-EP0 endpoints: Bulk IN EP `0x83` (`phys_ep 7`, TX FIFO 1, gets `XferRscIdx 2`), Isoch IN EP `0x82` (`phys_ep 5`, TX FIFO 2, gets `XferRscIdx 3`) and the idle HID Interrupt IN EP `0x84` (`phys_ep 9`, TX FIFO 3, no event enables, never started, so every host poll is NAKed/NRDY). TX FIFOs 0–4 are sized by the boot ROM (`GTXFIFOSIZ0..4` at `0xC300` = `00000042 00420184 01C60103 02C90184 044D0103`).
 * **Clean stream stop/restart on Bulk IN EP 7 (`0x83`):**
@@ -117,7 +118,7 @@ Autonomously streams UVC-headered 30 KB Bulk payloads from `0xF6xx` directly int
 * `0xF003`: Video/SDRAM clock enables (bit 6 = SDRAM clock, `0xFF` all enabled)
 * `0xF004`: bit 0 = video clock enable
 * `0xF005`: bit 6 = USB clock enable
-* `0xF006`: Output pixel clock divider from 480 MHz (`f_pix = 480 MHz / (val + 1)`; `0x00` gates clock off, `0xF0` slows clock during VPLL relock; `0x02` = 160 MHz for 1080p60/720p120, `0x05` = 80 MHz for 720p60/1024×768, `0x0B` = 40 MHz for 640×480)
+* `0xF006`: Output pixel clock divider from 480 MHz (`f_pix = 480 MHz / (val + 1)`; `0x00` gates clock off, `0xF0` slows clock during VPLL relock; `0x02` = 160 MHz for 1080p60/720p120, `0x05` = 80 MHz for 720p60/1024×768, `0x0B` = 40 MHz for 640×480). Lower frame rates use larger dividers with standard-looking htot/vtot, as stock does (`1080p10` = `0x13`, 24 MHz, 2133 × 1125; `1080p5` = `0x27`)
 * `0xF007`: bits 1:0 = YUY2/bridge clock enables
 * `0xF00B`: Active-low soft resets — bits 1:0 = USB, bit 5 = `0xF6xx` video proc, bit 6 = `0xF5xx` SDRAM controller, bit 7 = video-to-USB bridge FIFO
 * `0xF00C`: bit 0 = active-low YUY2/USB bridge reset (pulse low with `0xF00B` bit 7 to flush bridge FIFO cleanly between streams)
@@ -176,10 +177,10 @@ Measured VBUS current with a locked 1080p60 input, pipeline idle (132 mA ungated
 ## Video Scaler, Timing Generator & Post-Processing (`0xF600`–`0xF6EF`)
 * `0xF600`: bit 0 = latch scaler / video processing registers
 * **Pre-scaler (HDMI input → SDRAM):**
-  * `0xF601`: horizontal filter (`0x47` for 1:1, `0x4B` for `1x < r < 2x`, `0x53` for `2x <= r < 4x` e.g. 1440p/4K30, `0x63` for `>= 4x`)
+  * `0xF601`: horizontal filter (`0x47` for 1:1, `0x4B` for `1x < r < 2x`, `0x53` for `2x <= r < 4x` e.g. 1440p/4K30, `0x63` for `>= 4x`). The filtered modes (bit 3 set, e.g. `0x4B`, 4-tap with overshoot) delay the image by one output pixel; `0x43` is 2-tap and position-exact but softer. `video.c` compensates (`SC_H_PRE`: `mem_w + 1`, window starts 1 px early)
   * `0xF602`–`0xF603`: H downscale ratio (`(in_w << 12) / mem_w`, LE; `0x1000` = 1:1)
   * `0xF604`–`0xF605`: `in_w` (LE), `0xF606`–`0xF607`: `mem_w` (LE)
-  * `0xF609`: vertical filter (`0x03` for 1:1, `0x00` for `1x < r < 4x`, `0x24` for `>= 4x`)
+  * `0xF609`: vertical filter (`0x03` for 1:1, `0x00` for `1x < r < 4x`, `0x24` for `>= 4x`). Low 2 bits: `00` filtered (one output line late), `01` 2-tap (half a line late), `02` like `00`, `03` nearest (exact, aliased). `video.c` keeps `00` and compensates (`SC_V_PRE`: `mem_h + 1`, window starts 1 line early)
   * `0xF60A`–`0xF60B`: V downscale ratio (`(in_h << 12) / mem_h`, LE; `0x1000` = 1:1)
   * `0xF60C`–`0xF60D`: `in_h` (LE), `0xF60E`–`0xF60F`: `mem_h` (LE)
   * `0xF618`–`0xF619`: Live detected input active pixel count (RO, reads `0x0780` = 1920 when locked to 1080p). It counts **after the programmed pre-scaler input setup** (`0xF604` / `0xF038` bit 5): 4K30 reads `0x0780`, and a 720 px input read `0x0168` (360) while the scaler was still set up for 4K. Reprogram the scaler from the HDMI RX size (`0xE14E`…) before trusting it.
@@ -192,6 +193,10 @@ Measured VBUS current with a locked 1080p60 input, pipeline idle (132 mA ungated
   * `0xF65B`–`0xF65C`: H upscale ratio (`(mem_w << 12) / out_w`, LE; `0x1000` = 1:1)
   * `0xF65D`–`0xF65E`: V upscale ratio (`(mem_h << 12) / out_h`, LE; `0x1000` = 1:1)
   * `0xF660`–`0xF661`: `out_w` (LE), `0xF662`–`0xF663`: `out_h` (LE)
+  * Vertical upscale output is one line late (row 0 = fill colour). A Win 0 taller than `out_h` corrupts the second output line, so `video.c` moves Win 0 up one line instead (`SC_V_POST`; the last line is lost)
+  * `0xF65A`: bit 5 = horizontal nearest-neighbour, bit 6 = vertical nearest-neighbour, bits 1–2 garble the picture. No phase control (`0x00` = filtered)
+  * `0xF668` / `0xF669` / `0xF66A`: Y / Cb / Cr of the fill outside the image window (pillarbox/letterbox bars). `0x10 0x80 0x80` = limited-range black (stock leaves `0xF668 = 0`)
+  * `0xF030` bit 0 + `0xF032`–`0xF037`: stock sets these with a 4K input and runs the pre-scaler 1:1 on a 1920×1080 input (a front-end 2:1 decimation, `0xF038` bit 5 clear). Not understood yet: writing stock's values live garbled the picture
 * **Post-processing & Test Pattern:**
   * `0xF6B0 = 0x00`, `0xF6B4 = 0x7A`, `0xF6B5 = 0x00`: Sharpening & range-lift bypass
   * `0xF6BE` (`REG_LUMA_PROC`): Per-stage luma BCSH bypass — bit 0 (`0x01`) = brightness bypass, bit 4 (`0x10`) = contrast bypass (`0x11` = full-range luma passthrough)
