@@ -44,6 +44,12 @@ uint8_t hdmirx_is_locked(void);
 /* Read detected HDMI active width/height from 0xE150/0xE168 (returns 1 if valid) */
 uint8_t hdmirx_get_input_size(uint16_t *w, uint16_t *h);
 
+/* Raw detected active size (any value, 0 when unknown) and input htot (0xE14E) */
+void     hdmirx_get_raw_size(uint16_t *w, uint16_t *h);
+uint16_t hdmirx_get_input_htot(void);
+/* 1 when locked with a size hdmirx_get_input_size() rejects for ~0.5 s (OUT OF RANGE) */
+uint8_t  hdmirx_input_unsupported(void);
+
 /* Returns last detected CEA-861 AVI color space (HDMI_CS_RGB / YCBCR422 / YCBCR444 / YCBCR420) */
 uint8_t hdmirx_get_colorspace(void);
 /* 1 when the RGB input is full range (0..255) and the CSC scales it to limited range */

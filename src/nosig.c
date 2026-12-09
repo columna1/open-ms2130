@@ -22,9 +22,11 @@
 #define YUYV_TEXT    0x80DC80DCuL /* Crisp off-white     (Y=220, U=128, V=128) */
 #define YUYV_DOT_DIM 0x7C308430uL /* Muted slate dot     (Y=48, U=132, V=124) */
 #define YUYV_DOT_LIT 0x64A0A0A0uL /* Soft cyan-teal dot  (Y=160, U=160, V=100) */
+#define YUYV_DOT_OOR 0xA4A048A0uL /* Amber dot (OUT OF RANGE) (Y=160, U=72, V=164) */
 
-/* 5x7 bitmap font for "NO SIGNAL" (indices: 0=' ', 1='N', 2='O', 3='S', 4='I', 5='G', 6='A', 7='L') */
-static const __code uint8_t font5x7[8][7] = {
+/* 5x7 bitmap font: 0=' ', 1='N', 2='O', 3='S', 4='I', 5='G', 6='A', 7='L', 8='U', 9='T',
+ * 10='F', 11='R', 12='E' */
+static const __code uint8_t font5x7[13][7] = {
     { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, /* 0: ' ' */
     { 0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11 }, /* 1: 'N' */
     { 0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E }, /* 2: 'O' */
@@ -33,10 +35,20 @@ static const __code uint8_t font5x7[8][7] = {
     { 0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0E }, /* 5: 'G' */
     { 0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11 }, /* 6: 'A' */
     { 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F }, /* 7: 'L' */
+    { 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E }, /* 8: 'U' */
+    { 0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04 }, /* 9: 'T' */
+    { 0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10 }, /* 10: 'F' */
+    { 0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11 }, /* 11: 'R' */
+    { 0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F }, /* 12: 'E' */
 };
 
-/* "NO SIGNAL" = 9 glyph indices */
-static const __code uint8_t msg_glyphs[9] = { 1, 2, 0, 3, 4, 5, 1, 6, 7 };
+/* Messages as glyph indices (NOSIG_MSG_*), up to NS_MSG_MAX glyphs */
+#define NS_MSG_MAX 12u
+static const __code uint8_t msg_glyphs[2][NS_MSG_MAX] = {
+    { 1, 2, 0, 3, 4, 5, 1, 6, 7 },                 /* "NO SIGNAL" */
+    { 2, 8, 9, 0, 2, 10, 0, 11, 6, 1, 5, 12 },     /* "OUT OF RANGE" */
+};
+static const __code uint8_t msg_len[2] = { 9u, 12u };
 
 /* Ping-pong animation sequence across 4 indicator segments: 0-1-2-3-2-1 */
 static const __code uint8_t anim_seq[6] = { 0, 1, 2, 3, 2, 1 };
@@ -53,6 +65,8 @@ static __xdata uint8_t  ns_anim_idx = 0;
 static __xdata uint8_t  ns_is_mjpeg = 0;
 static __xdata uint8_t  ns_rendered_mjpeg = 0;
 static __xdata uint16_t ns_rendered_h = 0;
+static __xdata uint8_t  ns_msg = NOSIG_MSG_NO_SIGNAL;     /* message to show */
+static __xdata uint8_t  ns_rendered_msg = 0xFFu;          /* message in DWC3 SRAM */
 
 /* Frame scanout state (row cursor 0..ns_height) */
 static __xdata uint16_t ns_cur_y = 0;
@@ -88,7 +102,8 @@ static uint8_t nosig_scale(uint16_t width) {
 static void nosig_render_sram(uint16_t width) {
     uint16_t row_words = width >> 1; /* 2 pixels per 32-bit YUYV word */
     uint8_t  scale     = nosig_scale(width);
-    uint16_t text_w    = (uint16_t)(53u * scale);
+    uint8_t  nglyph    = msg_len[ns_msg];
+    uint16_t text_w    = (uint16_t)((uint16_t)(6u * nglyph - 1u) * scale);
     uint16_t text_x0   = ((width - text_w) >> 1) & (uint16_t)~1u;
     uint16_t seg_w     = (uint16_t)(4u * scale);
     uint16_t seg_gap   = (uint16_t)(2u * scale);
@@ -112,8 +127,8 @@ static void nosig_render_sram(uint16_t width) {
         write_uvc_hdr(buf, 0x80u);
         fill_solid_words(pix, row_words, YUYV_BG);
 
-        for (uint8_t ci = 0; ci < 9u; ci++) {
-            uint8_t bits = font5x7[msg_glyphs[ci]][fr];
+        for (uint8_t ci = 0; ci < nglyph; ci++) {
+            uint8_t bits = font5x7[msg_glyphs[ns_msg][ci]][fr];
             for (uint8_t col = 0; col < 5u; col++) {
                 if (bits & (uint8_t)(0x10u >> col)) {
                     uint16_t w_off = x >> 1;
@@ -136,7 +151,8 @@ static void nosig_render_sram(uint16_t width) {
         fill_solid_words(pix, row_words, YUYV_BG);
 
         for (uint8_t s = 0; s < 4u; s++) {
-            uint32_t color = (s == p) ? YUYV_DOT_LIT : YUYV_DOT_DIM;
+            uint32_t color = (s != p) ? YUYV_DOT_DIM
+                           : (ns_msg == NOSIG_MSG_OUT_OF_RANGE) ? YUYV_DOT_OOR : YUYV_DOT_LIT;
             fill_solid_words((uint16_t)(pix + ((x >> 1) << 2)), seg_w >> 1, color);
             x = (uint16_t)(x + seg_w + seg_gap);
         }
@@ -144,6 +160,7 @@ static void nosig_render_sram(uint16_t width) {
     }
 
     ns_rendered_w = width;
+    ns_rendered_msg = ns_msg;
 }
 
 static void nosig_send_next_chunk(void) {
@@ -324,8 +341,8 @@ static void nsj_color(uint8_t kind, uint16_t x) {
             uint16_t col = (uint16_t)((x - nsj_text_x0) >> nsj_gp_shift);
             uint8_t ci = (uint8_t)(col / 6u);
             uint8_t cc = (uint8_t)(col % 6u);
-            if (ci < 9u && cc < 5u &&
-                (font5x7[msg_glyphs[ci]][kind - NSJ_KIND_FONT0] & (uint8_t)(0x10u >> cc))) {
+            if (ci < msg_len[ns_msg] && cc < 5u &&
+                (font5x7[msg_glyphs[ns_msg][ci]][kind - NSJ_KIND_FONT0] & (uint8_t)(0x10u >> cc))) {
                 nsj_set(220u, 128u, 128u);                      /* text */
             }
         }
@@ -334,8 +351,9 @@ static void nsj_color(uint8_t kind, uint16_t x) {
             uint16_t rel = x - nsj_ind_x0;
             uint8_t s = (uint8_t)(rel / nsj_seg_pitch);
             if (s < 4u && (rel % nsj_seg_pitch) < nsj_seg_w) {
-                if (s == (uint8_t)(kind - NSJ_KIND_IND0)) nsj_set(160u, 160u, 100u); /* lit */
-                else                                      nsj_set(48u, 132u, 124u);  /* dim */
+                if (s != (uint8_t)(kind - NSJ_KIND_IND0)) nsj_set(48u, 132u, 124u);  /* dim */
+                else if (ns_msg == NOSIG_MSG_OUT_OF_RANGE) nsj_set(160u, 72u, 164u); /* amber */
+                else                                       nsj_set(160u, 160u, 100u); /* lit */
             }
         }
     }
@@ -376,7 +394,7 @@ static void nsj_render_sram(void) {
     /* Geometry (block aligned; mirrors tools/nosig_jpeg.py layout()) */
     nsj_gp_shift      = (ns_width >= 1600u) ? 4u : 3u;
     nsj_rows_per_font = (uint8_t)(gp >> 3);
-    nsj_text_x0       = (uint16_t)(((ns_width - 53u * gp) >> 1) & 0xFFF8u);
+    nsj_text_x0       = (uint16_t)(((ns_width - (uint16_t)(6u * msg_len[ns_msg] - 1u) * gp) >> 1) & 0xFFF8u);
     nsj_seg_w         = (ns_width >= 1600u) ? 48u : 32u;
     nsj_seg_pitch     = (uint16_t)(nsj_seg_w + ((ns_width >= 1600u) ? 32u : 16u));
     ind_w             = (uint16_t)(4u * nsj_seg_w + 3u * (nsj_seg_pitch - nsj_seg_w));
@@ -507,11 +525,13 @@ void nosig_stream_start(uint16_t width, uint16_t height, uint8_t is_mjpeg, uint3
         uint32_t uf = frame_interval_100ns / 1250uL;
         nsj_frame_uf = (uf < 8uL) ? 8u : (uf > 4000uL) ? 4000u : (uint16_t)uf;
         xdata_write(REG_VID_PKT_CTRL, VID_PKT_STOP);
-        if (!ns_rendered_mjpeg || ns_rendered_w != width || ns_rendered_h != height) {
+        if (!ns_rendered_mjpeg || ns_rendered_w != width || ns_rendered_h != height
+            || ns_rendered_msg != ns_msg) {
             nsj_render_sram();
             ns_rendered_w = width;
             ns_rendered_h = height;
             ns_rendered_mjpeg = 1u;
+            ns_rendered_msg = ns_msg;
         }
         if (ns_aborted) return;
         ns_active = 1u;
@@ -531,7 +551,7 @@ void nosig_stream_start(uint16_t width, uint16_t height, uint8_t is_mjpeg, uint3
     /* Ensure hardware video packetizer is off while CPU owns DWC3 SRAM */
     xdata_write(REG_VID_PKT_CTRL, VID_PKT_STOP);
 
-    if (ns_rendered_mjpeg || ns_rendered_w != width) {
+    if (ns_rendered_mjpeg || ns_rendered_w != width || ns_rendered_msg != ns_msg) {
         nosig_render_sram(width);
         ns_rendered_mjpeg = 0u;
     }
@@ -549,6 +569,18 @@ void nosig_stream_stop(void) {
     nsj_wait = 0u;
     ns_aborted = 1u;
     ns_handover_req = 0u;
+}
+
+void nosig_set_message(uint8_t msg) {
+    ns_msg = (msg == NOSIG_MSG_OUT_OF_RANGE) ? NOSIG_MSG_OUT_OF_RANGE : NOSIG_MSG_NO_SIGNAL;
+}
+
+uint8_t nosig_get_message(void) {
+    return ns_msg;
+}
+
+uint8_t nosig_shown_message(void) {
+    return ns_rendered_msg;
 }
 
 void nosig_request_hdmi_handover(void) {

@@ -313,60 +313,170 @@ static void video_write_active_windows(uint16_t out_w, uint16_t out_h,
     write_u16le(REG_TG_WIN0 + 22u, vde_start + out_h);
 }
 
+/* Working XDATA temporaries & cache for 1-division incremental frame-rate search */
+static __xdata uint8_t  match_f006;
+static __xdata uint16_t match_htot;
+static __xdata uint16_t match_vtot;
+static __xdata uint32_t match_target_px;
+static __xdata uint32_t match_best_err;
+static __xdata uint32_t match_tol;
+static __xdata uint32_t match_prod;
+static __xdata uint32_t match_tmp;
+static __xdata uint32_t match_num;
+static __xdata uint32_t match_den;
+static __xdata uint16_t match_h_min;
+static __xdata uint16_t match_v_max;
+static __xdata uint16_t match_v;
+static __xdata uint16_t match_h;
+static __xdata uint32_t match_tin;
+static __xdata uint32_t match_treq;
+static __xdata uint32_t match_tout;      /* chosen output frame period, 24 MHz ticks */
+
+static __xdata uint8_t  match_frc_drop;  /* input faster than output */
+
+static __xdata uint16_t match_cache_w = 0;
+static __xdata uint16_t match_cache_h = 0;
+static __xdata uint8_t  match_cache_120 = 0xFF;
+static __xdata uint32_t match_cache_tin = 0;
+static __xdata uint32_t match_cache_treq = 0;
+
+/*
+ * Input fit / OUT OF RANGE.
+ *
+ * SDRAM bandwidth: the FRC writes mem_w pixels per input line and the post-scaler reads mem_w
+ * per output line. Measured with a Pi 5 (geom pattern, 1080p in at 60..90 Hz into every
+ * output size and rate): with the output not frame-locked to the input, the stored image is
+ * corrupted (write data lost, whole blocks shifted sideways) once
+ *     mem_w * (input line rate + output line rate)
+ * exceeds ~260 Mpx/s (258 good, 261.6 bad; e.g. 1080p68 -> 1080p60 = 275, 1080p90 ->
+ * 1600x900@60 = 280, 1080p72 -> 1080p50 = 262), while 1080p66 -> 66 fps frame-locked 1:1 at
+ * 282 was clean. Input line rate = TMDS clock / input htot (0xE14E), output line rate =
+ * 480 MHz / (0xF006 + 1) / htot. Over budget, with fitting on (default), mem_w is reduced
+ * (softer horizontally, like the 1440p/4K path); off, or if it would need < 320 px, the input
+ * is OUT OF RANGE. A locked input whose size is outside 320..4096 x 240..2160 for ~0.5 s is
+ * OUT OF RANGE too.
+ */
+__xdata uint8_t  vid_dbg_fit = 1u;           /* 1 = narrow mem_w to fit, 0 = OUT OF RANGE */
+__xdata uint16_t vid_dbg_bw_budget = 250u;   /* Mpx/s, output free-running / dropping frames */
+__xdata uint16_t vid_dbg_bw_1to1 = 290u;     /* Mpx/s, output frame-locked 1:1 to the input */
+__xdata uint16_t vid_dbg_wide_mhz = 250u;    /* fitting above this TMDS clock sets 0xF038 bit 5 */
+__xdata uint8_t  vid_dbg_in_state = VID_IN_NO_SIGNAL; /* last video_calc_geometry() result */
+__xdata uint16_t vid_dbg_mem_w = 0u;         /* stored (SDRAM) width of that result */
+__xdata uint16_t vid_dbg_load = 0u;          /* unfitted SDRAM load, Mpx/s (0 = unknown) */
+static __xdata uint32_t g_lr;
+static __xdata uint32_t g_tmp;
+static __xdata uint16_t g_in_w, g_in_h, g_disp_w, g_disp_h, g_mem_w, g_mem_h;
+static __xdata uint8_t  g_fit_wide;
+static __xdata uint8_t  applied_state = 0xFFu;   /* what video_configure_scaler() last programmed */
+static __xdata uint16_t applied_mem_w = 0u;
+
+static uint8_t video_calc_geometry(uint16_t out_w, uint16_t out_h) {
+    uint8_t st = VID_IN_LIVE;
+    uint16_t in_htot, budget, tmds_mhz;
+
+    g_in_w = out_w;
+    g_in_h = out_h;
+    g_disp_w = out_w;
+    g_disp_h = out_h;
+    g_fit_wide = 0u;
+    vid_dbg_load = 0u;
+
+    if (!hdmirx_get_input_size(&g_in_w, &g_in_h)) {
+        g_in_w = out_w;
+        g_in_h = out_h;
+        g_mem_w = out_w;
+        g_mem_h = out_h;
+        if (!hdmirx_is_locked())              st = VID_IN_NO_SIGNAL;
+        else if (hdmirx_input_unsupported())  st = VID_IN_OOR_SIZE;
+        goto done;
+    }
+    if (aspect_pillarbox) {
+        sc_lhs = (uint32_t)g_in_w * (uint32_t)out_h;
+        sc_rhs = (uint32_t)out_w * (uint32_t)g_in_h;
+        if (sc_lhs < sc_rhs) {
+            /* Pillarbox (e.g. 4:3 / 5:4 / 16:10 inside 16:9) */
+            g_disp_w = (uint16_t)((sc_lhs + (uint32_t)(g_in_h >> 1)) / (uint32_t)g_in_h);
+            g_disp_w &= (uint16_t)~1u;
+            if (g_disp_w > out_w || (out_w - g_disp_w) <= 4u) g_disp_w = out_w;
+            if (g_disp_w < 64u) g_disp_w = 64u;
+        } else if (sc_lhs > sc_rhs) {
+            /* Letterbox (e.g. 16:9 inside 4:3) */
+            g_disp_h = (uint16_t)((sc_rhs + (uint32_t)(g_in_w >> 1)) / (uint32_t)g_in_w);
+            g_disp_h &= (uint16_t)~1u;
+            if (g_disp_h > out_h || (out_h - g_disp_h) <= 4u) g_disp_h = out_h;
+            if (g_disp_h < 64u) g_disp_h = 64u;
+        }
+    }
+    g_mem_w = (g_in_w < g_disp_w) ? g_in_w : g_disp_w;
+    g_mem_h = (g_in_h < g_disp_h) ? g_in_h : g_disp_h;
+    /* Wide-input (> 1920 px, 0xF038 bit 5): cap SDRAM line width to in_w / 2
+     * (pre_h >= 2.0x) to stay within the MS2130 pre-scaler/SDRAM write rate
+     * (e.g. 2560x1440@60 -> 1280x1080 in SDRAM -> 1920x1080 out; 4K30 -> 1920x1080). */
+    if (g_in_w > 1920u && g_mem_w > (g_in_w >> 1)) g_mem_w = g_in_w >> 1;
+
+    /* SDRAM load (needs the output timing: video_compute_matched_timing() ran first) */
+    in_htot = hdmirx_get_input_htot();
+    if (in_htot <= g_in_w || match_htot == 0u) goto done;
+    g_lr = (uint32_t)hdmirx_get_clk_raw() * 375uL / 64uL;           /* TMDS clock, kHz */
+    tmds_mhz = (uint16_t)(g_lr / 1000uL);
+    g_lr = g_lr * 1000uL / in_htot;                                 /* input line rate, Hz */
+    g_tmp = ((uint32_t)match_f006 + 1uL) * (uint32_t)match_htot;
+    g_lr += 480000000uL / g_tmp;                                    /* + output line rate */
+    g_tmp = (uint32_t)g_mem_w * g_lr / 1000000uL;
+    vid_dbg_load = (uint16_t)g_tmp;
+    budget = (match_tin != 0uL && match_tout == match_tin && !match_frc_drop)
+           ? vid_dbg_bw_1to1 : vid_dbg_bw_budget;
+    if (g_tmp <= budget) goto done;
+    if (!vid_dbg_fit) {
+        st = VID_IN_OOR_BW;
+        goto done;
+    }
+    g_tmp = (uint32_t)budget * 1000000uL / g_lr;                    /* widest that fits */
+    if (tmds_mhz > vid_dbg_wide_mhz && g_in_w <= 1920u) {
+        /* Very fast input: two pixels per clock in the front end, as for 4K30 */
+        g_fit_wide = 1u;
+        if (g_tmp > (uint32_t)(g_in_w >> 1)) g_tmp = g_in_w >> 1;
+    }
+    if (g_tmp < 320uL) {
+        st = VID_IN_OOR_BW;
+        goto done;
+    }
+    if (g_mem_w > (uint16_t)g_tmp) g_mem_w = (uint16_t)g_tmp & (uint16_t)~1u;
+    st = VID_IN_FITTED;
+done:
+    vid_dbg_in_state = st;
+    vid_dbg_mem_w = g_mem_w;
+    return st;
+}
+
 static void video_configure_scaler(uint16_t out_w, uint16_t out_h) {
-    uint16_t in_w = out_w;
-    uint16_t in_h = out_h;
-    uint16_t disp_w = out_w;
-    uint16_t disp_h = out_h;
-    uint16_t mem_w, mem_h;
+    uint16_t in_w, in_h, disp_w, disp_h, mem_w, mem_h;
     uint16_t pre_h = 0x1000u, pre_v = 0x1000u;
     uint16_t post_h = 0x1000u, post_v = 0x1000u;
     uint8_t comp = 0u;
 
-    if (hdmirx_get_input_size(&in_w, &in_h)) {
-        if (aspect_pillarbox) {
-            sc_lhs = (uint32_t)in_w * (uint32_t)out_h;
-            sc_rhs = (uint32_t)out_w * (uint32_t)in_h;
-            if (sc_lhs < sc_rhs) {
-                /* Pillarbox (e.g. 4:3 / 5:4 / 16:10 inside 16:9) */
-                disp_w = (uint16_t)((sc_lhs + (uint32_t)(in_h >> 1)) / (uint32_t)in_h);
-                disp_w &= (uint16_t)~1u;
-                if (disp_w > out_w || (out_w - disp_w) <= 4u) disp_w = out_w;
-                if (disp_w < 64u) disp_w = 64u;
-            } else if (sc_lhs > sc_rhs) {
-                /* Letterbox (e.g. 16:9 inside 4:3) */
-                disp_h = (uint16_t)((sc_rhs + (uint32_t)(in_w >> 1)) / (uint32_t)in_w);
-                disp_h &= (uint16_t)~1u;
-                if (disp_h > out_h || (out_h - disp_h) <= 4u) disp_h = out_h;
-                if (disp_h < 64u) disp_h = 64u;
-            }
-        }
-        mem_w = (in_w < disp_w) ? in_w : disp_w;
-        mem_h = (in_h < disp_h) ? in_h : disp_h;
-        /* Wide-input (> 1920 px, 0xF038 bit 5): cap SDRAM line width to in_w / 2
-         * (pre_h >= 2.0x) to stay within the MS2130 pre-scaler/SDRAM write rate
-         * (e.g. 2560x1440@60 -> 1280x1080 in SDRAM -> 1920x1080 out; 4K30 -> 1920x1080). */
-        if (in_w > 1920u) {
-            uint16_t max_mem_w = in_w >> 1;
-            if (mem_w > max_mem_w) mem_w = max_mem_w;
-        }
-        if (in_w > mem_w) pre_h = (uint16_t)(((uint32_t)in_w << 12) / mem_w);
-        if (in_h > mem_h) pre_v = (uint16_t)(((uint32_t)in_h << 12) / mem_h);
-        if (mem_w < disp_w) post_h = (uint16_t)(((uint32_t)mem_w << 12) / disp_w);
-        if (mem_h < disp_h) post_v = (uint16_t)(((uint32_t)mem_h << 12) / disp_h);
-    } else {
-        mem_w = out_w;
-        mem_h = out_h;
-    }
+    applied_state = video_calc_geometry(out_w, out_h);
+    applied_mem_w = g_mem_w;
+    in_w = g_in_w;
+    in_h = g_in_h;
+    disp_w = g_disp_w;
+    disp_h = g_disp_h;
+    mem_w = g_mem_w;
+    mem_h = g_mem_h;
+    if (in_w > mem_w) pre_h = (uint16_t)(((uint32_t)in_w << 12) / mem_w);
+    if (in_h > mem_h) pre_v = (uint16_t)(((uint32_t)in_h << 12) / mem_h);
+    if (mem_w < disp_w) post_h = (uint16_t)(((uint32_t)mem_w << 12) / disp_w);
+    if (mem_h < disp_h) post_v = (uint16_t)(((uint32_t)mem_h << 12) / disp_h);
 
     /* Delay compensation (see video_write_active_windows). The wide-input path (0xF038
      * bit 5) is exact horizontally (4K -> 1080p measured), so only V is compensated there. */
     if (pre_v != 0x1000u)       comp |= SC_V_PRE;
     else if (post_v != 0x1000u) comp |= SC_V_POST;
-    if (pre_h != 0x1000u && in_w <= 1920u) comp |= SC_H_PRE;
+    if (pre_h != 0x1000u && in_w <= 1920u && !g_fit_wide) comp |= SC_H_PRE;
 
-    /* Wide-input (> 1920 px, e.g. 1440p/4K) or YCbCr 4:2:0 half-clock flag (0xF038 bit 5) */
-    if (in_w > 1920u || hdmirx_get_colorspace() == HDMI_CS_YCBCR420) {
+    /* Wide-input (> 1920 px, e.g. 1440p/4K), a fitted very fast input, or YCbCr 4:2:0:
+     * half-clock flag (0xF038 bit 5) */
+    if (in_w > 1920u || g_fit_wide || hdmirx_get_colorspace() == HDMI_CS_YCBCR420) {
         REG_VID_IN_FMT |= 0x20u;
     } else {
         REG_VID_IN_FMT &= (uint8_t)~0x20u;
@@ -424,6 +534,8 @@ void video_update_scaler(void) {
     video_configure_scaler(cur_out_w, cur_out_h);
     XREG(REG_TG_LATCH_ADDR) = 0x01;
     XREG(REG_VID_LATCH) = 0x01;
+    /* The input may have become (or stopped being) OUT OF RANGE for the committed mode */
+    uvc_on_input_changed();
 }
 
 void video_set_pillarbox(uint8_t enabled) {
@@ -431,32 +543,6 @@ void video_set_pillarbox(uint8_t enabled) {
     video_update_scaler();
 }
 
-/* Working XDATA temporaries & cache for 1-division incremental frame-rate search */
-static __xdata uint8_t  match_f006;
-static __xdata uint16_t match_htot;
-static __xdata uint16_t match_vtot;
-static __xdata uint32_t match_target_px;
-static __xdata uint32_t match_best_err;
-static __xdata uint32_t match_tol;
-static __xdata uint32_t match_prod;
-static __xdata uint32_t match_tmp;
-static __xdata uint32_t match_num;
-static __xdata uint32_t match_den;
-static __xdata uint16_t match_h_min;
-static __xdata uint16_t match_v_max;
-static __xdata uint16_t match_v;
-static __xdata uint16_t match_h;
-static __xdata uint32_t match_tin;
-static __xdata uint32_t match_treq;
-static __xdata uint32_t match_tout;      /* chosen output frame period, 24 MHz ticks */
-
-static __xdata uint8_t  match_frc_drop;  /* input faster than output */
-
-static __xdata uint16_t match_cache_w = 0;
-static __xdata uint16_t match_cache_h = 0;
-static __xdata uint8_t  match_cache_120 = 0xFF;
-static __xdata uint32_t match_cache_tin = 0;
-static __xdata uint32_t match_cache_treq = 0;
 
 /*
  * Output frame period, pixel clock divider (0xF006) and even htot x vtot.
@@ -617,6 +703,11 @@ void video_update_framerate(void) {
             XREG(0xF007) |= 0x03;
             XREG(0xF04D) |= 0x60;
         }
+    }
+    /* The SDRAM load depends on both line rates: refit if the result changed (last:
+     * video_update_scaler() may switch the stream to OUT OF RANGE) */
+    if (video_calc_geometry(cur_out_w, cur_out_h) != applied_state || g_mem_w != applied_mem_w) {
+        video_update_scaler();
     }
 }
 
@@ -1282,3 +1373,28 @@ uint8_t  video_get_pclk_div(void)  { return cur_f006; }
 uint16_t video_get_htot(void)      { return cur_htot; }
 uint16_t video_get_vtot(void)      { return cur_vtot; }
 uint8_t  video_is_live(void)       { return video_streaming; }
+
+/* Input state for the committed output mode (VID_IN_*), without touching the hardware */
+uint8_t video_check_input(uint16_t out_w, uint16_t out_h, uint32_t frame_interval_100ns, uint8_t is_mjpeg) {
+    uint8_t is_120hz = (!is_mjpeg && out_w == 1280u && out_h == 720u
+                        && frame_interval_100ns <= 100000uL) ? 1u : 0u;
+    if (!hdmirx_is_locked()) {
+        vid_dbg_in_state = VID_IN_NO_SIGNAL;
+        return VID_IN_NO_SIGNAL;
+    }
+    /* cur_ival is the committed interval whenever video is live, so this doesn't disturb it */
+    cur_ival = frame_interval_100ns ? frame_interval_100ns : 166666uL;
+    video_compute_matched_timing(out_w, out_h, is_120hz);
+    return video_calc_geometry(out_w, out_h);
+}
+
+uint8_t  video_get_input_state(void) { return hdmirx_is_locked() ? vid_dbg_in_state : VID_IN_NO_SIGNAL; }
+uint16_t video_get_mem_w(void)       { return vid_dbg_mem_w; }
+uint16_t video_get_sdram_load(void)  { return vid_dbg_load; }
+uint8_t  video_get_fit(void)         { return vid_dbg_fit; }
+
+void video_set_fit(uint8_t enabled) {
+    vid_dbg_fit = enabled ? 1u : 0u;
+    if (video_streaming) video_update_scaler();   /* refits, then re-checks the UVC path */
+    else                 uvc_on_input_changed();  /* e.g. leave OUT OF RANGE when fitting is on */
+}

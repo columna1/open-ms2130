@@ -6,6 +6,7 @@
 #include "audio.h"
 #include "hdmirx.h"
 #include "nosig.h"
+#include "uvc.h"
 #include "settings.h"
 #include "edid.h"
 
@@ -99,6 +100,7 @@ void main(void) {
     for (;;) {
         usb_hid_poll();
         hdmirx_poll();
+        uvc_poll();
         nosig_poll();
     }
 }

@@ -7,7 +7,7 @@
  *
  *   open-ms2130-ctl [-s SERIAL | -i INDEX] [status|watch [ms]|json|list|flash|version|
  *                   latency [low|tearfree] [--save]|pillarbox [on|off] [--save]|settings [reset]|
- *                   usb2 [on|off]|hpd [always|on-stream] [--save]|
+ *                   usb2 [on|off]|hpd [always|on-stream] [--save]|fit [on|off] [--save]|
  *                   edid [info|get [FILE]|set PRESET|FILE [--save]|default [--save]|presets|
  *                   export PRESET FILE]|flashread ADDR LEN]
  */
@@ -30,6 +30,7 @@
 #define CFG_PILLARBOX 0x02
 #define CFG_FORCE_USB2 0x03 /* live = this boot's link mode (read-only); saved = next boot */
 #define CFG_HPD_ON_STREAM 0x04 /* protocol >= 10: 1 = HPD high only while a UVC/UAC stream is open */
+#define CFG_FIT 0x05           /* protocol >= 11: 1 = fit over-budget inputs, 0 = OUT OF RANGE */
 #define CFG_SAVED 0x80       /* key | 0x80 = saved boot default (protocol >= 5) */
 #define CFG_RESET_SAVED 0xFE
 #define SAVED_UNSET 0xFF
@@ -64,6 +65,11 @@ typedef struct {
      * b1 rate > 48 kHz unsupported), FIFO wedge recoveries, raw 0xE27C */
     int16_t volume;
     uint8_t aud_gain, aud_health, aud_recovers, aud_fifo_sts;
+    /* protocol >= 11: input state for the committed mode (0 no signal, 1 live, 2 fitted,
+     * 3 OUT OF RANGE size, 4 OUT OF RANGE bandwidth), b0 fit on / b1 OUT OF RANGE screen shown,
+     * stored SDRAM width, unfitted SDRAM load (Mpx/s), raw input size and htot */
+    uint8_t in_state, fit_flags;
+    uint16_t mem_w, sdram_load, raw_w, raw_h, in_htot;
 } status_t;
 
 static libusb_device_handle *devh;
@@ -179,6 +185,8 @@ static int usb2_cmd(int argc, char **argv, int argi) {
     return 0;
 }
 
+#define FIT_ON_DESC "on (over-budget inputs are stored narrower: softer, but shown)"
+#define FIT_OFF_DESC "off (over-budget inputs show OUT OF RANGE)"
 #define HPD_ON_DESC "on-stream (HPD only while a UVC/UAC stream is open, lowest idle power)"
 #define HPD_OFF_DESC "always (source always sees a display)"
 
@@ -206,6 +214,8 @@ static int settings_cmd(int argc, char **argv, int argi) {
         printf("usb2       : %s\n", saved_name(v, "on (force USB 2.0 High-Speed)", "off (SuperSpeed capable)"));
     if (config_op((uint8_t)(CFG_HPD_ON_STREAM | CFG_SAVED), 0, 0, &v) == 0)
         printf("hpd        : %s\n", saved_name(v, HPD_ON_DESC, HPD_OFF_DESC));
+    if (config_op((uint8_t)(CFG_FIT | CFG_SAVED), 0, 0, &v) == 0)
+        printf("fit        : %s\n", saved_name(v, FIT_ON_DESC, FIT_OFF_DESC));
     return 0;
 }
 
@@ -328,6 +338,12 @@ static int read_status(status_t *s) {
         s->volume = (int16_t)le16(d); s->aud_gain = d[2]; s->aud_health = d[3];
         s->aud_recovers = d[4]; s->aud_fifo_sts = d[5];
     }
+    if (s->proto >= 11) {
+        if ((r = read_page(15, d)) != 0) return r;
+        s->in_state = d[0]; s->fit_flags = d[1]; s->mem_w = le16(d + 2); s->sdram_load = le16(d + 4);
+        if ((r = read_page(16, d)) != 0) return r;
+        s->raw_w = le16(d); s->raw_h = le16(d + 2); s->in_htot = le16(d + 4);
+    }
     return 0;
 }
 
@@ -410,12 +426,19 @@ static const char *latency_name(const status_t *s) {
     return s->low_latency ? "low-latency single-buffer (can tear)" : "tear-free double-buffer (+1 frame)";
 }
 
+static const char *in_state_name(uint8_t st) {
+    static const char *n[] = { "no signal", "live", "fitted", "out-of-range-size", "out-of-range-bandwidth" };
+    return st < 5 ? n[st] : "?";
+}
+
 static void print_status(const status_t *s) {
     unsigned ow, oh;
     frame_dims(s, &ow, &oh);
     if (s->flags & 0x01) {
+        unsigned iw = s->in_w, ih = s->in_h;
+        if (s->proto >= 11 && !iw) { iw = s->raw_w; ih = s->raw_h; } /* unsupported size */
         printf("HDMI input : %ux%u @ %.3f Hz, %s, TMDS %.2f MHz\n",
-               s->in_w, s->in_h, in_fps(s), cs_desc(s), tmds_mhz(s));
+               iw, ih, in_fps(s), cs_desc(s), tmds_mhz(s));
         printf("HDMI audio : %u Hz%s%s\n", s->audio_rate,
                s->audio_rate > 48000 ? " (unsupported: the MS2130 audio path only takes <= 48 kHz)"
                : s->audio_rate != 48000 ? " (ASRC -> 48000 Hz)" : "",
@@ -428,8 +451,26 @@ static void print_status(const status_t *s) {
     printf("UVC output : %s %ux%u @ %.2f fps, %s%s\n",
            s->fmt_idx == 2 ? "MJPEG" : "YUY2", ow, oh,
            s->interval_100ns ? 1e7 / s->interval_100ns : 0.0,
-           (s->flags & 0x08) ? ((s->flags & 0x10) ? "streaming NO SIGNAL screen" : "streaming live") : "idle",
+           (s->flags & 0x08) ? ((s->flags & 0x10) ? ((s->fit_flags & 2) ? "streaming OUT OF RANGE screen"
+                                                                         : "streaming NO SIGNAL screen")
+                                                  : "streaming live") : "idle",
            (s->flags & 0x80) ? ", pillarbox" : ", stretch");
+    if (s->proto >= 11 && (s->flags & 0x01)) {
+        char load[48] = "";
+        if (s->sdram_load) snprintf(load, sizeof load, ", SDRAM load %u Mpx/s", s->sdram_load);
+        switch (s->in_state) {
+        case 1: printf("Input fit  : full width (%u px stored%s)\n", s->mem_w, load); break;
+        case 2: printf("Input fit  : fitted, stored %u px wide (softer) to fit SDRAM bandwidth%s unfitted\n",
+                       s->mem_w, load); break;
+        case 3: printf("Input fit  : OUT OF RANGE, unsupported input size %ux%u (htot %u)\n",
+                       s->raw_w, s->raw_h, s->in_htot); break;
+        case 4: printf("Input fit  : OUT OF RANGE, too fast for this output mode%s%s\n", load,
+                       (s->fit_flags & 1) ? "" : " (fit off)"); break;
+        default: break;
+        }
+        printf("Fit policy : %s\n", (s->fit_flags & 1) ? "fit (over-budget inputs stored narrower)"
+                                                       : "strict (over-budget inputs show OUT OF RANGE)");
+    }
     bw_t b = bandwidth(s);
     if (b.valid) {
         printf("Bandwidth  : %.1f MB/s video (%.1f%% of %s), output %.3f fps\n", b.mbps,
@@ -514,6 +555,12 @@ static void print_json(const status_t *s) {
     if (s->proto >= 10)
         printf("\"hpd\":{\"policy\":\"%s\",\"high\":%s},",
                (s->edid_flags & 0x10) ? "on-stream" : "always", (s->edid_flags & 0x20) ? "true" : "false");
+    if (s->proto >= 11)
+        printf("\"fit\":{\"state\":\"%s\",\"policy\":\"%s\",\"oor_screen\":%s,\"stored_width\":%u,"
+               "\"sdram_load_mpx_s\":%u,\"raw_width\":%u,\"raw_height\":%u,\"input_htot\":%u},",
+               in_state_name(s->in_state), (s->fit_flags & 1) ? "fit" : "strict",
+               (s->fit_flags & 2) ? "true" : "false", s->mem_w, s->sdram_load, s->raw_w, s->raw_h,
+               s->in_htot);
     printf("\"uid\":");
     if (s->uid_valid) {
         printf("\"");
@@ -924,6 +971,10 @@ static void usage(const char *p) {
         "                Show or set aspect-preserving pillarbox/letterbox (built-in default: on)\n"
         "                --save also stores the (new or current) value in SPI flash as the boot default\n"
         "  usb2 [on|off]  Show or save forcing USB 2.0 High-Speed at boot (testing; needs a replug)\n"
+        "  fit [on|off] [--save]\n"
+        "                Inputs too fast for the SDRAM at the chosen output mode (e.g. 1080p75 into\n"
+        "                1080p60): on = store them narrower and show them, a bit softer (built-in\n"
+        "                default); off = show the OUT OF RANGE screen instead\n"
         "  hpd [always|on-stream] [--save]\n"
         "                Show or set the HPD policy: always = source always sees a display (built-in\n"
         "                default); on-stream = like stock, HPD only while a UVC/UAC stream is open\n"
@@ -954,7 +1005,7 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "status") && strcmp(cmd, "json") && strcmp(cmd, "watch") && strcmp(cmd, "list")
         && strcmp(cmd, "flash") && strcmp(cmd, "version") && strcmp(cmd, "latency")
         && strcmp(cmd, "flashread") && strcmp(cmd, "pillarbox") && strcmp(cmd, "settings")
-        && strcmp(cmd, "edid") && strcmp(cmd, "usb2") && strcmp(cmd, "hpd")) {
+        && strcmp(cmd, "edid") && strcmp(cmd, "usb2") && strcmp(cmd, "hpd") && strcmp(cmd, "fit")) {
         usage(argv[0]);
         return 1;
     }
@@ -998,6 +1049,13 @@ int main(int argc, char **argv) {
         } else if (r == 0) {
             r = setting_cmd(CFG_HPD_ON_STREAM, "on-stream", "always", HPD_ON_DESC, HPD_OFF_DESC,
                             argc, argv, argi + 1);
+        }
+    } else if (strcmp(cmd, "fit") == 0) {
+        if ((r = read_status(&s)) == 0 && s.proto < 11) {
+            fprintf(stderr, "Firmware status protocol %u has no fit setting (needs >= 11)\n", s.proto);
+            r = 3;
+        } else if (r == 0) {
+            r = setting_cmd(CFG_FIT, "on", "off", FIT_ON_DESC, FIT_OFF_DESC, argc, argv, argi + 1);
         }
     } else if (strcmp(cmd, "usb2") == 0) {
         r = usb2_cmd(argc, argv, argi + 1);

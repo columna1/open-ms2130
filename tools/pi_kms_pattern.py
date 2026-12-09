@@ -9,6 +9,9 @@ Drives the stick's HDMI input with exact pixel values and no compositor in the w
 
 Commands (one per line on the FIFO /tmp/kmsctl, created by root: chmod 666 it):
   mode W H HZ               set a mode from the sink's EDID (closest refresh)
+  modeline KHZ HD HSS HSE HT VD VSS VSE VT [+hsync|-hsync|+vsync|-vsync|interlace ...]
+                            set an arbitrary mode (not limited to the EDID; out-of-range tests)
+  bpc N                     connector "max bpc" (8 / 10 / 12: deep colour if the EDID allows it)
   range auto|full|limited   connector "Broadcast RGB" (AVI Q follows only if the EDID sets QS)
   pat patches               6x4 exact RGB patches (colour / quantization-range tests)
   pat geom                  1-px white border + 3x3 fiducial squares (scaling / placement)
@@ -104,13 +107,32 @@ def draw_counter(a, n, w, h):
     a[h // 5: h - h // 5, x:x + 16, :3] = 255
 
 
-def setup_mode(w, h, hz):
-    modes = [m for m in conn.get_modes() if m.hdisplay == w and m.vdisplay == h
-             and not (m.flags & 0x10)]
-    if not modes:
-        ack(f"ERR no mode {w}x{h}")
-        return False
-    m = min(modes, key=lambda m: abs(m.clock * 1000.0 / (m.htotal * m.vtotal) - hz))
+MODE_FLAGS = {"+hsync": 0x1, "-hsync": 0x2, "+vsync": 0x4, "-vsync": 0x8, "interlace": 0x10}
+
+
+def custom_mode(v):
+    m = pykms.Videomode()
+    m.clock = int(v[0])
+    (m.hdisplay, m.hsync_start, m.hsync_end, m.htotal,
+     m.vdisplay, m.vsync_start, m.vsync_end, m.vtotal) = (int(x) for x in v[1:9])
+    flags = 0
+    for f in v[9:]:
+        flags |= MODE_FLAGS[f]
+    m.flags = flags or (MODE_FLAGS["+hsync"] | MODE_FLAGS["+vsync"])
+    m.vrefresh = round(m.clock * 1000.0 / (m.htotal * m.vtotal))
+    m.name = f"{m.hdisplay}x{m.vdisplay}"
+    return m
+
+
+def setup_mode(w, h, hz, m=None):
+    if m is None:
+        modes = [m for m in conn.get_modes() if m.hdisplay == w and m.vdisplay == h
+                 and not (m.flags & 0x10)]
+        if not modes:
+            ack(f"ERR no mode {w}x{h}")
+            return False
+        m = min(modes, key=lambda m: abs(m.clock * 1000.0 / (m.htotal * m.vtotal) - hz))
+    state["m"] = m
     real = m.clock * 1000.0 / (m.htotal * m.vtotal)
     fbs = [pykms.DumbFramebuffer(card, w, h, "XR24") for _ in range(2)]
     modeb = m.to_blob(card)
@@ -174,6 +196,14 @@ while True:
             try:
                 if p[0] == "mode":
                     setup_mode(int(p[1]), int(p[2]), float(p[3]))
+                elif p[0] == "modeline":
+                    m = custom_mode(p[1:])
+                    setup_mode(m.hdisplay, m.vdisplay, 0, m)
+                elif p[0] == "bpc":
+                    req = pykms.AtomicReq(card)
+                    req.add(conn, "max bpc", int(p[1]))
+                    r = req.commit_sync(allow_modeset=True)
+                    ack(f"OK bpc {p[1]} r={r}")
                 elif p[0] == "range":
                     set_range({"auto": 0, "full": 1, "limited": 2}[p[1]])
                 elif p[0] == "pat":
@@ -189,7 +219,10 @@ while True:
                     state["fbs"] = []
                     ack(f"OK off r={r}")
                 elif p[0] == "on":
-                    setup_mode(state["w"], state["h"], float(p[1]) if len(p) > 1 else 60)
+                    if len(p) == 1 and state.get("m") is not None:
+                        setup_mode(state["w"], state["h"], 0, state["m"])
+                    else:
+                        setup_mode(state["w"], state["h"], float(p[1]) if len(p) > 1 else 60)
                 elif p[0] == "quit":
                     ack("BYE")
                     sys.exit(0)

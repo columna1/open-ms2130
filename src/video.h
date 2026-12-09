@@ -54,6 +54,19 @@ uint8_t  video_get_pclk_div(void);   /* live 0xF006 (pixel clock = 480 MHz / (di
 uint16_t video_get_htot(void);       /* live output timing totals: fps = pclk / (htot * vtot) */
 uint16_t video_get_vtot(void);
 uint8_t  video_is_live(void);
+
+/* Input state for an output mode (see video_calc_geometry in video.c) */
+#define VID_IN_NO_SIGNAL  0u  /* HDMI not locked */
+#define VID_IN_LIVE       1u
+#define VID_IN_FITTED     2u  /* live, stored narrower in SDRAM to fit the bandwidth budget */
+#define VID_IN_OOR_SIZE   3u  /* OUT OF RANGE: input size outside 320..4096 x 240..2160 */
+#define VID_IN_OOR_BW     4u  /* OUT OF RANGE: over the SDRAM budget (fitting off or impossible) */
+uint8_t  video_check_input(uint16_t out_w, uint16_t out_h, uint32_t frame_interval_100ns, uint8_t is_mjpeg);
+uint8_t  video_get_input_state(void); /* last computed VID_IN_* (NO_SIGNAL while unlocked) */
+uint16_t video_get_mem_w(void);       /* stored SDRAM width of that result */
+uint16_t video_get_sdram_load(void);  /* unfitted SDRAM load, Mpx/s (0 = unknown) */
+void     video_set_fit(uint8_t enabled); /* 1 = fit over-budget inputs (default), 0 = OUT OF RANGE */
+uint8_t  video_get_fit(void);
 uint8_t  video_is_gated(void);       /* 1 while the idle power gating has the pipeline off */        /* 1 while the hardware 0xF120 path is streaming */
 
 #endif /* VIDEO_H */

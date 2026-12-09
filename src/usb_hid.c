@@ -200,9 +200,10 @@ static __xdata uint16_t ep5_pending_uframe = 0;
 static __xdata uint8_t setup_pkt[8];
 
 /* 9: page 3 bFrameIndex numbers the 11-size list (1 = 1920x1080 .. 11 = 640x480, uvc.c)
- * 10: HPD policy (HID_CFG_HPD_ON_STREAM; page 4 d5 b4/b5) */
-#define HID_STATUS_PROTO_VER    10u
-#define HID_STATUS_NUM_PAGES    15u
+ * 10: HPD policy (HID_CFG_HPD_ON_STREAM; page 4 d5 b4/b5)
+ * 11: input fit / OUT OF RANGE (HID_CFG_FIT, pages 15/16, page 0 b4 also = OUT OF RANGE screen) */
+#define HID_STATUS_PROTO_VER    11u
+#define HID_STATUS_NUM_PAGES    17u
 
 /*
  * HID_OP_CONFIG keys. 0x01..0x7F act on the live setting (RAM only); key | 0x80 is the saved
@@ -214,6 +215,7 @@ static __xdata uint8_t setup_pkt[8];
                                         * Live value is read-only (what this boot used); the saved
                                         * key 0x83 takes effect at the next replug. */
 #define HID_CFG_HPD_ON_STREAM   0x04u  /* 1 = HPD high only while a UVC/UAC stream is open (stock), 0 = always */
+#define HID_CFG_FIT             0x05u  /* 1 = fit over-budget inputs (narrower SDRAM copy), 0 = OUT OF RANGE */
 #define HID_CFG_SAVED           0x80u
 #define HID_CFG_RESET_SAVED     0xFEu  /* set: clear every saved default; value = settings store state */
 
@@ -259,6 +261,12 @@ static void put_le32(__xdata uint8_t *p, uint32_t v) {
  *  14 audio2 : (protocol >= 8) d0..1 UAC volume (int16, 1/256 dB), d2 0xF0A3 hardware gain,
  *              d3 health (b0 RX audio FIFO wedged, b1 HDMI rate > 48 kHz = unsupported),
  *              d4 FIFO wedge recoveries, d5 raw 0xE27C RX audio FIFO status
+ *  15 fit    : (protocol >= 11) d0 input state for the committed mode (VID_IN_*: 0 no signal,
+ *              1 live, 2 live fitted, 3 OUT OF RANGE size, 4 OUT OF RANGE bandwidth), d1 b0 fit
+ *              policy on, b1 OUT OF RANGE screen shown, d2..3 stored SDRAM width, d4..5 unfitted
+ *              SDRAM load (Mpx/s, 0 = unknown). Computed when the input or stream changes.
+ *  16 rawin  : (protocol >= 11) d0..1 / d2..3 raw detected active width / height (also when
+ *              unsupported), d4..5 input htot
  * Firmware without this op never writes 0xA1 into the response, so hosts detect support by
  * checking resp[0] == 0xA1 && resp[1] == page.
  */
@@ -359,6 +367,19 @@ static void hid_fill_status(uint8_t page) {
             d[4] = aud_dbg_recovers;
             d[5] = audio_get_fifo_sts();
             break;
+        case 15u:
+            d[0] = video_get_input_state();
+            d[1] = (uint8_t)(video_get_fit()
+                   | ((nosig_is_active() && nosig_shown_message() == NOSIG_MSG_OUT_OF_RANGE) ? 0x02u : 0u));
+            put_le16(&d[2], video_get_mem_w());
+            put_le16(&d[4], video_get_sdram_load());
+            break;
+        case 16u:
+            hdmirx_get_raw_size(&w, &h);
+            put_le16(&d[0], w);
+            put_le16(&d[2], h);
+            put_le16(&d[4], hdmirx_get_input_htot());
+            break;
         default:
             break;
     }
@@ -432,6 +453,10 @@ static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
             if (set) hdmirx_set_hpd_policy(val);
             hid_resp_buf[2] = hdmirx_get_hpd_policy();
             return;
+        case HID_CFG_FIT:
+            if (set) video_set_fit(val);
+            hid_resp_buf[2] = video_get_fit();
+            return;
         case HID_CFG_SAVED | HID_CFG_LOW_LATENCY: field = SETTING_LOW_LATENCY; break;
         case HID_CFG_FORCE_USB2:
             hid_resp_buf[2] = dwc3_forced_hs;
@@ -439,6 +464,7 @@ static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
         case HID_CFG_SAVED | HID_CFG_PILLARBOX:   field = SETTING_PILLARBOX;   break;
         case HID_CFG_SAVED | HID_CFG_FORCE_USB2:  field = SETTING_FORCE_USB2;  break;
         case HID_CFG_SAVED | HID_CFG_HPD_ON_STREAM: field = SETTING_HPD_ON_STREAM; break;
+        case HID_CFG_SAVED | HID_CFG_FIT:           field = SETTING_FIT;           break;
         case HID_CFG_RESET_SAVED:
             /* Also drops the saved EDID; the live one stays until replug or "edid default" */
             if (set) {

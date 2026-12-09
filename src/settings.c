@@ -78,6 +78,7 @@ void settings_apply(void) {
     if (cur[SETTING_PILLARBOX] != SETTINGS_UNSET) uvc_set_pillarbox(cur[SETTING_PILLARBOX]);
     /* Always set: the policy variable isn't otherwise initialised (unset = HPD always high) */
     hdmirx_set_hpd_policy(cur[SETTING_HPD_ON_STREAM] == 1u ? HDMI_HPD_ON_STREAM : HDMI_HPD_ALWAYS);
+    if (cur[SETTING_FIT] != SETTINGS_UNSET) video_set_fit(cur[SETTING_FIT]);
 }
 
 void settings_init(void) {

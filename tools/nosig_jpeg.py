@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Reference model of the firmware's MJPEG NO SIGNAL encoder (DC-only, restart per MCU row).
 
-Usage: nosig_jpeg.py W H [phase] [out.jpg]   -> writes a JPEG and prints row stats.
+Usage: nosig_jpeg.py W H [phase] [out.jpg] [msg]   -> writes a JPEG and prints row stats.
+msg: 0 = "NO SIGNAL" (default), 1 = "OUT OF RANGE" (amber indicator).
 """
 import sys
 
@@ -14,13 +15,23 @@ FONT = [
     [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0E],  # G
     [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],  # A
     [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],  # L
+    [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],  # U
+    [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],  # T
+    [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],  # F
+    [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],  # R
+    [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],  # E
 ]
-MSG = [1, 2, 0, 3, 4, 5, 1, 6, 7]
+MSGS = [
+    [1, 2, 0, 3, 4, 5, 1, 6, 7],                # NO SIGNAL
+    [2, 8, 9, 0, 2, 10, 0, 11, 6, 1, 5, 12],    # OUT OF RANGE
+]
+MSG = MSGS[0]
 
 BG = (22, 128, 128)
 TEXT = (220, 128, 128)
 DOT_DIM = (48, 132, 124)
 DOT_LIT = (160, 160, 100)
+DOT_OOR = (160, 72, 164)    # amber, OUT OF RANGE
 
 # DC table: cat0 -> '0' (1 bit), cat1..7 -> 4 bits 1000..1110, cat8 -> 5 bits 11110
 DC_BITS = [1, 0, 0, 7, 1] + [0] * 11   # counts of codes of length 1..16
@@ -40,7 +51,7 @@ def dc_code(cat):
 def layout(w, h):
     """Returns dict with geometry in MCU-row / pixel units (all block aligned)."""
     gp = 16 if w >= 1600 else 8                 # glyph pixel size (px), multiple of 8
-    text_w = 53 * gp
+    text_w = (6 * len(MSG) - 1) * gp
     text_x0 = ((w - text_w) // 2) & ~7
     rows_per_font_row = gp // 8                 # MCU rows (8 px tall) per glyph row
     seg_w, gap = (48, 32) if w >= 1600 else (32, 16)
@@ -64,7 +75,7 @@ def font_row_pixels(L, fr, x):
         return False
     col = rel // L['gp']
     ci, cc = divmod(col, 6)
-    if ci >= 9 or cc >= 5:
+    if ci >= len(MSG) or cc >= 5:
         return False
     return bool(FONT[MSG[ci]][fr] & (0x10 >> cc))
 
@@ -76,7 +87,7 @@ def ind_color(L, phase, x):
     s, off = divmod(rel, L['seg_w'] + L['gap'])
     if s >= 4 or off >= L['seg_w']:
         return BG
-    return DOT_LIT if s == phase else DOT_DIM
+    return (DOT_OOR if MSG is MSGS[1] else DOT_LIT) if s == phase else DOT_DIM
 
 
 class Bits:
@@ -173,6 +184,7 @@ def build(w, h, phase=0):
 if __name__ == '__main__':
     w, h = int(sys.argv[1]), int(sys.argv[2])
     phase = int(sys.argv[3]) if len(sys.argv) > 3 else 0
+    MSG = MSGS[int(sys.argv[5])] if len(sys.argv) > 5 else MSGS[0]
     jpg, rows, L = build(w, h, phase)
     out = sys.argv[4] if len(sys.argv) > 4 else f'/dev/null'
     open(out, 'wb').write(jpg)

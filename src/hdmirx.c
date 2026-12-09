@@ -5,6 +5,7 @@
 #include "audio.h"
 #include "uvc.h"
 #include "usb_hid.h"
+#include "dwc3.h"
 
 #define XREG(addr) (*((volatile __xdata uint8_t *)(addr)))
 
@@ -325,6 +326,7 @@ static __xdata uint8_t  hdmi_locked = 0;
 static __xdata uint8_t  hdmi_stable_cnt = 0;
 static __xdata uint8_t  hdmi_unlock_cnt = 0;
 static __xdata uint16_t hdmi_poll_div = 0;
+static __xdata uint16_t hdmi_poll_uf = 0;     /* DSTS.SOFFN at the last poll */
 static __xdata uint16_t hdmi_last_w = 0;
 static __xdata uint16_t hdmi_last_h = 0;
 static __xdata uint8_t  hdmi_last_cs = HDMI_CS_RGB;
@@ -336,11 +338,13 @@ static __xdata uint8_t  hdmi_ticks_stable = 0;
 static __xdata uint8_t  hdmi_has_5v = 0;      /* telemetry: last polled +5V detect */
 static __xdata uint8_t  hdmi_clk_stable = 0;  /* telemetry: last polled CKM stable bit */
 static __xdata uint16_t hdmi_clk_rate = 0;    /* telemetry: last polled CKM TMDS rate (raw) */
+__xdata uint8_t hdmi_dbg_bad_size = 0;        /* consecutive locked polls with an unsupported size */
+#define HDMI_BAD_SIZE_POLLS 5u                /* ~0.5 s: longer than a source's mode-switch blanking */
 
 static uint32_t hdmirx_read_frame_ticks(void) {
     uint32_t t = dwc_hdmi_read32(HDMI_MD_FRAME_TICKS);
-    /* Valid range: 20 Hz (1,200,000 ticks) .. 150 Hz (160,000 ticks) @ 24 MHz */
-    if (t < 160000uL || t > 1200000uL) {
+    /* Valid range: 20 Hz (1,200,000 ticks) .. 240 Hz (100,000 ticks) @ 24 MHz */
+    if (t < 100000uL || t > 1200000uL) {
         return 0uL;
     }
     return t;
@@ -348,6 +352,14 @@ static uint32_t hdmirx_read_frame_ticks(void) {
 
 static uint32_t u32_abs_diff(uint32_t a, uint32_t b) {
     return (a >= b) ? (a - b) : (b - a);
+}
+
+/* New input mode: forget the old frame period, so an unmeasurable new one (outside 20..240 Hz)
+ * reads as unknown instead of keeping the previous mode's rate */
+static void hdmirx_forget_framerate(void) {
+    hdmi_frame_ticks = 0uL;
+    hdmi_cand_ticks = 0uL;
+    hdmi_ticks_stable = 0u;
 }
 
 static void hdmirx_poll_framerate(uint8_t force) {
@@ -359,6 +371,7 @@ static void hdmirx_poll_framerate(uint8_t force) {
         hdmi_cand_ticks = t;
         hdmi_ticks_stable = 2u;
         video_update_framerate();
+        uvc_on_input_changed();
         return;
     }
 
@@ -375,6 +388,7 @@ static void hdmirx_poll_framerate(uint8_t force) {
         if (hdmi_frame_ticks == 0uL || u32_abs_diff(t, hdmi_frame_ticks) >= 24uL) {
             hdmi_frame_ticks = t;
             video_update_framerate();
+            uvc_on_input_changed();
         }
     }
 }
@@ -497,15 +511,36 @@ uint8_t hdmirx_get_input_size(uint16_t *w, uint16_t *h) {
     return 1u;
 }
 
+void hdmirx_get_raw_size(uint16_t *w, uint16_t *h) {
+    *w = (uint16_t)XREG(HDMI_MD_HACT_PX) | ((uint16_t)XREG(HDMI_MD_HACT_PX + 1u) << 8);
+    *h = (uint16_t)XREG(HDMI_MD_VAL) | ((uint16_t)XREG(HDMI_MD_VAL + 1u) << 8);
+}
+
+uint16_t hdmirx_get_input_htot(void) {
+    /* Upper half of the 32-bit word at 0xE14C: byte reads of it return 0 */
+    return (uint16_t)(dwc_hdmi_read32(HDMI_MD_HTOT - 2u) >> 16);
+}
+
+uint8_t hdmirx_input_unsupported(void) {
+    return (hdmi_locked && hdmi_dbg_bad_size >= HDMI_BAD_SIZE_POLLS) ? 1u : 0u;
+}
+
 void hdmirx_poll(void) {
     uint32_t ckm;
     uint16_t clk_rate;
     uint8_t stable;
     uint8_t has_5v;
 
-    /* Run at ~10 Hz inside main loop so USB polling stays ultra-responsive */
-    if (++hdmi_poll_div < 4000u) return;
+    /* Run at ~10 Hz inside main loop so USB polling stays ultra-responsive. The loop count
+     * alone stretches a lot while the CPU streams the NO SIGNAL / OUT OF RANGE screen (the
+     * 1.2 s unlock debounce took 13.5 s in YUY2, 7.4 s in MJPEG), so also poll once 100 ms of
+     * USB (micro)frames (DSTS.SOFFN, 125 us; stops in suspend, where the loop count rules). */
+    if (++hdmi_poll_div < 4000u) {
+        if ((hdmi_poll_div & 63u) != 0u) return;
+        if ((uint16_t)(((uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3) - hdmi_poll_uf) & 0x3FFFu) < 800u) return;
+    }
     hdmi_poll_div = 0u;
+    hdmi_poll_uf = (uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3);
 
     hdmirx_hpd_poll();
 
@@ -534,6 +569,8 @@ void hdmirx_poll(void) {
             hdmi_locked = 1u;
             hdmi_last_w = 0u;
             hdmi_last_h = 0u;
+            hdmi_dbg_bad_size = 0u;
+            hdmirx_forget_framerate();
             /* Switch from hardware test pattern to live HDMI input & apply AVI CSC */
             hdmirx_update_colorspace(1u);
             hdmirx_poll_framerate(1u);
@@ -548,11 +585,28 @@ void hdmirx_poll(void) {
             hdmi_last_band = band;
             hdmi_last_w = 0u;
             hdmi_last_h = 0u;
+            hdmirx_forget_framerate();
             hdmirx_phy_tmds_lock(band);
             audio_on_hdmi_lock();
         } else {
             uint16_t iw, ih;
-            if (hdmirx_get_input_size(&iw, &ih) && (iw != hdmi_last_w || ih != hdmi_last_h)) {
+            uint8_t size_ok = hdmirx_get_input_size(&iw, &ih);
+            /* Unsupported size (e.g. 5120x1440, 256x240): OUT OF RANGE once it persists */
+            if (!size_ok) {
+                if (hdmi_dbg_bad_size < 0xFFu && ++hdmi_dbg_bad_size == HDMI_BAD_SIZE_POLLS) {
+                    hdmi_last_w = 0u;
+                    hdmi_last_h = 0u;
+                    hdmirx_forget_framerate();
+                    uvc_on_input_changed();
+                }
+            } else if (hdmi_dbg_bad_size) {
+                if (hdmi_dbg_bad_size >= HDMI_BAD_SIZE_POLLS) {
+                    hdmi_dbg_bad_size = 0u;
+                    uvc_on_input_changed();
+                }
+                hdmi_dbg_bad_size = 0u;
+            }
+            if (size_ok && (iw != hdmi_last_w || ih != hdmi_last_h)) {
                 /* Reprogram the scaler before trusting 0xF618 below: it counts active pixels
                  * after the programmed pre-scaler input config (0xF604 / 0xF038 bit 5), so a
                  * stale 4K30 / 1440p setup (2:1) made a 720 px input read 360. The DMI check
@@ -560,6 +614,7 @@ void hdmirx_poll(void) {
                  * below never ran (4K30 -> 480p/576p/640x480: wrong scaler, silent audio). */
                 hdmi_last_w = iw;
                 hdmi_last_h = ih;
+                hdmirx_forget_framerate();
                 video_update_scaler();
                 audio_on_hdmi_lock();
             } else {
@@ -595,6 +650,7 @@ void hdmirx_poll(void) {
             hdmi_locked = 0u;
             hdmi_last_w = 0u;
             hdmi_last_h = 0u;
+            hdmi_dbg_bad_size = 0u;
             hdmi_last_cs = HDMI_CS_RGB;
             hdmi_last_band = 0xFFu;
             hdmi_frame_ticks = 0uL;

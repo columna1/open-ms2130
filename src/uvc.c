@@ -467,26 +467,53 @@ uint8_t uvc_pu_set(uint8_t cs, const __xdata uint8_t *buf) {
     return 1u;
 }
 
-/* --- Live HDMI Hardware DMA <-> Pre-rendered "NO SIGNAL" Streamer --- */
+/* --- Live HDMI Hardware DMA <-> Pre-rendered "NO SIGNAL" / "OUT OF RANGE" Streamer --- */
 
-void uvc_stream_start(void) {
+/* Live video when HDMI is locked and the input can be shown at the committed mode; otherwise
+ * the CPU-drawn screen, whose message this selects (applied at its next start). */
+static uint8_t uvc_input_live(void) {
     uint16_t w, h;
-    uint8_t is_mjpeg;
-    if (stream_active) return;
-    /* Committed without a probe, or the link speed changed the lists: resolve against them */
-    uvc_resolve(&uvc_state.format_index, &uvc_state.frame_index, &uvc_state.frame_interval);
+    uint8_t st;
     uvc_cur_dims(&w, &h);
-    is_mjpeg = (uvc_state.format_index == 2u) ? 1u : 0u;
-    stream_active = 1u;
-    switch_to_nosig = 0u;
-    /* Live HDMI uses the hardware pipeline; when unlocked, both YUY2 and MJPEG stream the
-     * CPU-composed animated NO SIGNAL screen from DWC3 SRAM (see nosig.c). */
-    if (hdmirx_is_locked()) {
+    st = video_check_input(w, h, uvc_state.frame_interval, (uvc_state.format_index == 2u) ? 1u : 0u);
+    nosig_set_message((st == VID_IN_OOR_SIZE || st == VID_IN_OOR_BW)
+                      ? NOSIG_MSG_OUT_OF_RANGE : NOSIG_MSG_NO_SIGNAL);
+    return (st == VID_IN_LIVE || st == VID_IN_FITTED) ? 1u : 0u;
+}
+
+/* Start live hardware video or the CPU-drawn screen, whichever uvc_input_live() picks */
+static void uvc_start_path(void) {
+    uint16_t w, h;
+    uint8_t is_mjpeg = (uvc_state.format_index == 2u) ? 1u : 0u;
+    uvc_cur_dims(&w, &h);
+    if (uvc_input_live()) {
         nosig_invalidate_sram();
         video_stream_start(w, h, uvc_state.frame_interval, is_mjpeg);
     } else {
         nosig_stream_start(w, h, is_mjpeg, uvc_state.frame_interval);
     }
+}
+
+/* Live -> CPU-drawn screen: stop the 0xF120 DMA, then start the screen at DEPENDXFER
+ * EPCMDCMPLT (uvc_on_ep7_cmd_complete) or right away if EP 7 is already idle. */
+static void uvc_switch_to_screen(void) {
+    switch_to_nosig = 1u;
+    video_stream_stop();
+    if (!dwc3_ep_bulk_in_is_ending()) {
+        switch_to_nosig = 0u;
+        uvc_start_path();
+    }
+}
+
+void uvc_stream_start(void) {
+    if (stream_active) return;
+    /* Committed without a probe, or the link speed changed the lists: resolve against them */
+    uvc_resolve(&uvc_state.format_index, &uvc_state.frame_index, &uvc_state.frame_interval);
+    stream_active = 1u;
+    switch_to_nosig = 0u;
+    /* Live HDMI uses the hardware pipeline; when unlocked or out of range, both YUY2 and MJPEG
+     * stream the CPU-composed animated screen from DWC3 SRAM (see nosig.c). */
+    uvc_start_path();
 }
 
 void uvc_stream_stop(void) {
@@ -505,16 +532,11 @@ void uvc_stream_on_xfer_complete(void) {
     is_mjpeg = (uvc_state.format_index == 2u) ? 1u : 0u;
     if (nosig_is_active()) {
         if (nosig_on_xfer_complete()) {
-            /* Clean EOF handover from NO SIGNAL -> live HDMI hardware DMA */
-            uvc_cur_dims(&w, &h);
-            if (hdmirx_is_locked()) {
-                nosig_invalidate_sram();
-                video_stream_start(w, h, uvc_state.frame_interval, is_mjpeg);
-            } else {
-                nosig_stream_start(w, h, is_mjpeg, uvc_state.frame_interval);
-            }
+            /* Clean EOF handover from the screen -> live HDMI hardware DMA (or the screen
+             * again, with a new message) */
+            uvc_start_path();
         }
-    } else if (hdmirx_is_locked()) {
+    } else if (hdmirx_is_locked() && !switch_to_nosig) {
         /* Unexpected XFERCOMPLETE on infinite HW ring (e.g. ZLP race on live restart):
          * re-arm 0xF120 + EP 7 circular TRB ring immediately. */
         uvc_cur_dims(&w, &h);
@@ -522,40 +544,53 @@ void uvc_stream_on_xfer_complete(void) {
     }
 }
 
-void uvc_on_hdmi_locked(void) {
-    if (!stream_active) return;
+/* Re-check the input (size, rate, fit setting) against the committed mode and switch between
+ * live video, OUT OF RANGE and NO SIGNAL at a clean boundary when the answer changed. */
+static __xdata uint8_t input_recheck = 0u;
+
+static void uvc_input_recheck(void) {
+    uint8_t live;
+    if (!stream_active || switch_to_nosig) return;
+    live = uvc_input_live();
     if (nosig_is_active()) {
-        nosig_request_hdmi_handover();
+        if (live || nosig_get_message() != nosig_shown_message()) {
+            nosig_request_hdmi_handover();
+        }
+    } else if (!live && video_is_live()) {
+        uvc_switch_to_screen();
     }
+}
+
+/* Deferred to the main loop (uvc_poll): callers include HID/UVC control requests, and
+ * switching paths there would render the CPU screen, which polls USB, from inside the HID
+ * handler (non-reentrant; the request's GET_REPORT then timed out). */
+void uvc_on_input_changed(void) {
+    input_recheck = 1u;
+}
+
+void uvc_poll(void) {
+    if (!input_recheck) return;
+    input_recheck = 0u;
+    uvc_input_recheck();
+}
+
+void uvc_on_hdmi_locked(void) {
+    uvc_input_recheck();
 }
 
 void uvc_on_hdmi_unlocked(void) {
     if (!stream_active) return;
     if (!nosig_is_active()) {
-        /* Stop hardware 0xF120 DMA & wait for DEPENDXFER EPCMDCMPLT, then launch NO SIGNAL */
-        switch_to_nosig = 1u;
-        video_stream_stop();
-        if (!dwc3_ep_bulk_in_is_ending()) {
-            uint16_t w, h;
-            uvc_cur_dims(&w, &h);
-            switch_to_nosig = 0u;
-            nosig_stream_start(w, h, (uvc_state.format_index == 2u) ? 1u : 0u, uvc_state.frame_interval);
-        }
+        uvc_switch_to_screen();
+    } else {
+        uvc_input_recheck();   /* OUT OF RANGE -> NO SIGNAL */
     }
 }
 
 void uvc_on_ep7_cmd_complete(void) {
     if (switch_to_nosig && stream_active) {
-        uint16_t w, h;
-        uint8_t is_mjpeg = (uvc_state.format_index == 2u) ? 1u : 0u;
-        uvc_cur_dims(&w, &h);
         switch_to_nosig = 0u;
-        if (hdmirx_is_locked()) {
-            nosig_invalidate_sram();
-            video_stream_start(w, h, uvc_state.frame_interval, is_mjpeg);
-        } else {
-            nosig_stream_start(w, h, is_mjpeg, uvc_state.frame_interval);
-        }
+        uvc_start_path();
     }
 }
 
@@ -567,15 +602,8 @@ void uvc_on_video_stall(void) {
     video_stream_stop();
     audio_stream_stop();
     if (!dwc3_ep_bulk_in_is_ending()) {
-        uint16_t w, h;
-        uint8_t is_mjpeg = (uvc_state.format_index == 2u) ? 1u : 0u;
-        uvc_cur_dims(&w, &h);
         switch_to_nosig = 0u;
-        if (hdmirx_is_locked()) {
-            video_stream_start(w, h, uvc_state.frame_interval, is_mjpeg);
-        } else {
-            nosig_stream_start(w, h, is_mjpeg, uvc_state.frame_interval);
-        }
+        uvc_start_path();
     }
 }
 

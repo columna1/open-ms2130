@@ -70,6 +70,9 @@ void uvc_stream_stop(void);
 void uvc_stream_on_xfer_complete(void);
 void uvc_on_hdmi_locked(void);
 void uvc_on_hdmi_unlocked(void);
+/* Input size / rate / fit setting changed: switch live <-> OUT OF RANGE if needed */
+void uvc_on_input_changed(void);
+void uvc_poll(void);   /* main loop: applies uvc_on_input_changed() */
 void uvc_on_ep7_cmd_complete(void);
 void uvc_on_video_stall(void);
 uint8_t uvc_is_streaming(void);
