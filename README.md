@@ -66,7 +66,8 @@ Measured against a stock stick (`UltraSemi` / `USB3 Video`, `bcdDevice 31.00`) o
 | **Power (KM003C, USB 3.0, Pi 5 1080p60 source)** | idle 13 mA (HPD low, so the source stops transmitting; link suspended), audio-only 164 mA, 1080p60 YUY2 184 mA, MJPEG 185 mA | idle 100 mA with HDMI locked (HPD stays high, so the source keeps driving TMDS; 34 mA with no signal), audio-only 129 mA, 1080p60 YUY2 180 mA |
 
 ## Known Issues
-- **USB 2.0 High-Speed: YUY2 is limited to `640×480`,** and YUY2 NO SIGNAL runs at ~23 fps there (the CPU sends it row by row). Use MJPEG on USB 2.0, or a USB 3 port, cable and hub. (Fixed: before 2026-12-09 no mode streamed at High-Speed, because 30 KB payloads spanned two of Linux `uvcvideo`'s 16 KB High-Speed URBs.)
+- **USB 2.0 High-Speed: YUY2 is limited to `640×480`.** Use MJPEG on USB 2.0, or a USB 3 port, cable and hub.
+- **The YUY2 NO SIGNAL screen streams below the committed rate** (~11 fps at 1080p on USB 3.0, ~23 fps at 640×480 on USB 2.0) because the CPU sends it in hundreds of row-sized transfers per frame. The MJPEG NO SIGNAL screen runs at full rate. (Fixed: before 2026-12-09 no mode streamed at High-Speed, because 30 KB payloads spanned two of Linux `uvcvideo`'s 16 KB High-Speed URBs.)
 - **The committed frame rate is ignored** except to pick `720p120`: a 60 Hz source streams 60 fps even when 30 fps was requested.
 - **Inputs wider than 1920 px lose horizontal detail.** They are stored at half the input width (`2560×1440` → 1280 wide, `4K` → 1920 wide) before scaling to the output, to stay within the pre-scaler/SDRAM write rate.
 - Scaled (non-1:1) modes sit one output line low. The first frame after a mode switch can show the previous mode in its top rows. Live ↔ NO SIGNAL handovers have a short freeze or gap. Details in [ROADMAP.md](ROADMAP.md).
