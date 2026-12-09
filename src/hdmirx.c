@@ -491,22 +491,28 @@ void hdmirx_poll(void) {
             hdmi_last_h = 0u;
             hdmirx_phy_tmds_lock(band);
             audio_on_hdmi_lock();
-        } else if (XREG(REG_IN_ACTIVE_PX_H) < 0x02u) {
-            /* Video active pixel count (0xF618) not locked yet -> re-pulse DMI reset */
-            dwc_hdmi_write32(HDMI_DMI_DISABLE_IF, HDMI_DMI_RESET);
-            delay_ms_approx(2u);
-            dwc_hdmi_write32(HDMI_DMI_DISABLE_IF, HDMI_DMI_RUN);
         } else {
             uint16_t iw, ih;
             if (hdmirx_get_input_size(&iw, &ih) && (iw != hdmi_last_w || ih != hdmi_last_h)) {
+                /* Reprogram the scaler before trusting 0xF618 below: it counts active pixels
+                 * after the programmed pre-scaler input config (0xF604 / 0xF038 bit 5), so a
+                 * stale 4K30 / 1440p setup (2:1) made a 720 px input read 360. The DMI check
+                 * then never passed, the scaler was never updated and the rate/audio polls
+                 * below never ran (4K30 -> 480p/576p/640x480: wrong scaler, silent audio). */
                 hdmi_last_w = iw;
                 hdmi_last_h = ih;
                 video_update_scaler();
                 audio_on_hdmi_lock();
+            } else if (XREG(REG_IN_ACTIVE_PX_H) < 0x02u) {
+                /* Video active pixel count (0xF618) not locked yet -> re-pulse DMI reset */
+                dwc_hdmi_write32(HDMI_DMI_DISABLE_IF, HDMI_DMI_RESET);
+                delay_ms_approx(2u);
+                dwc_hdmi_write32(HDMI_DMI_DISABLE_IF, HDMI_DMI_RUN);
+            } else {
+                hdmirx_update_colorspace(0u);
+                hdmirx_poll_framerate(0u);
+                audio_poll_rate();
             }
-            hdmirx_update_colorspace(0u);
-            hdmirx_poll_framerate(0u);
-            audio_poll_rate();
         }
     } else {
         hdmi_stable_cnt = 0u;

@@ -160,9 +160,9 @@ Autonomously encodes baseline YUV 4:2:2 (16×8 MCU) JPEG frames with full `SOI`/
   * `0xF609`: vertical filter (`0x03` for 1:1, `0x00` for `1x < r < 4x`, `0x24` for `>= 4x`)
   * `0xF60A`–`0xF60B`: V downscale ratio (`(in_h << 12) / mem_h`, LE; `0x1000` = 1:1)
   * `0xF60C`–`0xF60D`: `in_h` (LE), `0xF60E`–`0xF60F`: `mem_h` (LE)
-  * `0xF618`–`0xF619`: Live detected input active pixel count (RO, reads `0x0780` = 1920 when locked to 1080p)
+  * `0xF618`–`0xF619`: Live detected input active pixel count (RO, reads `0x0780` = 1920 when locked to 1080p). It counts **after the programmed pre-scaler input setup** (`0xF604` / `0xF038` bit 5): 4K30 reads `0x0780`, and a 720 px input read `0x0168` (360) while the scaler was still set up for 4K. Reprogram the scaler from the HDMI RX size (`0xE14E`…) before trusting it.
 * **Output Timing Generator:**
-  * `0xF620`: bit 0 = timing latch (self-clears to `0x00` on output VSYNC)
+  * `0xF620`: bit 0 = timing latch (self-clears to `0x00` on output VSYNC). It does **not** clear while the video bridge is in reset or idle (not streaming), so never busy-wait on it in a stop path.
   * `0xF622`–`0xF623`: `htot` (LE; `2370` @ 160 MHz = 60.01 Hz / 67.51 kHz line rate matching 1080p60; `1778` @ 160 MHz = 119.99 Hz for 720p120; `1778` @ 80 MHz = 59.99 Hz for 720p60)
   * `0xF624`–`0xF625`: `vtot` (LE; `1125` for 1080p, `750` for 720p)
   * `0xF62E`–`0xF651`: 3 active window blocks (`0xF62E` Win 0, `0xF63A` Win 1, `0xF646` Win 2; `hde_start >= 96` required for SDRAM line prefetch). Win 1 defines the full UVC output frame (`out_w × out_h`); Win 0 & Win 2 define the centered active video window (`disp_w × disp_h`, matching `0xF660`–`0xF663`) with pure black hardware pillarbox/letterbox borders outside Win 0/2.
