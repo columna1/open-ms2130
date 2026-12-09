@@ -70,7 +70,7 @@ The header is programmed after the data, so a torn save leaves no valid header a
   * `0xFB00`..`0xFB07`: EP0 SETUP 8-byte buffer
   * `0xFC00`..`0xFFFF`: EP0 control IN/OUT data buffer (1024 B, holds full SS/HS UVC+UAC+HID config descriptors)
 * **Endpoint Resource & TX FIFO Allocation:**
-  * Issue `DEPSTARTCFG(XferRscIdx = 2)` **once** in `SET_CONFIGURATION` before configuring all non-EP0 endpoints: Bulk IN EP `0x83` (`phys_ep 7`, TX FIFO 1, gets `XferRscIdx 2`) and Isoch IN EP `0x82` (`phys_ep 5`, TX FIFO 2, gets `XferRscIdx 3`).
+  * Issue `DEPSTARTCFG(XferRscIdx = 2)` **once** in `SET_CONFIGURATION` before configuring all non-EP0 endpoints: Bulk IN EP `0x83` (`phys_ep 7`, TX FIFO 1, gets `XferRscIdx 2`), Isoch IN EP `0x82` (`phys_ep 5`, TX FIFO 2, gets `XferRscIdx 3`) and the idle HID Interrupt IN EP `0x84` (`phys_ep 9`, TX FIFO 3, no event enables, never started, so every host poll is NAKed/NRDY). TX FIFOs 0–4 are sized by the boot ROM (`GTXFIFOSIZ0..4` at `0xC300` = `00000042 00420184 01C60103 02C90184 044D0103`).
 * **Clean stream stop/restart on Bulk IN EP 7 (`0x83`):**
   1. Enable `EPCmdCmpltEn` (`1 << 13`) in `DEPCFG` param 1 for EP 7.
   2. On `CLEAR_FEATURE(ENDPOINT_HALT)`: stop `0xF120 = 0x80`, flush bridge (`0xF00B` bit 7 + `0xF00C` bit 0), issue `DEPENDXFER` with `CmdIOC|ForceRM|XferRscIdx`, and defer `CLEARSTALL` (and any queued `XFERNOTREADY`) until `EPCMDCMPLT` (`ev_type == 7`, `cmd_type == 8`) arrives.
@@ -198,6 +198,8 @@ All `0xE000`–`0xEFFF` registers are 32-bit little-endian (writes commit on byt
 * Read with `4B 00 00 00 <dummy>` then 16 bytes. The three bytes after `0x4B` must be `0x00`: the Zbit part on tested sticks (JEDEC `5E 60 14`, `90` → `5E 13`) treats them as an offset into its 128-bit UID area and returns all-`0x00` for `FF FF FF` (the "4 dummy bytes" form), while Winbond/GigaDevice ignore them. Example Zbit UID: `75D1421647616853 50504A3336334131` (the last 12 bytes are ASCII, apparently a lot code, so all 16 bytes are used for the serial).
 
 ## USB HID Vendor Protocol (Interface 4, Report ID 1, 8-byte feature reports)
+The interface is a standard HID interface (23-byte vendor report descriptor, one feature report) with an Interrupt IN endpoint `0x84` (MPS 64, `bInterval` 16, like stock) that never carries data. Linux `usbhid` refuses a HID interface without one ("couldn't find an input interrupt endpoint", logged again each time a libusb client released the interface), so it now binds as `hid-generic` (`/dev/hidrawN`). libusb clients (`ms213x_flash`, `open-ms2130-ctl`, `ms2130_reg`, llmon) detach it before claiming the interface.
+
 | Cmd | Direction | Meaning |
 | :--- | :--- | :--- |
 | `0xB5` | Set+Get | Read XDATA: `B5 <hi> <lo>` → response byte 3 |

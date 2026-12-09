@@ -161,12 +161,16 @@
 #define UAC_CS_EP_AND_HID_IF4 \
     /* CS_ENDPOINT: AS_EP_GENERAL (7 B) */ \
     7, 0x25, 0x01, 0x00, 0x00, 0x00, 0x00, \
-    /* IF 4: HID Vendor Interface (9 B + 9 B HID desc = 18 B) */ \
-    9, 0x04, 4, 0, 0, 0x03, 0x00, 0x00, 0, \
-    9, 0x21, 0x11, 0x01, 0x00, 1, 0x22, 24, 0
+    /* IF 4: HID Vendor Interface + HID desc (9 + 9 B). Linux usbhid refuses to bind \
+     * a HID interface without an interrupt IN endpoint ("couldn't find an input \
+     * interrupt endpoint", logged on every libusb re-attach), so like stock there is \
+     * an idle Interrupt IN EP 0x84 (7 B; MPS 64, bInterval 16) that only ever NAKs. */ \
+    9, 0x04, 4, 0, 1, 0x03, 0x00, 0x00, 0, \
+    9, 0x21, 0x11, 0x01, 0x00, 1, 0x22, HID_REPORT_DESC_LEN, 0, \
+    7, 0x05, 0x84, 0x03, 64, 0x00, 16
 
 const __code uint8_t uvc_desc_config_ss[UVC_CFG_SS_LEN] = {
-    /* Configuration Descriptor (9 B; wTotalLength=336, 5 IFs, 496mA @ 8mA/unit) */
+    /* Configuration Descriptor (9 B; wTotalLength=UVC_CFG_SS_LEN, 5 IFs, 496mA @ 8mA/unit) */
     9, 0x02, UVC_CFG_SS_LEN & 0xFF, UVC_CFG_SS_LEN >> 8, 5, 1, 0, 0x80, 62,
     UVC_COMMON_VC_AND_VS_BODY,
     /* Bulk IN EP 0x83 (1024 B) + SuperSpeed Companion (bMaxBurst=15) (13 B) */
@@ -175,11 +179,13 @@ const __code uint8_t uvc_desc_config_ss[UVC_CFG_SS_LEN] = {
     UAC_COMMON_AC_AND_AS_HEAD,
     /* SuperSpeed Endpoint Companion for Isoch IN EP 0x82 (wBytesPerInterval=192) (6 B) */
     6, 0x30, 0x00, 0x00, 0xC0, 0x00,
-    UAC_CS_EP_AND_HID_IF4
+    UAC_CS_EP_AND_HID_IF4,
+    /* SuperSpeed Endpoint Companion for Interrupt IN EP 0x84 (wBytesPerInterval=64) (6 B) */
+    6, 0x30, 0x00, 0x00, 64, 0x00
 };
 
 const __code uint8_t uvc_desc_config_hs[UVC_CFG_HS_LEN] = {
-    /* Configuration Descriptor (9 B; wTotalLength=324, 5 IFs, 500mA @ 2mA/unit) */
+    /* Configuration Descriptor (9 B; wTotalLength=UVC_CFG_HS_LEN, 5 IFs, 500mA @ 2mA/unit) */
     9, 0x02, UVC_CFG_HS_LEN & 0xFF, UVC_CFG_HS_LEN >> 8, 5, 1, 0, 0x80, 250,
     UVC_COMMON_VC_AND_VS_BODY,
     /* Bulk IN EP 0x83 (512 B) (7 B) */

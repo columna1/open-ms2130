@@ -228,6 +228,29 @@ void dwc3_ep_isoch_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t binterval) {
     dwc3_ep_isoch_in_reset_state();
 }
 
+void dwc3_ep_intr_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t binterval) {
+    /*
+     * HID Interrupt IN EP 0x84 -> phys EP 9. It exists only so the HID interface
+     * descriptor is valid for Linux usbhid; no transfer is ever started, so the
+     * core answers every host poll with NAK / NRDY.
+     * DEPCFG: EPType=3 (Interrupt, bits 2:1), MPS=[13:3], FIFONum=3 ([21:17]; TX FIFO 3
+     * is sized by the boot ROM, GTXFIFOSIZ3 = 0x02C90184).
+     * p1: no event enables (no XferNotReady per poll), bInterval_m1 ([23:16]), USB EP num.
+     */
+    uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
+    uint8_t binterval_m1 = (binterval > 0u) ? (uint8_t)(binterval - 1u) : 0u;
+    cfg_p0 = (uint32_t)mps << 3;
+    cfg_p0 |= (3uL << 1) | (3uL << 17);
+    cfg_p1 = (uint32_t)binterval_m1 << 16;
+    cfg_p1 |= (uint32_t)phys_ep << 25;
+
+    dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_DEPCFG, cfg_p0, cfg_p1, 0uL);
+    dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_DEPXFERCFG, 1uL, 0uL, 0uL);
+
+    cfg_p0 = dwc3_reg_read(DWC3_DALEPENA);
+    dwc3_reg_write(DWC3_DALEPENA, cfg_p0 | (1uL << phys_ep));
+}
+
 void dwc3_ep_bulk_in_start(uint8_t usb_ep_num, uint16_t buf_addr, uint16_t len) {
     uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
     uint32_t ctrl = DWC3_TRBCTL_NORMAL | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_LST | DWC3_TRB_CTRL_IOC;

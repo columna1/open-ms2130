@@ -59,6 +59,8 @@
 #define DWC3_EP_ISOCH_IN_PHYS       5u
 #define DWC3_EP_BULK_IN_NUM         3u   /* USB EP 0x83 -> phys EP 7 */
 #define DWC3_EP_BULK_IN_PHYS        7u
+#define DWC3_EP_HID_IN_NUM          4u   /* USB EP 0x84 -> phys EP 9 (idle HID interrupt IN) */
+#define DWC3_EP_HID_IN_PHYS         9u
 
 /* DWC3 TRB control bits */
 #define DWC3_TRB_CTRL_HWO           (1uL << 0)
@@ -114,6 +116,7 @@ void     dwc3_ep_bulk_in_reset_state(void);
 
 /* Isochronous IN (UAC Audio EP 0x82 / phys EP 5) */
 void     dwc3_ep_isoch_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t binterval);
+void     dwc3_ep_intr_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t binterval);
 void     dwc3_ep_isoch_in_prepare_hw_ring(void);
 void     dwc3_ep_isoch_in_force_end_done(void);
 void     dwc3_ep_isoch_in_kick_hw_ring(uint8_t usb_ep_num, uint16_t cur_uframe);

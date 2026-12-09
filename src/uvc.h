@@ -38,8 +38,9 @@
 #define UVC_HDR_DEFAULT       0x00008C0CuL /* 12-byte UVC payload header */
 
 /* USB 3.0 & USB 2.0 Config Descriptor total lengths (UVC IF 0..1 + UAC IF 2..3 + HID IF 4) */
-#define UVC_CFG_SS_LEN 578u
-#define UVC_CFG_HS_LEN 566u
+#define UVC_CFG_SS_LEN 591u
+#define UVC_CFG_HS_LEN 573u
+#define HID_REPORT_DESC_LEN 23u
 
 extern const __code uint8_t uvc_desc_config_ss[UVC_CFG_SS_LEN];
 extern const __code uint8_t uvc_desc_config_hs[UVC_CFG_HS_LEN];

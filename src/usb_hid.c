@@ -55,6 +55,7 @@
 #define USB_IF_HID              4u
 #define USB_EP_AUDIO_IN         0x0082u
 #define USB_EP_VIDEO_IN         0x0083u
+#define USB_EP_HID_IN           0x0084u
 
 #define HID_REQ_GET_REPORT      0x01u
 #define HID_REQ_SET_REPORT      0x09u
@@ -113,8 +114,8 @@ static const __code uint8_t desc_bos[22] = {
     10, 0x10, 0x03, 0x00, 0x0E, 0x00, 0x01, 0x0A, 0xFF, 0x07
 };
 
-/* Minimal 24-byte HID Vendor Feature Report Descriptor (Report ID 1, 8 bytes) */
-static const __code uint8_t desc_hid_report[24] = {
+/* Minimal 23-byte HID Vendor Feature Report Descriptor (Report ID 1, 8 bytes) */
+static const __code uint8_t desc_hid_report[HID_REPORT_DESC_LEN] = {
     0x06, 0x00, 0xFF, /* Usage Page (Vendor Defined 0xFF00) */
     0x09, 0x01,       /* Usage (0x01) */
     0xA1, 0x01,       /* Collection (Application) */
@@ -680,6 +681,7 @@ static void ep0_handle_setup(void) {
                     dwc3_ep_start_cfg();
                     dwc3_ep_bulk_in_cfg(DWC3_EP_BULK_IN_NUM, usb_is_ss ? 1024u : 512u, usb_is_ss ? 15u : 0u);
                     dwc3_ep_isoch_in_cfg(DWC3_EP_ISOCH_IN_NUM, 192u, 4u);
+                    dwc3_ep_intr_in_cfg(DWC3_EP_HID_IN_NUM, 64u, 16u);
                 }
                 ep0_state = EP0_STATUS2_IN_WAIT;
                 return;
@@ -707,6 +709,9 @@ static void ep0_handle_setup(void) {
                     if (!dwc3_ep_isoch_in_is_ending()) {
                         dwc3_ep_cmd(DWC3_EP_ISOCH_IN_PHYS, DWC3_DEPCMD_CLEARSTALL, 0uL, 0uL, 0uL);
                     }
+                } else if ((bmReq & USB_RT_RECIP_MASK) == USB_RT_RECIP_EP && wIdx == USB_EP_HID_IN) {
+                    /* usbhid clears a halt after an error; resets the data toggle / seq num */
+                    dwc3_ep_cmd(DWC3_EP_HID_IN_PHYS, DWC3_DEPCMD_CLEARSTALL, 0uL, 0uL, 0uL);
                 }
                 ep0_state = EP0_STATUS2_IN_WAIT;
                 return;
@@ -720,6 +725,9 @@ static void ep0_handle_setup(void) {
                     } else if (!dwc3_ep_isoch_in_is_active() && !dwc3_ep_isoch_in_is_ending()) {
                         dwc3_ep_cmd(DWC3_EP_ISOCH_IN_PHYS, DWC3_DEPCMD_CLEARSTALL, 0uL, 0uL, 0uL);
                     }
+                } else if ((bmReq & USB_RT_RECIP_MASK) == USB_RT_RECIP_EP && wIdx == USB_EP_HID_IN) {
+                    /* usbhid clears a halt after an error; resets the data toggle / seq num */
+                    dwc3_ep_cmd(DWC3_EP_HID_IN_PHYS, DWC3_DEPCMD_CLEARSTALL, 0uL, 0uL, 0uL);
                 }
                 ep0_state = EP0_STATUS2_IN_WAIT;
                 return;
