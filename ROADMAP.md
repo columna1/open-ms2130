@@ -73,5 +73,9 @@ Planned features, compatibility work, and improvements over stock MS2130 firmwar
   - Expose the `0xA1` status pages (and later the latency-mode / EDID preset switches) as a UVC Extension Unit, so `v4l2-ctl`/`uvcdynctrl`, OBS plugins, and Windows apps can read them through the video driver without claiming the HID interface.
 - [ ] **Viewer On-Screen Signal Info (llmon)**
   - Show the telemetry (input mode, refresh rate, colour space, audio rate, NO SIGNAL reason) as a toggleable overlay in the low-latency viewer.
+- [ ] **Known Issues Found by the Pi 5 Test Rig (2026-12)**
+  - Scaled modes (any input that is not 1:1 with the UVC frame) put the image one output line low: row 0 is black and the last input line is half cut. 1:1 1080p is exact. Moving the image window (`0xF632`...) moves the content with it, and a taller window corrupts the next rows, so the scalers' vertical phase needs finding (not among `0xF650`–`0xF668`).
+  - The committed frame interval is only used to choose 720p120. 30/50 fps commits stream at the source rate (cadence-matched), e.g. a 60 Hz source → 60 fps even when 30 fps was committed.
+  - The live → NO SIGNAL handover freezes the last frame for the ~1.2 s unlock debounce, then has a ~0.4 s gap. NO SIGNAL → live has a ~0.4 s gap.
 - [ ] **GitHub Actions CI**
   - Automated SDCC build and `tools/pack_fw.py --verify` check on every push and pull request.
