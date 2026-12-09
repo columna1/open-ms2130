@@ -6,6 +6,21 @@ Open-source 8051 C firmware and hardware register reference for MacroSilicon / U
 > **Always back up your existing SPI flash before flashing:** `ms213x_flash -r backup.bin`.
 > Flashing custom firmware is at your own risk. While `open-ms2130` initializes the USB HID flasher before video/HDMI so updates stay over USB 3.0, a bad or interrupted flash requires an external SPI programmer (e.g. CH341A + SOIC8 clip) to recover.
 
+## Correct Aspect Ratio, in Hardware: Pillarbox & Letterbox
+Stock MS2130 firmware stretches every HDMI input to fill whatever UVC mode the host picks, so 4:3 retro consoles, 5:4 office monitors and 16:10 laptops come out squashed and wide. `open-ms2130` uses the MS2130's own scaler to keep the input's shape. It places a centered active window inside the full UVC frame and fills the rest with black bars, so circles stay round and pixels stay square.
+
+Real captures through the stick (Raspberry Pi 5 source, test chart):
+
+| Stretch (stock behaviour) | `open-ms2130` (pillarbox / letterbox, default) |
+| :---: | :---: |
+| ![1024×768 input stretched to 1920×1080](docs/images/pillarbox_off.png) | ![1024×768 input pillarboxed in 1920×1080](docs/images/pillarbox_on.png) |
+| ![1920×1080 input squashed into 1024×768](docs/images/letterbox_off.png) | ![1920×1080 input letterboxed in 1024×768](docs/images/letterbox_on.png) |
+
+- **Works both ways:** 4:3, 5:4 and 16:10 inputs (`640×480`, `800×600`, `1024×768`, `1280×800`, `1280×1024`, `1440×900`) are pillarboxed in 16:9 output modes. 16:9 inputs are letterboxed in the 4:3 output modes (`1024×768`, `640×480`).
+- **Free:** the hardware scaler does all the work, in both YUY2 and MJPEG, with no CPU cost, added latency or host-side processing. OBS, `ffplay` and video calls all get the right picture without any crop or scale filters.
+- **Switch it live from any UVC app:** it's exposed as the standard *Backlight Compensation* control (`1` = keep aspect, the default; `0` = stretch), e.g. `v4l2-ctl -d /dev/video0 -c backlight_compensation=0` or the OBS device properties.
+- **Choose your boot default:** `open-ms2130-ctl pillarbox off --save` makes stretch the default across replugs. `pillarbox on --save` or `settings reset` restores aspect-preserving mode.
+
 ## Hardware-Verified Capabilities
 - **USB 3.0 SuperSpeed & USB 2.0 High-Speed UVC 1.10 (`345f:2130`)**: Both uncompressed **YUY2** and hardware-encoded **MJPEG** (`0xF800`–`0xF827`, baseline YUV 4:2:2, ITU-T T.81 Q=75) Bulk streaming on EP `0x83` via the MS2130 hardware video packetizer (`0xF120`–`0xF12F`) and Synopsys DWC3 circular 3-TRB DMA ring (**0% 8051 CPU usage** during live video streaming).
 - **USB UAC 1.0 HDMI Audio**: 48 kHz 16-bit stereo LPCM Isochronous IN streaming on EP `0x82` (IF 2 Audio Control with Master Mute + IF 3 Audio Streaming Alt 0/1) via the `0xF100`–`0xF109` hardware audio packetizer and automatic HDMI ACR (`N`/`CTS`) sample-rate detection + hardware ASRC (`0xF841`–`0xF847`), running simultaneously with 1080p60/720p120 video at **0% 8051 CPU usage**.
