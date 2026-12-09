@@ -203,7 +203,7 @@ static __xdata uint8_t setup_pkt[8];
  * 10: HPD policy (HID_CFG_HPD_ON_STREAM; page 4 d5 b4/b5)
  * 11: input fit / OUT OF RANGE (HID_CFG_FIT, pages 15/16, page 0 b4 also = OUT OF RANGE screen)
  * 12: page 3 bFrameIndex 12..14 = 640x360, 384x216, 320x240 (small sizes after stock's 11) */
-#define HID_STATUS_PROTO_VER    12u
+#define HID_STATUS_PROTO_VER    13u
 #define HID_STATUS_NUM_PAGES    17u
 
 /*
@@ -258,7 +258,8 @@ static void put_le32(__xdata uint8_t *p, uint32_t v) {
  *  12 store  : d0 settings store state (0 disabled, 1 empty, 2 loaded), d1..2 slots used (of 256),
  *              d3 saved low-latency, d4 saved pillarbox (0xFF = not saved), d5 flash JEDEC capacity byte
  *  13 range  : (protocol >= 7) d0 AVI RGB quantization Q1:Q0 (0 default, 1 limited, 2 full, 0xFF = DVI),
- *              d1 AVI VIC, d2 b0 = RGB input treated as full range (CSC scales it to limited)
+ *              d1 AVI VIC, d2 b0 = RGB input treated as full range (CSC scales it to limited),
+ *              (protocol >= 13) d3 input bits per component (8, 10, 12, 16: HDMI deep colour)
  *  14 audio2 : (protocol >= 8) d0..1 UAC volume (int16, 1/256 dB), d2 0xF0A3 hardware gain,
  *              d3 health (b0 RX audio FIFO wedged, b1 HDMI rate > 48 kHz = unsupported),
  *              d4 FIFO wedge recoveries, d5 raw 0xE27C RX audio FIFO status
@@ -267,7 +268,7 @@ static void put_le32(__xdata uint8_t *p, uint32_t v) {
  *              policy on, b1 OUT OF RANGE screen shown, d2..3 stored SDRAM width, d4..5 unfitted
  *              SDRAM load (Mpx/s, 0 = unknown). Computed when the input or stream changes.
  *  16 rawin  : (protocol >= 11) d0..1 / d2..3 raw detected active width / height (also when
- *              unsupported), d4..5 input htot
+ *              unsupported), d4..5 input htot (protocol >= 13: in pixels with deep colour too)
  * Firmware without this op never writes 0xA1 into the response, so hosts detect support by
  * checking resp[0] == 0xA1 && resp[1] == page.
  */
@@ -360,6 +361,7 @@ static void hid_fill_status(uint8_t page) {
             d[0] = hdmi_dbg_avi_q;
             d[1] = hdmi_dbg_avi_vic;
             d[2] = hdmirx_get_rgb_full_range();
+            d[3] = hdmirx_get_bpc();
             break;
         case 14u:
             put_le16(&d[0], (uint16_t)audio_get_volume());

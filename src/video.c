@@ -350,7 +350,8 @@ static __xdata uint32_t match_cache_treq = 0;
  *     mem_w * (input line rate + output line rate)
  * exceeds ~260 Mpx/s (258 good, 261.6 bad; e.g. 1080p68 -> 1080p60 = 275, 1080p90 ->
  * 1600x900@60 = 280, 1080p72 -> 1080p50 = 262), while 1080p66 -> 66 fps frame-locked 1:1 at
- * 282 was clean. Input line rate = TMDS clock / input htot (0xE14E), output line rate =
+ * 282 was clean. Input line rate = pixel clock / input htot (0xE14E; both scaled from TMDS
+ * clocks for deep colour), output line rate =
  * 480 MHz / (0xF006 + 1) / htot. Over budget, with fitting on (default), mem_w is reduced
  * (softer horizontally, like the 1440p/4K path); off, or if it would need < 320 px, the input
  * is OUT OF RANGE. A locked input whose size is outside 320..4096 x 240..2160 for ~0.5 s is
@@ -359,7 +360,7 @@ static __xdata uint32_t match_cache_treq = 0;
 __xdata uint8_t  vid_dbg_fit = 1u;           /* 1 = narrow mem_w to fit, 0 = OUT OF RANGE */
 __xdata uint16_t vid_dbg_bw_budget = 250u;   /* Mpx/s, output free-running / dropping frames */
 __xdata uint16_t vid_dbg_bw_1to1 = 290u;     /* Mpx/s, output frame-locked 1:1 to the input */
-__xdata uint16_t vid_dbg_wide_mhz = 250u;    /* fitting above this TMDS clock sets 0xF038 bit 5 */
+__xdata uint16_t vid_dbg_wide_mhz = 250u;    /* fitting above this pixel clock (MHz) sets 0xF038 bit 5 */
 __xdata uint8_t  vid_dbg_in_state = VID_IN_NO_SIGNAL; /* last video_calc_geometry() result */
 __xdata uint16_t vid_dbg_mem_w = 0u;         /* stored (SDRAM) width of that result */
 __xdata uint16_t vid_dbg_load = 0u;          /* unfitted SDRAM load, Mpx/s (0 = unknown) */
@@ -372,7 +373,7 @@ static __xdata uint16_t applied_mem_w = 0u;
 
 static uint8_t video_calc_geometry(uint16_t out_w, uint16_t out_h) {
     uint8_t st = VID_IN_LIVE;
-    uint16_t in_htot, budget, tmds_mhz;
+    uint16_t in_htot, budget, pix_mhz;
 
     g_in_w = out_w;
     g_in_h = out_h;
@@ -417,8 +418,8 @@ static uint8_t video_calc_geometry(uint16_t out_w, uint16_t out_h) {
     /* SDRAM load (needs the output timing: video_compute_matched_timing() ran first) */
     in_htot = hdmirx_get_input_htot();
     if (in_htot <= g_in_w || match_htot == 0u) goto done;
-    g_lr = (uint32_t)hdmirx_get_clk_raw() * 375uL / 64uL;           /* TMDS clock, kHz */
-    tmds_mhz = (uint16_t)(g_lr / 1000uL);
+    g_lr = (uint32_t)hdmirx_get_pixclk_raw() * 375uL / 64uL;        /* pixel clock, kHz */
+    pix_mhz = (uint16_t)(g_lr / 1000uL);
     g_lr = g_lr * 1000uL / in_htot;                                 /* input line rate, Hz */
     g_tmp = ((uint32_t)match_f006 + 1uL) * (uint32_t)match_htot;
     g_lr += 480000000uL / g_tmp;                                    /* + output line rate */
@@ -432,7 +433,7 @@ static uint8_t video_calc_geometry(uint16_t out_w, uint16_t out_h) {
         goto done;
     }
     g_tmp = (uint32_t)budget * 1000000uL / g_lr;                    /* widest that fits */
-    if (tmds_mhz > vid_dbg_wide_mhz && g_in_w <= 1920u) {
+    if (pix_mhz > vid_dbg_wide_mhz && g_in_w <= 1920u) {
         /* Very fast input: two pixels per clock in the front end, as for 4K30 */
         g_fit_wide = 1u;
         if (g_tmp > (uint32_t)(g_in_w >> 1)) g_tmp = g_in_w >> 1;

@@ -40,7 +40,7 @@ typedef struct {
     uint16_t in_w, in_h;
     uint8_t colorspace;
     /* protocol >= 7: AVI Q1:Q0 (0xFF = DVI), AVI VIC, RGB input treated as full range */
-    uint8_t avi_q, avi_vic, rgb_full;
+    uint8_t avi_q, avi_vic, rgb_full, bpc;
     uint32_t frame_ticks;
     uint16_t clk_raw;
     uint32_t audio_rate;
@@ -332,6 +332,7 @@ static int read_status(status_t *s) {
     if (s->proto >= 7) {
         if ((r = read_page(13, d)) != 0) return r;
         s->avi_q = d[0]; s->avi_vic = d[1]; s->rgb_full = d[2] & 1;
+        s->bpc = (s->proto >= 13 && d[3]) ? d[3] : 8;
     }
     if (s->proto >= 8) {
         if ((r = read_page(14, d)) != 0) return r;
@@ -439,8 +440,9 @@ static void print_status(const status_t *s) {
     if (s->flags & 0x01) {
         unsigned iw = s->in_w, ih = s->in_h;
         if (s->proto >= 11 && !iw) { iw = s->raw_w; ih = s->raw_h; } /* unsupported size */
-        printf("HDMI input : %ux%u @ %.3f Hz, %s, TMDS %.2f MHz\n",
-               iw, ih, in_fps(s), cs_desc(s), tmds_mhz(s));
+        printf("HDMI input : %ux%u @ %.3f Hz, %s, ", iw, ih, in_fps(s), cs_desc(s));
+        if (s->bpc > 8) printf("%u-bit deep colour, ", s->bpc);
+        printf("TMDS %.2f MHz\n", tmds_mhz(s));
         printf("HDMI audio : %u Hz%s%s\n", s->audio_rate,
                s->audio_rate > 48000 ? " (unsupported: the MS2130 audio path only takes <= 48 kHz)"
                : s->audio_rate != 48000 ? " (ASRC -> 48000 Hz)" : "",
@@ -520,7 +522,7 @@ static void print_json(const status_t *s) {
     frame_dims(s, &ow, &oh);
     printf("{\"proto\":%u,\"locked\":%s,\"plus5v\":%s,\"tmds_stable\":%s,"
            "\"input\":{\"width\":%u,\"height\":%u,\"fps\":%.4f,\"frame_ticks_24mhz\":%u,"
-           "\"colorspace\":\"%s\",\"rgb_range\":\"%s\",\"avi_q\":%d,\"vic\":%u,\"tmds_mhz\":%.3f},"
+           "\"colorspace\":\"%s\",\"rgb_range\":\"%s\",\"avi_q\":%d,\"vic\":%u,\"bpc\":%u,\"tmds_mhz\":%.3f},"
            "\"audio\":{\"hdmi_rate\":%u,\"uac_streaming\":%s,\"uac_alt\":%u,\"muted\":%s,"
            "\"volume_db\":%.2f,\"gain\":%u,\"rate_unsupported\":%s,\"fifo_stuck\":%s,\"fifo_recoveries\":%u,"
            "\"fifo_sts\":%u},"
@@ -530,7 +532,7 @@ static void print_json(const status_t *s) {
            s->proto, (s->flags & 1) ? "true" : "false", (s->flags & 2) ? "true" : "false",
            (s->flags & 4) ? "true" : "false", s->in_w, s->in_h, in_fps(s), s->frame_ticks,
            cs_name(s->colorspace), s->proto < 7 ? "unknown" : s->rgb_full ? "full" : "limited",
-           s->proto < 7 || s->avi_q == 0xFF ? -1 : (int)s->avi_q, s->avi_vic, tmds_mhz(s), s->audio_rate,
+           s->proto < 7 || s->avi_q == 0xFF ? -1 : (int)s->avi_q, s->avi_vic, s->proto < 7 ? 8u : s->bpc, tmds_mhz(s), s->audio_rate,
            (s->flags & 0x40) ? "true" : "false", s->audio_alt, s->audio_mute ? "true" : "false",
            s->volume / 256.0, s->aud_gain, (s->aud_health & 2) ? "true" : "false",
            (s->aud_health & 1) ? "true" : "false", s->aud_recovers, s->aud_fifo_sts,
@@ -632,7 +634,7 @@ static const preset_t presets[] = {
       { &T_1024X768, &T_800X600 }, 50, 61, 30, 50, 7,
       { 1, 2 }, 2, 0, 15, 0 },
     { "hdr", "1080p60 preferred, 4K30, 720p, + HDR (PQ/HLG) and BT.2020 for HDR sources and splitters; "
-             "8-bit only (the RX can't take 10/12-bit deep colour)",
+             "no deep colour (the capture is 8-bit)",
       "OMS HDR", 6, 600, 340, 0x21, 0x08,
       { 0x81, 0xC0, 0x81, 0x80, 0x95, 0x00, 0x81, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01 },
       { &T_1080P60, &T_720P60 }, 24, 75, 15, 90, 30,
@@ -708,8 +710,9 @@ static void build_preset(const preset_t *pr, uint8_t e[256]) {
     *p++ = 0x83; *p++ = 0x01; *p++ = 0x00; *p++ = 0x00;       /* Speakers: FL/FR */
     *p++ = 0xE2; *p++ = 0x00; *p++ = 0x4A;                    /* VCDB: QS = 1 (RGB range via AVI Q), IT + CE underscanned */
     if (pr->hdr) {
-        /* No deep colour bits in the VSDB: 10/12-bit RGB/4:4:4 arrives garbled (DCM unpacking
-         * is not set up). HDR then comes as 8-bit RGB/4:4:4 or 12-bit 4:2:2, which needs no DC. */
+        /* No deep colour bits in the VSDB: the firmware decodes 10/12-bit input, but the capture
+         * is 8-bit, so DC would only raise the TMDS clock (and 4K30 can't fit it in 300 MHz).
+         * HDR then comes as 8-bit RGB/4:4:4 or 12-bit 4:2:2, which needs no DC. */
         *p++ = 0xE3; *p++ = 0x05; *p++ = 0xC0; *p++ = 0x00;   /* Colorimetry: BT2020 RGB + YCC */
         *p++ = 0xE3; *p++ = 0x06; *p++ = 0x0D; *p++ = 0x01;   /* HDR static metadata: SDR, PQ, HLG; type 1 */
     }

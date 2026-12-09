@@ -109,6 +109,7 @@ __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
 #define HDMI_CKM_EVLTM          0xE098u
 #define HDMI_CKM_RESULT         0xE09Cu  /* bit 17 = stable, bits 15:0 = TMDS rate */
 #define HDMI_CKM_F              0xE0A8u
+#define HDMI_STS                0xE0BCu  /* bits 31:28 = deep-colour mode from the GCP (4 = 24, 5 = 30, 6 = 36, 7 = 48 bpp) */
 #define HDMI_PDEC_CTRL          0xE144u
 #define HDMI_MD_HTOT            0xE14Eu  /* Detected horizontal total (16-bit LE) */
 #define HDMI_MD_HACT_PX         0xE150u  /* Detected active horizontal pixels (16-bit LE) */

@@ -253,6 +253,11 @@ static void dwc_phy_i2c_write(uint8_t reg, uint16_t val) {
     }
 }
 
+/* BROKEN (found 2026-12-09): the write after the read never reaches the PHY (regs 0x0D and
+ * 0x32/0x52/0x72 still read their reset values, 0x0000 / 0x4440), probably because the read
+ * is still running after the 600-NOP wait and the write op is ignored. Plain writes in a row
+ * land. Left as is: making it work would change the PHY setup every build so far ran with
+ * (see ROADMAP "PHY read-modify-writes"). */
 static void dwc_phy_i2c_mod(uint8_t reg, uint16_t mask, uint16_t val) {
     uint16_t cur = dwc_phy_i2c_read(reg);
     cur = (uint16_t)((cur & (uint16_t)~mask) | (val & mask));
@@ -323,6 +328,12 @@ static void hdmirx_phy_tmds_lock(uint8_t band) {
 }
 
 static __xdata uint8_t  hdmi_locked = 0;
+static __xdata uint8_t  hdmi_dc = 0xFFu;      /* PHY colour depth programmed (0 = 8 .. 3 = 16-bit), 0xFF = none */
+static __xdata uint8_t  hdmi_dc_polls = 0;    /* consecutive polls with a different deep-colour mode */
+static __xdata uint16_t hdmi_lock_clk = 0;    /* CKM TMDS rate the PHY was last locked at */
+static __xdata uint8_t  hdmi_clk_polls = 0;   /* consecutive polls with the rate > 1/16 away from it */
+static __xdata uint8_t  hdmi_settle_polls = 0; /* > 0: polls until the follow-up relock (see hdmirx_poll) */
+#define HDMI_SETTLE_POLLS 25u                 /* ~2.5 s */
 static __xdata uint8_t  hdmi_stable_cnt = 0;
 static __xdata uint8_t  hdmi_unlock_cnt = 0;
 static __xdata uint16_t hdmi_poll_div = 0;
@@ -500,8 +511,57 @@ void hdmirx_init(const __xdata uint8_t *edid) {
     if (hdmirx_hpd_wanted()) hdmirx_set_hpd(1u);
 }
 
+/*
+ * Deep colour (HDMI 1.4 10/12/16-bit, signalled in the GCP's CD field): the TMDS clock runs
+ * 1.25 / 1.5 / 2x the pixel clock and pixels are packed across characters. The controller
+ * decodes the GCP (HDMI_STS bits 31:28) but the Gen3 PHY has to be told the depth, in
+ * PHY_SYSTEM_CONFIG (0x03) bits 6:5 (0 = 8, 1 = 10, 2 = 12, 3 = 16-bit; Synopsys e405 PHY
+ * layout). With it left at 8-bit the picture was green noise; set, the controller unpacks
+ * the pixels and the front end gets the normal pixel stream (0xF618 = real width). Neither
+ * stock nor this firmware advertises DC_30/DC_36, but a splitter forwarding a TV's EDID can
+ * make a source send it.
+ */
+static uint8_t hdmirx_read_dc(void) {
+    uint8_t m = (uint8_t)(dwc_hdmi_read32(HDMI_STS) >> 28);
+    return (m >= 5u && m <= 7u) ? (uint8_t)(m - 4u) : 0u; /* 0 / 4 = no GCP / 24 bpp */
+}
+
+/* Program the PHY for the current deep-colour mode. Called right after every
+ * hdmirx_phy_tmds_lock(): changing 0x03 alone on a live link decodes too, but the CDR/EQ
+ * then keeps whatever it trained on at the old rate. */
+static void hdmirx_dc_apply(void) {
+    hdmi_dc = hdmirx_read_dc();
+    hdmi_dc_polls = 0u;
+    /* Plain write, not dwc_phy_i2c_mod(): a write issued right after a PHY read is dropped
+     * (see there). 0x03 reads 0x0100 after reset in every mode seen (bit 8 only). */
+    dwc_phy_i2c_write(0x03u, (uint16_t)(0x0100u | ((uint16_t)hdmi_dc << 5)));
+}
+
+/* TMDS clock count -> pixels for the current deep-colour mode */
+static uint16_t hdmirx_dc_to_px(uint16_t v) {
+    switch (hdmi_dc) {
+        case 1u: return (uint16_t)(((uint32_t)v * 4uL) / 5uL);
+        case 2u: return (uint16_t)(((uint32_t)v * 2uL) / 3uL);
+        case 3u: return (uint16_t)(v >> 1);
+        default: return v;
+    }
+}
+
+uint8_t hdmirx_get_bpc(void) {
+    switch (hdmi_dc) {
+        case 1u: return 10u;
+        case 2u: return 12u;
+        case 3u: return 16u;
+        default: return 8u;
+    }
+}
+
+uint16_t hdmirx_get_pixclk_raw(void) {
+    return hdmirx_dc_to_px(hdmi_clk_rate);
+}
+
 uint8_t hdmirx_get_input_size(uint16_t *w, uint16_t *h) {
-    uint16_t iw = (uint16_t)XREG(HDMI_MD_HACT_PX) | ((uint16_t)XREG(HDMI_MD_HACT_PX + 1u) << 8);
+    uint16_t iw = hdmirx_dc_to_px((uint16_t)XREG(HDMI_MD_HACT_PX) | ((uint16_t)XREG(HDMI_MD_HACT_PX + 1u) << 8));
     uint16_t ih = (uint16_t)XREG(HDMI_MD_VAL) | ((uint16_t)XREG(HDMI_MD_VAL + 1u) << 8);
     if (!hdmi_locked || iw < 320u || iw > 4096u || ih < 240u || ih > 2160u) {
         return 0u;
@@ -512,17 +572,30 @@ uint8_t hdmirx_get_input_size(uint16_t *w, uint16_t *h) {
 }
 
 void hdmirx_get_raw_size(uint16_t *w, uint16_t *h) {
-    *w = (uint16_t)XREG(HDMI_MD_HACT_PX) | ((uint16_t)XREG(HDMI_MD_HACT_PX + 1u) << 8);
+    *w = hdmirx_dc_to_px((uint16_t)XREG(HDMI_MD_HACT_PX) | ((uint16_t)XREG(HDMI_MD_HACT_PX + 1u) << 8));
     *h = (uint16_t)XREG(HDMI_MD_VAL) | ((uint16_t)XREG(HDMI_MD_VAL + 1u) << 8);
 }
 
 uint16_t hdmirx_get_input_htot(void) {
     /* Upper half of the 32-bit word at 0xE14C: byte reads of it return 0 */
-    return (uint16_t)(dwc_hdmi_read32(HDMI_MD_HTOT - 2u) >> 16);
+    return hdmirx_dc_to_px((uint16_t)(dwc_hdmi_read32(HDMI_MD_HTOT - 2u) >> 16));
 }
 
 uint8_t hdmirx_input_unsupported(void) {
     return (hdmi_locked && hdmi_dbg_bad_size >= HDMI_BAD_SIZE_POLLS) ? 1u : 0u;
+}
+
+/* 1 once the TMDS clock has sat > 1/16 (6 %) away from the rate the PHY was locked at for two
+ * polls. A source can change its clock within a band without dropping the link for long
+ * enough to unlock (deep-colour switches: 1080p60 12-bit -> 8-bit is 222.7 -> 148.5 MHz). */
+static uint8_t hdmirx_clk_moved(uint16_t clk_rate) {
+    uint16_t d = (clk_rate > hdmi_lock_clk) ? (uint16_t)(clk_rate - hdmi_lock_clk)
+                                            : (uint16_t)(hdmi_lock_clk - clk_rate);
+    if (d <= (uint16_t)(hdmi_lock_clk >> 4)) {
+        hdmi_clk_polls = 0u;
+        return 0u;
+    }
+    return (++hdmi_clk_polls >= 2u) ? 1u : 0u;
 }
 
 void hdmirx_poll(void) {
@@ -566,6 +639,10 @@ void hdmirx_poll(void) {
             hdmi_stable_cnt = 0u;
             hdmi_last_band = band;
             hdmirx_phy_tmds_lock(band);
+            hdmirx_dc_apply();
+            hdmi_lock_clk = clk_rate;
+            hdmi_clk_polls = 0u;
+            hdmi_settle_polls = 0u;
             hdmi_locked = 1u;
             hdmi_last_w = 0u;
             hdmi_last_h = 0u;
@@ -580,17 +657,36 @@ void hdmirx_poll(void) {
             audio_on_hdmi_lock();
             /* Hand over UVC stream from NO SIGNAL -> live HDMI at clean frame boundary */
             uvc_on_hdmi_locked();
-        } else if (band != hdmi_last_band) {
-            /* Source switched across TMDS PLL frequency bands (e.g. 1080p -> 480p / 720p) */
-            hdmi_last_band = band;
+        } else if (band != hdmi_last_band || hdmirx_clk_moved(clk_rate)
+                   || (hdmirx_read_dc() != hdmi_dc ? ++hdmi_dc_polls : (hdmi_dc_polls = 0u)) >= 2u) {
+            /* Source switched across TMDS PLL frequency bands (e.g. 1080p -> 480p / 720p),
+             * moved its clock within one, or changed its deep-colour mode (e.g. 1080p60
+             * 8 <-> 12-bit): relock the PHY. The size compare on the next poll redoes the
+             * scaler (widths are in pixels).
+             * With deep colour before or after, relock once more ~2.5 s later: right after a
+             * 12 -> 8-bit switch (Pi 5) the relock left the link with a fixed set of wrong
+             * pixels in every frame in ~1 of 4 switches (2 to ~5000 bytes, until the next
+             * relock). A relock ~3 s after the switch cleared 15/15 of them, so the source
+             * isn't settled when the first one runs. 8-bit clock moves (1080p90 -> 60) were
+             * clean without it. The follow-up is a forced band change, through this path. */
+            uint8_t was_dc = (band == hdmi_last_band) ? hdmi_dc : 0u;
             hdmi_last_w = 0u;
             hdmi_last_h = 0u;
             hdmirx_forget_framerate();
             hdmirx_phy_tmds_lock(band);
+            hdmirx_dc_apply();
+            hdmi_settle_polls = (band == hdmi_last_band && (was_dc | hdmi_dc) != 0u) ? HDMI_SETTLE_POLLS : 0u;
+            hdmi_last_band = band;
+            hdmi_lock_clk = clk_rate;
+            hdmi_clk_polls = 0u;
             audio_on_hdmi_lock();
         } else {
             uint16_t iw, ih;
-            uint8_t size_ok = hdmirx_get_input_size(&iw, &ih);
+            uint8_t size_ok;
+            if (hdmi_settle_polls != 0u && --hdmi_settle_polls == 0u) {
+                hdmi_last_band = 0xFFu; /* follow-up relock on the next poll */
+            }
+            size_ok = hdmirx_get_input_size(&iw, &ih);
             /* Unsupported size (e.g. 5120x1440, 256x240): OUT OF RANGE once it persists */
             if (!size_ok) {
                 if (hdmi_dbg_bad_size < 0xFFu && ++hdmi_dbg_bad_size == HDMI_BAD_SIZE_POLLS) {
@@ -653,6 +749,8 @@ void hdmirx_poll(void) {
             hdmi_dbg_bad_size = 0u;
             hdmi_last_cs = HDMI_CS_RGB;
             hdmi_last_band = 0xFFu;
+            hdmi_dc = 0xFFu;
+            hdmi_settle_polls = 0u;
             hdmi_frame_ticks = 0uL;
             hdmi_cand_ticks = 0uL;
             hdmi_ticks_stable = 0u;
