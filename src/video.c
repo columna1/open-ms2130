@@ -5,6 +5,7 @@
 #include "hdmirx.h"
 #include "uvc.h"
 #include "audio.h"
+#include "usb_hid.h"
 
 /* Helper to write XDATA registers directly */
 #define XREG(addr) (*((volatile __xdata uint8_t *)(addr)))
@@ -1089,10 +1090,12 @@ void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval
 
     XREG(REG_VID_PKT_BASE_L)  = (uint8_t)(DWC3_DMA_VID_BUF0 & 0xFFu);
     XREG(REG_VID_PKT_BASE_H)  = (uint8_t)(DWC3_DMA_VID_BUF0 >> 8);
-    XREG(REG_VID_PKT_TOTAL_L) = 0x00; /* Total ping-pong size = 0xF000 (60 KB) */
-    XREG(REG_VID_PKT_TOTAL_H) = 0xF0;
-    XREG(REG_VID_PKT_HALF_L)  = 0x00; /* Single buffer size = 0x7800 (30 KB) */
-    XREG(REG_VID_PKT_HALF_H)  = 0x78;
+    /* Ping-pong halves = one UVC payload each: 2 x 30 KB at SuperSpeed, 2 x 15 KB at
+     * High-Speed (as stock), so a payload fits one 512 B-packet uvcvideo URB (see uvc.h) */
+    XREG(REG_VID_PKT_TOTAL_L) = 0x00;
+    XREG(REG_VID_PKT_TOTAL_H) = usb_hid_is_superspeed() ? 0xF0u : 0x78u;
+    XREG(REG_VID_PKT_HALF_L)  = 0x00;
+    XREG(REG_VID_PKT_HALF_H)  = usb_hid_is_superspeed() ? 0x78u : 0x3Cu;
     XREG(REG_VID_PKT_TRB_L)   = (uint8_t)(DWC3_DMA_BULK_TRB & 0xFFu);
     XREG(REG_VID_PKT_TRB_H)   = (uint8_t)(DWC3_DMA_BULK_TRB >> 8);
     XREG(REG_VID_PKT_MODE)    = 0x00;

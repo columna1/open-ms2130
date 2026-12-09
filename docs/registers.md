@@ -106,7 +106,7 @@ Autonomously streams UVC-headered 30 KB Bulk payloads from `0xF6xx` directly int
 * `0xF120`: Packetizer control — `0x80` = stop/reset, `0x89` = enable Bulk UVC hardware packetizer
 * `0xF122`–`0xF123`: Ping-pong DMA buffer base (`0x0000` LE)
 * `0xF124`–`0xF125`: Total ping-pong size (`0xF000` = 60 KB LE)
-* `0xF126`–`0xF127`: Single buffer half size (`0x7800` = 30 KB LE)
+* `0xF126`–`0xF127`: Single buffer half size (`0x7800` = 30 KB LE) = one UVC payload incl. its 12-byte header. At USB 2.0 High-Speed use `0xF124 = 0x7800` / `0xF126 = 0x3C00` (15 KB, as stock does) and report 15360 as `dwMaxPayloadTransferSize`: Linux `uvcvideo` caps High-Speed bulk URBs at 32 × 512 B, and a payload spanning two URBs corrupts the next one
 * `0xF128`–`0xF129`: TRB ring base in DWC3 SRAM (`0xF830` LE)
 * `0xF12A`: Video packetizer FSM soft reset (`0x80` = hold reset/flush, `0x00` = normal; frame-synchronized — must be held across ≥ 1 VSYNC while `0xF120 = 0x89` and the video bridge are running, then cleared to `0x00`, which cleanly unsticks a wedged `0xF120` packetizer with zero EP 7 / EP 5 disruption). Also needed after every stream stop: the packetizer keeps a half-filled payload (after MJPEG typically BUF1 = `0x6xxx` bytes of the last JPEG), and the next stream sent it ahead of its first frame. `video_stream_stop()` holds `0xF12A = 0x80` with `0xF120 = 0x89` and the bridge in reset until the next ~100 ms tick or the next stream start
 * `0xF130`: Packetizer status (`0x0C`–`0x0E` while frames flow; `0x00` while `0xF120 = 0x89` means it has never seen a frame start from the bridge)

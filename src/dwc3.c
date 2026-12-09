@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 #include "dwc3.h"
 #include "ms2130_regs.h"
+#include "settings.h"
+
+/* 1 = this boot connected High-Speed only (saved SETTING_FORCE_USB2), for USB 2.0 testing */
+__xdata uint8_t dwc3_forced_hs = 0u;
 
 /*
  * Synopsys DWC3 USB 3.0 / 2.0 device controller driver for MS2130.
@@ -533,9 +537,11 @@ void dwc3_core_init(void) {
     r = (r & ~(3uL << 12)) | (2uL << 12);
     dwc3_reg_write(DWC3_GCTL, r);
 
-    /* 5. DCFG: SuperSpeed capable (DEVSPD = 4) */
+    /* 5. DCFG: SuperSpeed capable (DEVSPD = 4), or High-Speed only (DEVSPD = 0) when the
+     *    saved force-USB 2.0 setting is on (settings_init() has run by now) */
+    dwc3_forced_hs = (settings_get(SETTING_FORCE_USB2) == 1u) ? 1u : 0u;
     r = dwc3_reg_read(DWC3_DCFG);
-    r = (r & ~0x07uL) | 0x04uL;
+    r = (r & ~0x07uL) | (dwc3_forced_hs ? 0x00uL : 0x04uL);
     dwc3_reg_write(DWC3_DCFG, r);
 
     /* 6. Initialize EP0-OUT (0) & EP0-IN (1) with 512B initial MPS */

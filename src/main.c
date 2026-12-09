@@ -81,6 +81,7 @@ void main(void) {
 
     /* 1. Bring up hardware SPI & USB DWC3 / HID flasher interface FIRST */
     spi_flash_init();
+    settings_init(); /* loads only: usb_hid_init() needs the force-USB 2.0 setting */
     usb_hid_init();
 
     /* 2. Bring up hardware video PLLs, SDRAM FRC, clock routing, timing generator & audio ASRC */
@@ -88,7 +89,7 @@ void main(void) {
     audio_init();
 
     /* Saved defaults from SPI flash (FRC latency mode, pillarbox) override the built-in ones */
-    settings_init();
+    settings_apply();
 
     /* 3. Load the EDID (saved custom one from SPI flash, else built-in), initialize
      *    Synopsys DWC HDMI RX & assert HPD */

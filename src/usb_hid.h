@@ -7,6 +7,7 @@
 void usb_hid_init(void);
 void usb_hid_poll(void);
 uint8_t usb_hid_audio_alt(void);
+uint8_t usb_hid_is_superspeed(void); /* 1 = SuperSpeed link, 0 = High-Speed */
 
 /* Process an 8-byte ms213x_flash-compatible HID feature report */
 void usb_hid_handle_set_report(const __xdata uint8_t *cmd);

@@ -34,12 +34,16 @@
 #define UVC_FRAME_720P_SIZE   1843200uL /* 1280 * 720 * 2 */
 #define UVC_FRAME_1024_SIZE   1572864uL /* 1024 * 768 * 2 */
 #define UVC_FRAME_640_SIZE    614400uL  /* 640 * 480 * 2 */
-#define UVC_MAX_PAYLOAD_SIZE  30720uL   /* 30 KB (0x7800 ping-pong half) */
+#define UVC_MAX_PAYLOAD_SIZE  30720uL   /* SuperSpeed: 30 KB (0x7800 ping-pong half) */
+/* High-Speed: 15 KB (0x3C00 half, as stock). Linux uvcvideo sizes bulk URBs as
+ * min(dwMaxPayloadTransferSize / wMaxPacketSize, 32) packets: 30720 B at 512 B packets
+ * gave 16 KB URBs, and a payload that spans two URBs swallows the next payload's header. */
+#define UVC_MAX_PAYLOAD_SIZE_HS 15360uL
 #define UVC_HDR_DEFAULT       0x00008C0CuL /* 12-byte UVC payload header */
 
 /* USB 3.0 & USB 2.0 Config Descriptor total lengths (UVC IF 0..1 + UAC IF 2..3 + HID IF 4) */
 #define UVC_CFG_SS_LEN 591u
-#define UVC_CFG_HS_LEN 573u
+#define UVC_CFG_HS_LEN 459u
 #define HID_REPORT_DESC_LEN 23u
 
 extern const __code uint8_t uvc_desc_config_ss[UVC_CFG_SS_LEN];
@@ -68,6 +72,7 @@ void uvc_on_hdmi_unlocked(void);
 void uvc_on_ep7_cmd_complete(void);
 void uvc_on_video_stall(void);
 uint8_t uvc_is_streaming(void);
+uint16_t uvc_max_payload(void);  /* bytes per UVC payload incl. header for the current link speed */
 uint8_t uvc_get_pillarbox(void);
 void    uvc_set_pillarbox(uint8_t enabled); /* same as the UVC Backlight Compensation control */
 

@@ -72,7 +72,7 @@ static void read_slot(uint16_t slot) {
     spi_flash_read(rec_addr, rec_buf, REC_LEN);
 }
 
-static void apply(void) {
+void settings_apply(void) {
     if (cur[SETTING_LOW_LATENCY] != SETTINGS_UNSET) video_set_low_latency(cur[SETTING_LOW_LATENCY]);
     if (cur[SETTING_PILLARBOX] != SETTINGS_UNSET) uvc_set_pillarbox(cur[SETTING_PILLARBOX]);
 }
@@ -104,7 +104,6 @@ void settings_init(void) {
             settings_dbg_state = SETTINGS_ST_LOADED;
         }
     }
-    apply();
 }
 
 /* Program cur[] into the next free slot (erasing the sector when full) and verify it. */

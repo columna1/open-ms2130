@@ -14,6 +14,7 @@
 /* Field indexes (payload byte offsets). Never renumber: they are the on-flash layout. */
 #define SETTING_LOW_LATENCY   0u      /* 1 = single-buffer FRC, 0 = double-buffer tear-free */
 #define SETTING_PILLARBOX     1u      /* 1 = pillarbox/letterbox, 0 = stretch */
+#define SETTING_FORCE_USB2    2u      /* 1 = connect High-Speed only (USB 2.0 testing); boot-time */
 #define SETTINGS_NUM_FIELDS   12u
 
 /* settings_state() */
@@ -27,8 +28,10 @@
 #define SETTINGS_ERR_WRITE    2u
 #define SETTINGS_ERR_FIELD    3u
 
-/* Read the store and apply saved values. Call after video_init()/usb_hid_init(). */
+/* Read the store (needs only spi_flash_init(); call before usb_hid_init(), which reads
+ * SETTING_FORCE_USB2). settings_apply() applies the rest after video_init()/audio_init(). */
 void    settings_init(void);
+void    settings_apply(void);
 uint8_t settings_get(uint8_t field);              /* saved value or SETTINGS_UNSET */
 uint8_t settings_set(uint8_t field, uint8_t val); /* persist one field (SETTINGS_UNSET clears it) */
 uint8_t settings_reset(void);                     /* clear every saved field */

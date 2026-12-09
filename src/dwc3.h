@@ -131,4 +131,6 @@ void     dwc3_ep0_stall(void);
 void     dwc3_set_address(uint8_t addr);
 void     dwc3_core_init(void);
 
+extern __xdata uint8_t dwc3_forced_hs; /* High-Speed forced at boot */
+
 #endif /* DWC3_H */

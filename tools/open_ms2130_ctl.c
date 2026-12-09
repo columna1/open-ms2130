@@ -7,6 +7,7 @@
  *
  *   open-ms2130-ctl [-s SERIAL | -i INDEX] [status|watch [ms]|json|list|flash|version|
  *                   latency [low|tearfree] [--save]|pillarbox [on|off] [--save]|settings [reset]|
+ *                   usb2 [on|off]|
  *                   edid [info|get [FILE]|set PRESET|FILE [--save]|default [--save]|presets|
  *                   export PRESET FILE]|flashread ADDR LEN]
  */
@@ -27,6 +28,7 @@
 #define OP_CONFIG 0xA2
 #define CFG_LOW_LATENCY 0x01
 #define CFG_PILLARBOX 0x02
+#define CFG_FORCE_USB2 0x03 /* live = this boot's link mode (read-only); saved = next boot */
 #define CFG_SAVED 0x80       /* key | 0x80 = saved boot default (protocol >= 5) */
 #define CFG_RESET_SAVED 0xFE
 #define SAVED_UNSET 0xFF
@@ -149,6 +151,32 @@ static int setting_cmd(uint8_t key, const char *on_word, const char *off_word, c
     return 0;
 }
 
+/*
+ * usb2: force the stick to connect at USB 2.0 High-Speed (for testing the High-Speed path on
+ * a USB 3.0 port). Saved in flash, applied at the next replug; "settings reset" clears it.
+ */
+static int usb2_cmd(int argc, char **argv, int argi) {
+    uint8_t live = 0, sv = SAVED_UNSET;
+    int r, set = -1;
+    if (argi < argc) {
+        if (argi + 1 < argc) return 2;
+        if (strcmp(argv[argi], "on") == 0) set = 1;
+        else if (strcmp(argv[argi], "off") == 0) set = 0;
+        else return 2;
+    }
+    if ((r = config_op(CFG_FORCE_USB2, 0, 0, &live)) == 1) {
+        fprintf(stderr, "Firmware has no force-USB 2.0 setting (update the firmware)\n");
+        return 3;
+    } else if (r != 0) {
+        return r;
+    }
+    if ((r = config_op((uint8_t)(CFG_FORCE_USB2 | CFG_SAVED), set >= 0, (uint8_t)(set > 0), &sv)) != 0) return r;
+    printf("this boot: %s\n", live ? "USB 2.0 High-Speed forced" : "USB 3.0 SuperSpeed capable");
+    printf("saved    : %s\n", saved_name(sv, "on (force USB 2.0 High-Speed)", "off (SuperSpeed capable)"));
+    if (set >= 0 && set != live) printf("Replug the stick to apply.\n");
+    return 0;
+}
+
 static int settings_cmd(int argc, char **argv, int argi) {
     static const char *st[] = { "disabled (flash < 128 KB or unreadable)", "empty (built-in defaults)",
                                 "loaded" };
@@ -169,6 +197,8 @@ static int settings_cmd(int argc, char **argv, int argi) {
            d[0] < 3 ? st[d[0]] : "?", le16(d + 1), d[5]);
     printf("latency    : %s\n", saved_name(d[3], "low (single-buffer, can tear)", "tearfree (double-buffer)"));
     printf("pillarbox  : %s\n", saved_name(d[4], "on (pillarbox/letterbox)", "off (stretch)"));
+    if (config_op((uint8_t)(CFG_FORCE_USB2 | CFG_SAVED), 0, 0, &v) == 0)
+        printf("usb2       : %s\n", saved_name(v, "on (force USB 2.0 High-Speed)", "off (SuperSpeed capable)"));
     return 0;
 }
 
@@ -877,6 +907,7 @@ static void usage(const char *p) {
         "  pillarbox [on|off] [--save]\n"
         "                Show or set aspect-preserving pillarbox/letterbox (built-in default: on)\n"
         "                --save also stores the (new or current) value in SPI flash as the boot default\n"
+        "  usb2 [on|off]  Show or save forcing USB 2.0 High-Speed at boot (testing; needs a replug)\n"
         "  settings [reset]\n"
         "                Show the saved boot defaults (and saved EDID), or clear them all\n"
         "  edid [info]   Show the live EDID source and preferred mode\n"
@@ -903,7 +934,7 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "status") && strcmp(cmd, "json") && strcmp(cmd, "watch") && strcmp(cmd, "list")
         && strcmp(cmd, "flash") && strcmp(cmd, "version") && strcmp(cmd, "latency")
         && strcmp(cmd, "flashread") && strcmp(cmd, "pillarbox") && strcmp(cmd, "settings")
-        && strcmp(cmd, "edid")) {
+        && strcmp(cmd, "edid") && strcmp(cmd, "usb2")) {
         usage(argv[0]);
         return 1;
     }
@@ -940,6 +971,8 @@ int main(int argc, char **argv) {
                         argc, argv, argi + 1);
     } else if (strcmp(cmd, "settings") == 0) {
         r = settings_cmd(argc, argv, argi + 1);
+    } else if (strcmp(cmd, "usb2") == 0) {
+        r = usb2_cmd(argc, argv, argi + 1);
     } else if (strcmp(cmd, "edid") == 0) {
         r = edid_cmd(argc, argv, argi + 1);
     } else if (strcmp(cmd, "watch") == 0) {

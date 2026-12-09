@@ -3,6 +3,7 @@
 #include "video.h"
 #include "dwc3.h"
 #include "usb_hid.h"
+#include "uvc.h"
 #include "ms2130_regs.h"
 
 /*
@@ -158,6 +159,8 @@ static void nosig_send_next_chunk(void) {
     } else {
         buf_addr = NOSIG_BUF_BG4;
         rows_this = 4u;
+        /* 12 + 4 rows is 15372 B at 1920 wide: over the 15360 B High-Speed payload */
+        if ((uint16_t)(12u + 4u * (ns_width << 1)) > uvc_max_payload()) rows_this = 2u;
     }
 
     ns_cur_y = (uint16_t)(ns_cur_y + rows_this);

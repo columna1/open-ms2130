@@ -188,6 +188,10 @@ static __xdata uint8_t ep0_setup_armed = 0;
 static __xdata uint8_t ep0_pending_out = OUT_NONE;
 static __xdata uint8_t ep0_pu_cs = 0;
 static __xdata uint8_t usb_is_ss = 0;
+
+uint8_t usb_hid_is_superspeed(void) {
+    return usb_is_ss;
+}
 static __xdata uint8_t usb_config_val = 0;
 static __xdata uint8_t audio_alt = 0;
 static __xdata uint8_t ep7_start_pending = 0;
@@ -204,6 +208,9 @@ static __xdata uint8_t setup_pkt[8];
  */
 #define HID_CFG_LOW_LATENCY     0x01u  /* 1 = single-buffer FRC (low latency, can tear), 0 = double-buffer (tear-free) */
 #define HID_CFG_PILLARBOX       0x02u  /* 1 = pillarbox/letterbox, 0 = stretch (= UVC Backlight Compensation) */
+#define HID_CFG_FORCE_USB2      0x03u  /* 1 = High-Speed forced at boot (DCFG), 0 = SuperSpeed capable.
+                                        * Live value is read-only (what this boot used); the saved
+                                        * key 0x83 takes effect at the next replug. */
 #define HID_CFG_SAVED           0x80u
 #define HID_CFG_RESET_SAVED     0xFEu  /* set: clear every saved default; value = settings store state */
 
@@ -417,7 +424,11 @@ static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
             hid_resp_buf[2] = uvc_get_pillarbox();
             return;
         case HID_CFG_SAVED | HID_CFG_LOW_LATENCY: field = SETTING_LOW_LATENCY; break;
+        case HID_CFG_FORCE_USB2:
+            hid_resp_buf[2] = dwc3_forced_hs;
+            return;
         case HID_CFG_SAVED | HID_CFG_PILLARBOX:   field = SETTING_PILLARBOX;   break;
+        case HID_CFG_SAVED | HID_CFG_FORCE_USB2:  field = SETTING_FORCE_USB2;  break;
         case HID_CFG_RESET_SAVED:
             /* Also drops the saved EDID; the live one stays until replug or "edid default" */
             if (set) {

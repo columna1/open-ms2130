@@ -6,20 +6,23 @@
 #include "hdmirx.h"
 #include "nosig.h"
 #include "audio.h"
+#include "usb_hid.h"
 
 /*
  * UVC 1.10 / UAC 1.0 USB Descriptors & VS_PROBE/VS_COMMIT stream state for open-ms2130.
  *
  * Exposes:
  *   IF 0:    UVC Video Control (Input Terminal 1 -> Processing Unit 3 -> Output Terminal 2)
- *   IF 1:    UVC Video Streaming (YUY2 uncompressed, Bulk EP 0x83)
- *              Frame #1: 1920x1080 @ 60, 50, 30 fps
- *              Frame #2: 1280x720  @ 120, 60, 50, 30 fps
+ *   IF 1:    UVC Video Streaming (Bulk EP 0x83), format 1 = YUY2, format 2 = MJPEG
+ *              SuperSpeed: YUY2 1920x1080 @ 60/50/30, 1280x720 @ 120/60/50/30,
+ *                          1024x768 and 640x480 @ 60/30; MJPEG at the same sizes (no 120)
+ *              High-Speed: YUY2 640x480 @ 60/30 only (its frame index 1 is the internal
+ *                          frame 4), MJPEG as SuperSpeed. 480 Mbps can't carry more YUY2.
  *   IF 2..3: UAC 1.0 Audio Control + Streaming (48 kHz 16-bit stereo, Isoch EP 0x82)
  *   IF 4:    HID Vendor interface (ms213x_flash / register access)
  */
 
-#define UVC_COMMON_VC_AND_VS_BODY \
+#define UVC_COMMON_VC_AND_VS_IF \
     /* IAD: Video Interface Collection (IF 0..1) (8 B) */ \
     8, 0x0B, 0, 2, 0x0E, 0x03, 0x00, 0, \
     /* IF 0: Video Control Interface (9 B) */ \
@@ -35,13 +38,32 @@
     /* CS_INTERFACE: VC_OUTPUT_TERMINAL (9 B; ID=2, USB Streaming 0x0101, src=3) */ \
     9, 0x24, 0x03, 2, 0x01, 0x01, 0, UVC_PU_UNIT_ID, 0, \
     /* IF 1: Video Streaming Interface (9 B; Bulk EP 0x83) */ \
-    9, 0x04, 1, 0, 1, 0x0E, 0x02, 0x00, 0, \
-    /* CS_INTERFACE: VS_INPUT_HEADER (15 B; 2 formats: YUY2 + MJPEG, wTotalLength = 15+181+161 = 357) */ \
-    15, 0x24, 0x01, 2, 0x65, 0x01, 0x83, 0, 2, 0, 0, 0, 1, 0, 0, \
-    /* CS_INTERFACE: VS_FORMAT_UNCOMPRESSED #1 (YUY2, 16bpp, 4 frames) (27 B) */ \
-    27, 0x24, 0x04, 1, 4, \
+    9, 0x04, 1, 0, 1, 0x0E, 0x02, 0x00, 0
+
+/* VS_INPUT_HEADER (15 B; 2 formats: YUY2 + MJPEG). wTotalLength: SS 15+181+161 = 357, HS 15+67+161 = 243 */
+#define UVC_VS_INPUT_HEADER(total) \
+    15, 0x24, 0x01, 2, (total) & 0xFF, (total) >> 8, 0x83, 0, 2, 0, 0, 0, 1, 0, 0
+
+/* VS_FORMAT_UNCOMPRESSED #1 (YUY2, 16bpp, nframes frames) (27 B) */
+#define UVC_VS_FORMAT_YUY2(nframes) \
+    27, 0x24, 0x04, 1, nframes, \
     'Y','U','Y','2', 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71, \
-    16, 1, 0, 0, 0, 0, \
+    16, 1, 0, 0, 0, 0
+
+/* 640x480 @ 60/30 fps frame descriptor body after bFrameIndex (shared by YUY2 SS #4, YUY2 HS #1) */
+#define UVC_FRAME_640_BODY \
+    0x00, \
+    0x80, 0x02, 0xE0, 0x01, /* 640 x 480 */ \
+    0x00, 0x00, 0xCA, 0x08, /* dwMinBitRate = 147,456,000 */ \
+    0x00, 0x00, 0x94, 0x11, /* dwMaxBitRate = 294,912,000 */ \
+    0x00, 0x60, 0x09, 0x00, /* dwMaxVideoFrameBufferSize = 614,400 */ \
+    0x0A, 0x8B, 0x02, 0x00, /* dwDefaultFrameInterval = 166,666 (60 fps) */ \
+    2,                      /* 2 discrete intervals */ \
+    0x0A, 0x8B, 0x02, 0x00, /* 60 fps */ \
+    0x15, 0x16, 0x05, 0x00  /* 30 fps */
+
+/* SuperSpeed YUY2 frames 1..4 + COLORFORMAT (175 + 6 B) */
+#define UVC_VS_YUY2_FRAMES_SS \
     /* CS_INTERFACE: VS_FRAME_UNCOMPRESSED #1: 1920x1080 @ 60/50/30 fps (38 B) */ \
     38, 0x24, 0x05, 1, 0x00, \
     0x80, 0x07, 0x38, 0x04, /* 1920 x 1080 */ \
@@ -76,17 +98,17 @@
     0x0A, 0x8B, 0x02, 0x00, /* 60 fps */ \
     0x15, 0x16, 0x05, 0x00, /* 30 fps */ \
     /* CS_INTERFACE: VS_FRAME_UNCOMPRESSED #4: 640x480 @ 60/30 fps (native 4:3) (34 B) */ \
-    34, 0x24, 0x05, 4, 0x00, \
-    0x80, 0x02, 0xE0, 0x01, /* 640 x 480 */ \
-    0x00, 0x00, 0xCA, 0x08, /* dwMinBitRate = 147,456,000 */ \
-    0x00, 0x00, 0x94, 0x11, /* dwMaxBitRate = 294,912,000 */ \
-    0x00, 0x60, 0x09, 0x00, /* dwMaxVideoFrameBufferSize = 614,400 */ \
-    0x0A, 0x8B, 0x02, 0x00, /* dwDefaultFrameInterval = 166,666 (60 fps) */ \
-    2,                      /* 2 discrete intervals */ \
-    0x0A, 0x8B, 0x02, 0x00, /* 60 fps */ \
-    0x15, 0x16, 0x05, 0x00, /* 30 fps */ \
+    34, 0x24, 0x05, 4, UVC_FRAME_640_BODY, \
     /* CS_INTERFACE: VS_COLORFORMAT (6 B; BT.709 primaries/transfer, BT.601 matrix = the CSC's output) */ \
-    6, 0x24, 0x0D, 1, 1, 4, \
+    6, 0x24, 0x0D, 1, 1, 4
+
+/* High-Speed YUY2: 640x480 @ 60/30 only (34 + 6 B). 37 MB/s fits 480 Mbps bulk; stock offers the same */
+#define UVC_VS_YUY2_FRAMES_HS \
+    34, 0x24, 0x05, 1, UVC_FRAME_640_BODY, \
+    6, 0x24, 0x0D, 1, 1, 4
+
+/* MJPEG format + frames 1..4 + COLORFORMAT (161 B), same at both speeds */
+#define UVC_VS_MJPEG \
     /* CS_INTERFACE: VS_FORMAT_MJPEG #2 (4 frames) (11 B) */ \
     11, 0x24, 0x06, 2, 4, 0x01, 1, 0, 0, 0, 0, \
     /* CS_INTERFACE: VS_FRAME_MJPEG #1: 1920x1080 @ 60/50/30 fps (38 B) */ \
@@ -172,7 +194,11 @@
 const __code uint8_t uvc_desc_config_ss[UVC_CFG_SS_LEN] = {
     /* Configuration Descriptor (9 B; wTotalLength=UVC_CFG_SS_LEN, 5 IFs, 496mA @ 8mA/unit) */
     9, 0x02, UVC_CFG_SS_LEN & 0xFF, UVC_CFG_SS_LEN >> 8, 5, 1, 0, 0x80, 62,
-    UVC_COMMON_VC_AND_VS_BODY,
+    UVC_COMMON_VC_AND_VS_IF,
+    UVC_VS_INPUT_HEADER(357),
+    UVC_VS_FORMAT_YUY2(4),
+    UVC_VS_YUY2_FRAMES_SS,
+    UVC_VS_MJPEG,
     /* Bulk IN EP 0x83 (1024 B) + SuperSpeed Companion (bMaxBurst=15) (13 B) */
     7, 0x05, 0x83, 0x02, 0x00, 0x04, 0x00,
     6, 0x30, 15, 0x00, 0x00, 0x00,
@@ -187,7 +213,11 @@ const __code uint8_t uvc_desc_config_ss[UVC_CFG_SS_LEN] = {
 const __code uint8_t uvc_desc_config_hs[UVC_CFG_HS_LEN] = {
     /* Configuration Descriptor (9 B; wTotalLength=UVC_CFG_HS_LEN, 5 IFs, 500mA @ 2mA/unit) */
     9, 0x02, UVC_CFG_HS_LEN & 0xFF, UVC_CFG_HS_LEN >> 8, 5, 1, 0, 0x80, 250,
-    UVC_COMMON_VC_AND_VS_BODY,
+    UVC_COMMON_VC_AND_VS_IF,
+    UVC_VS_INPUT_HEADER(243),
+    UVC_VS_FORMAT_YUY2(1),
+    UVC_VS_YUY2_FRAMES_HS,
+    UVC_VS_MJPEG,
     /* Bulk IN EP 0x83 (512 B) (7 B) */
     7, 0x05, 0x83, 0x02, 0x00, 0x02, 0x00,
     UAC_COMMON_AC_AND_AS_HEAD,
@@ -195,6 +225,19 @@ const __code uint8_t uvc_desc_config_hs[UVC_CFG_HS_LEN] = {
 };
 
 __xdata uvc_state_t uvc_state;
+
+/*
+ * uvc_state.frame_index is the internal frame number (1 = 1080p, 2 = 720p, 3 = 1024x768,
+ * 4 = 640x480) for both formats. At High-Speed the YUY2 format only has 640x480, as its
+ * frame index 1 on the wire: hs_yuy2() maps between the two.
+ */
+static uint8_t hs_yuy2(uint8_t fmt) {
+    return (fmt == 1u && !usb_hid_is_superspeed()) ? 1u : 0u;
+}
+
+uint16_t uvc_max_payload(void) {
+    return usb_hid_is_superspeed() ? (uint16_t)UVC_MAX_PAYLOAD_SIZE : (uint16_t)UVC_MAX_PAYLOAD_SIZE_HS;
+}
 
 static uint32_t frame_size_for_idx(uint8_t idx) {
     if (idx == 2u) return UVC_FRAME_720P_SIZE;
@@ -255,22 +298,24 @@ void uvc_fill_probe(__xdata uint8_t *buf, uint8_t req_code) {
 
     for (uint8_t i = 0; i < UVC_PROBE_LEN; i++) buf[i] = 0u;
 
+    if (hs_yuy2(fmt)) fidx = 4u;
+
     if (req_code == UVC_GET_MIN) {
         ival = (fmt == 1u && fidx == 2u) ? UVC_IVAL_120FPS : UVC_IVAL_60FPS;
     } else if (req_code == UVC_GET_MAX) {
         ival = UVC_IVAL_30FPS;
     } else if (req_code == UVC_GET_DEF) {
         fmt  = 1u;
-        fidx = 1u;
+        fidx = hs_yuy2(1u) ? 4u : 1u;
         ival = UVC_IVAL_60FPS;
     }
 
     buf[0] = 0x01; /* bmHint = dwFrameInterval */
     buf[2] = fmt;  /* bFormatIndex: 1 = YUY2, 2 = MJPEG */
-    buf[3] = fidx; /* bFrameIndex */
+    buf[3] = hs_yuy2(fmt) ? 1u : fidx; /* bFrameIndex as the host's descriptors number it */
     put_u32le(buf + 4, ival);
     put_u32le(buf + 18, frame_size_for_idx(fidx));
-    put_u32le(buf + 22, UVC_MAX_PAYLOAD_SIZE);
+    put_u32le(buf + 22, (uint32_t)uvc_max_payload());
 }
 
 void uvc_apply_probe(const __xdata uint8_t *buf, uint8_t is_commit) {
@@ -280,6 +325,7 @@ void uvc_apply_probe(const __xdata uint8_t *buf, uint8_t is_commit) {
 
     if (fmt < 1u || fmt > 2u) fmt = 1u;
     if (fidx < 1u || fidx > 4u) fidx = 1u;
+    if (hs_yuy2(fmt)) fidx = 4u; /* the only High-Speed YUY2 frame */
     if (ival == 0uL) ival = (fmt == 1u && fidx == 2u) ? UVC_IVAL_120FPS : UVC_IVAL_60FPS;
 
     uvc_state.format_index   = fmt;
@@ -395,6 +441,7 @@ void uvc_stream_start(void) {
     uint16_t w, h;
     uint8_t is_mjpeg;
     if (stream_active) return;
+    if (hs_yuy2(uvc_state.format_index)) uvc_state.frame_index = 4u; /* committed without a probe */
     uvc_get_frame_dims(uvc_state.frame_index, &w, &h);
     is_mjpeg = (uvc_state.format_index == 2u) ? 1u : 0u;
     stream_active = 1u;
