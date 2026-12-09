@@ -1,0 +1,39 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef SETTINGS_H
+#define SETTINGS_H
+
+#include <stdint.h>
+
+/*
+ * Persistent user settings in the 4 KB SPI flash sector at SETTINGS_FLASH_ADDR (just past
+ * the largest possible 64 KB firmware image). See settings.c for the record format.
+ */
+#define SETTINGS_FLASH_ADDR   0x010000uL
+#define SETTINGS_UNSET        0xFFu   /* field not saved: firmware uses its compiled-in default */
+
+/* Field indexes (payload byte offsets). Never renumber: they are the on-flash layout. */
+#define SETTING_LOW_LATENCY   0u      /* 1 = single-buffer FRC, 0 = double-buffer tear-free */
+#define SETTING_PILLARBOX     1u      /* 1 = pillarbox/letterbox, 0 = stretch */
+#define SETTINGS_NUM_FIELDS   12u
+
+/* settings_state() */
+#define SETTINGS_ST_DISABLED  0u      /* no usable flash above 64 KB: store never touched */
+#define SETTINGS_ST_EMPTY     1u      /* no valid record: compiled-in defaults */
+#define SETTINGS_ST_LOADED    2u      /* a valid record was loaded */
+
+/* settings_set() / settings_reset() results */
+#define SETTINGS_OK           0u
+#define SETTINGS_ERR_DISABLED 1u
+#define SETTINGS_ERR_WRITE    2u
+#define SETTINGS_ERR_FIELD    3u
+
+/* Read the store and apply saved values. Call after video_init()/usb_hid_init(). */
+void    settings_init(void);
+uint8_t settings_get(uint8_t field);              /* saved value or SETTINGS_UNSET */
+uint8_t settings_set(uint8_t field, uint8_t val); /* persist one field (SETTINGS_UNSET clears it) */
+uint8_t settings_reset(void);                     /* clear every saved field */
+uint8_t settings_state(void);
+uint16_t settings_slots_used(void);
+uint8_t settings_flash_capacity(void);            /* JEDEC capacity byte read at boot */
+
+#endif /* SETTINGS_H */

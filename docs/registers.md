@@ -12,6 +12,18 @@ Hardware-verified on live MacroSilicon **MS2130** silicon (`open-ms2130` firmwar
 | `0x30 + code_len` | 2 B | Header checksum: `sum(fw[0x02..0x2F]` excl. `0x0C..0x0F`) & 0xFFFF` (BE) |
 | `0x32 + code_len` | 2 B | Code checksum: `sum(fw[0x30..0x30+code_len-1]) & 0xFFFF` (BE) |
 
+### Persistent Settings Sector (`0x010000`–`0x010FFF`, open-ms2130)
+The largest possible image ends at `0x10000` (`0x30 + 0xFFCC + 4`), so the 4 KB sector at `0x010000` is never part of an image. It is used only when the JEDEC capacity byte is ≥ `0x11` (≥ 128 KB; the tested Zbit part is `0x14` = 1 MB); on a 64 KB part the address would wrap onto the image. It holds an append-only log of 16-byte records (`src/settings.c`):
+
+| Offset | Size | Field |
+| :--- | :--- | :--- |
+| `0x0` | 1 B | Magic `0x53` (`'S'`) |
+| `0x1` | 1 B | Record format version (`1`) |
+| `0x2` | 12 B | One byte per setting, `0xFF` = not saved: `[0]` low-latency FRC, `[1]` pillarbox, `[2..11]` reserved |
+| `0xE` | 2 B | CRC-16/CCITT-FALSE (poly `0x1021`, init `0xFFFF`) over bytes `0x0..0xD`, little-endian |
+
+At boot, the last slot with a valid CRC is loaded, and the next save goes into the slot after the last non-erased one. The sector is erased once all 256 slots are used. A torn write leaves a bad-CRC slot that is skipped.
+
 ## Hardware SPI Flash Controller (SFRs `0xC7`–`0xCA`, `P2.2`)
 * `XDATA 0xF01F`: `0x00` before GPIO mux setup, `0x10` to enable hardware SPI.
 * `P2.2` (SFR bit `0xA2`): SPI `CS#` (0 = active, 1 = idle).
@@ -184,15 +196,15 @@ All `0xE000`–`0xEFFF` registers are 32-bit little-endian (writes commit on byt
 | `0xC6` | Set | Write 8051 SFR: `C6 <sfr> <val>` |
 | `0xF7` | Set/Get | SPI flash read: `F7 01 <a2> <a1> <a0> <len_hi> <len_lo>`, then `F7 00 00 00 00 <off_hi> <off_lo> 00` |
 | `0xF8` | Set | SPI flash write: `F8 01 <a2> <a1> <a0> <len_hi> <len_lo>`, then `F8 00 <6 bytes>` chunks |
-| `0xFE` | Set | SPI flash chip erase |
+| `0xFE` | Set | SPI flash erase before `ms213x_flash -w`. open-ms2130 block-erases (`0xD8`) only `0x000000..0x00FFFF` (the largest possible image) when the flash is ≥ 128 KB, so the settings sector at `0x10000` survives; smaller parts get a chip erase (`0xC7`). Stock firmware and the mask ROM loader always chip-erase |
 | `0xD5` | Set+Get | *open-ms2130 debug, read-only:* DWC3 core register `D5 <hi> <lo>` → response `[D5, hi, lo, b0, b1, b2, b3]` (32-bit LE) |
 | `0xD9` | Set+Get | *open-ms2130 debug, read-only:* DWC3 SRAM word `D9 <hi> <lo>` (e.g. TRB rings `0xF830`/`0xF860`, event buffer `0xFA00`) → same layout as `0xD5` |
 | `0xA1` | Set+Get | *open-ms2130 telemetry, read-only:* `A1 <page>` → response `[A1, page, d0..d5]` (LE). Older firmware never answers with `A1` in byte 0, which is how hosts detect support. Pages below. |
-| `0xA2` | Set+Get | *open-ms2130 settings (protocol ≥ 4):* `A2 <key> <set> <val>` sets `key` to `val` when `set` ≠ 0, then answers `[A2, key, value, known]`. `known` = 1 for supported keys (`value` = current setting), 0 otherwise. Key `0x01` = FRC buffer mode: `1` single-buffer low-latency, `0` double-buffer tear-free (boot default). Settings are RAM-only and reset on replug. |
+| `0xA2` | Set+Get | *open-ms2130 settings (protocol ≥ 4):* `A2 <key> <set> <val>` sets `key` to `val` when `set` ≠ 0, then answers `[A2, key, value, known]`. `known` = 1 for supported keys (`value` = current setting), 0 otherwise. Key `0x01` = FRC buffer mode: `1` single-buffer low-latency, `0` double-buffer tear-free (built-in default). Key `0x02` = pillarbox: `1` pillarbox/letterbox (built-in default), `0` stretch (same as the UVC Backlight Compensation control; protocol ≥ 5). Keys `0x01`/`0x02` change the live setting only. *Protocol ≥ 5:* key `0x80 \| k` is the saved boot default for key `k` in SPI flash (`0xFF` = not saved, so the built-in default applies; set `0xFF` to clear one), and key `0xFE` with `set` ≠ 0 clears every saved default (`value` = store state, as in status page 12). Responses carry a 5th byte, `result`, which is non-zero only when saving failed: `1` no settings store (flash < 128 KB), `2` write/verify failed, `3` unknown field. A save can erase a 4 KB sector (once every 256 saves), so allow a few hundred ms. |
 
 | `0xDA` | Set+Get | *open-ms2130 debug, read-only:* raw SPI transaction `DA <nout 1..4> <o0..o3> <skip>` → response `[DA, 7 bytes read after skip dummy bytes]`; only ID/status/SFDP opcodes (`9F 4B 5A 90 05 35 15 AB FF`) are accepted, anything else answers `[00 …]` |
 
-`0xA1` status pages (read by `tools/open_ms2130_ctl.c`, protocol version 4):
+`0xA1` status pages (read by `tools/open_ms2130_ctl.c`, protocol version 5):
 
 | Page | Contents |
 | :--- | :--- |
@@ -201,6 +213,7 @@ All `0xE000`–`0xEFFF` registers are 32-bit little-endian (writes commit on byt
 | `2` audio | `d0..3` detected HDMI ACR sample rate (Hz), `d4` UAC mute, `d5` UAC alt setting |
 | `3` output | `d0` UVC format index (`1` YUY2, `2` MJPEG), `d1` frame index (`1` 1080p, `2` 720p, `3` 1024×768, `4` 640×480), `d2..5` frame interval (100 ns) |
 | `4` info | `d0` protocol version, `d1` page count, `d2` SPI flash UID valid, `d3` settings (b0 = low-latency single-buffer FRC), `d4` build (b0 = git tree dirty at build time, b1 = git ID valid) — *`d3`/`d4` protocol ≥ 4* |
+| `12` store | Persistent settings store (*protocol ≥ 5*): `d0` state (`0` disabled: flash < 128 KB or JEDEC ID unreadable, `1` empty: built-in defaults, `2` a record was loaded), `d1..2` records used of 256 in the current sector, `d3` saved low-latency, `d4` saved pillarbox (`0xFF` = not saved), `d5` JEDEC capacity byte (log2 bytes, `0x14` = 1 MB) |
 | `11` build | `d0..3` first 8 hex digits of the git commit as a LE u32 (`6bff1cea` → `EA 1C FF 6B`), `d4..5` git commit count. `tools/gen_version.py` writes the same values to `build/fw_version.h`, which `ms2130_reg vidstat <build>` compares against — *protocol ≥ 4* |
 | `7` mjpeg | `d0..2` last sampled encoded frame size, `d3..5` mean of the last ~1 s of 10 Hz samples (bytes, 24-bit; `0` unless the live hardware MJPEG path is streaming) — *protocol ≥ 2* |
 | `8` out timing | `d0` live `0xF006` divider, `d1..2` htot, `d3..4` vtot, `d5` b0 = hardware path live; output fps = 480 MHz / (div + 1) / (htot × vtot) — *protocol ≥ 2* |

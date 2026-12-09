@@ -11,6 +11,9 @@ void spi_flash_init(void);
 void spi_flash_read(uint32_t addr, __xdata uint8_t *buf, uint16_t len);
 void spi_flash_write_page(uint32_t addr, const __xdata uint8_t *buf, uint16_t len);
 void spi_flash_chip_erase(void);
+void spi_flash_sector_erase(uint32_t addr); /* 4 KB sector containing addr */
+void spi_flash_block_erase(uint32_t addr);  /* 64 KB block containing addr */
+void spi_flash_read_jedec(__xdata uint8_t *id); /* 3 bytes: manufacturer, type, capacity (log2 bytes) */
 uint8_t spi_flash_read_uid(__xdata uint8_t *uid); /* SPI_UID_LEN bytes */
 uint8_t spi_flash_raw_read(const __xdata uint8_t *out, uint8_t nout, uint8_t skip,
                            __xdata uint8_t *in, uint8_t nin);

@@ -6,6 +6,7 @@
 #include "audio.h"
 #include "hdmirx.h"
 #include "nosig.h"
+#include "settings.h"
 
 /*
  * open-ms2130 open-source MS2130 USB 3.0 HDMI capture firmware.
@@ -84,6 +85,9 @@ void main(void) {
     /* 2. Bring up hardware video PLLs, SDRAM FRC, clock routing, timing generator & audio ASRC */
     video_init();
     audio_init();
+
+    /* Saved defaults from SPI flash (FRC latency mode, pillarbox) override the built-in ones */
+    settings_init();
 
     /* 3. Load open-source EDID, initialize Synopsys DWC HDMI RX & assert HPD */
     hdmirx_init();

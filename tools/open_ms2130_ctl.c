@@ -5,7 +5,9 @@
  * Talks to the HID vendor interface (IF 4) with the open-ms2130 0xA1 status op, so it
  * works while UVC video / UAC audio are streaming. Build: `make ctl`.
  *
- *   open-ms2130-ctl [-s SERIAL | -i INDEX] [status|watch [ms]|json|list|flash|version|latency [low|tearfree]]
+ *   open-ms2130-ctl [-s SERIAL | -i INDEX] [status|watch [ms]|json|list|flash|version|
+ *                   latency [low|tearfree] [--save]|pillarbox [on|off] [--save]|settings [reset]|
+ *                   flashread ADDR LEN]
  */
 #include <libusb.h>
 #include <stdint.h>
@@ -23,6 +25,10 @@
 #define OP_STATUS 0xA1
 #define OP_CONFIG 0xA2
 #define CFG_LOW_LATENCY 0x01
+#define CFG_PILLARBOX 0x02
+#define CFG_SAVED 0x80       /* key | 0x80 = saved boot default (protocol >= 5) */
+#define CFG_RESET_SAVED 0xFE
+#define SAVED_UNSET 0xFF
 
 typedef struct {
     uint8_t flags;
@@ -55,55 +61,159 @@ static uint32_t le32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-static int read_page(uint8_t page, uint8_t out[6]) {
-    uint8_t cmd[8] = { OP_STATUS, page };
-    uint8_t resp[8] = { 0 };
+/* One 8-byte feature report SET (cmd) + GET (resp) pair on the HID interface. */
+static int hid_xfer(const uint8_t cmd[8], uint8_t resp[8], unsigned timeout_ms) {
+    uint8_t c[8];
+    memcpy(c, cmd, 8);
+    memset(resp, 0, 8);
     int r = libusb_control_transfer(devh,
         LIBUSB_REQUEST_TYPE_CLASS | LIBUSB_RECIPIENT_INTERFACE | LIBUSB_ENDPOINT_OUT,
-        HID_SET_REPORT, (3 << 8) | 0x01, HID_IF, cmd, sizeof(cmd), CTRL_TIMEOUT_MS);
+        HID_SET_REPORT, (3 << 8) | 0x01, HID_IF, c, 8, timeout_ms);
     if (r < 0) return r;
     r = libusb_control_transfer(devh,
         LIBUSB_REQUEST_TYPE_CLASS | LIBUSB_RECIPIENT_INTERFACE | LIBUSB_ENDPOINT_IN,
-        HID_GET_REPORT, (3 << 8) | 0x01, HID_IF, resp, sizeof(resp), CTRL_TIMEOUT_MS);
+        HID_GET_REPORT, (3 << 8) | 0x01, HID_IF, resp, 8, timeout_ms);
+    return r < 0 ? r : 0;
+}
+
+static int read_page(uint8_t page, uint8_t out[6]) {
+    uint8_t cmd[8] = { OP_STATUS, page };
+    uint8_t resp[8];
+    int r = hid_xfer(cmd, resp, CTRL_TIMEOUT_MS);
     if (r < 0) return r;
     if (resp[0] != OP_STATUS || resp[1] != page) return 1; /* firmware lacks the status op */
     memcpy(out, resp + 2, 6);
     return 0;
 }
 
-/* Settings op 0xA2: set (if do_set) and read back one key. Returns 1 if unsupported. */
+/*
+ * Settings op 0xA2: set (if do_set) and read back one key. Returns 1 if unsupported,
+ * 3 if saving to flash failed (message printed). Saved keys can erase a flash sector, so
+ * they get a longer timeout.
+ */
 static int config_op(uint8_t key, int do_set, uint8_t val, uint8_t *out) {
+    static const char *err[] = { "ok", "no settings store (flash smaller than 128 KB?)",
+                                 "flash write/verify failed", "unknown field" };
     uint8_t cmd[8] = { OP_CONFIG, key, (uint8_t)(do_set ? 1 : 0), val };
-    uint8_t resp[8] = { 0 };
-    int r = libusb_control_transfer(devh,
-        LIBUSB_REQUEST_TYPE_CLASS | LIBUSB_RECIPIENT_INTERFACE | LIBUSB_ENDPOINT_OUT,
-        HID_SET_REPORT, (3 << 8) | 0x01, HID_IF, cmd, sizeof(cmd), CTRL_TIMEOUT_MS);
-    if (r < 0) return r;
-    r = libusb_control_transfer(devh,
-        LIBUSB_REQUEST_TYPE_CLASS | LIBUSB_RECIPIENT_INTERFACE | LIBUSB_ENDPOINT_IN,
-        HID_GET_REPORT, (3 << 8) | 0x01, HID_IF, resp, sizeof(resp), CTRL_TIMEOUT_MS);
+    uint8_t resp[8];
+    int r = hid_xfer(cmd, resp, (key & CFG_SAVED) ? 3000 : CTRL_TIMEOUT_MS);
     if (r < 0) return r;
     if (resp[0] != OP_CONFIG || resp[1] != key || resp[3] != 1) return 1;
     *out = resp[2];
+    if (do_set && (key & CFG_SAVED) && resp[4] != 0) {
+        fprintf(stderr, "Saving failed: %s\n", resp[4] < 4 ? err[resp[4]] : "unknown error");
+        return 3;
+    }
+    return 0;
+}
+
+static const char *saved_name(uint8_t v, const char *on, const char *off) {
+    return v == SAVED_UNSET ? "not saved (built-in default)" : v ? on : off;
+}
+
+/*
+ * latency/pillarbox: no value = show live and saved; a value sets the live setting; --save
+ * also stores it (or, with no value, the current live one) as the boot default.
+ */
+static int setting_cmd(uint8_t key, const char *on_word, const char *off_word, const char *on_desc,
+                       const char *off_desc, int argc, char **argv, int argi) {
+    const char *val = NULL;
+    int save = 0, r;
+    uint8_t v = 0, sv = SAVED_UNSET;
+    for (int i = argi; i < argc; i++) {
+        if (strcmp(argv[i], "--save") == 0) save = 1;
+        else if (!val && (strcmp(argv[i], on_word) == 0 || strcmp(argv[i], off_word) == 0)) val = argv[i];
+        else return 2;
+    }
+    if ((r = config_op(key, val != NULL, (uint8_t)(val && strcmp(val, on_word) == 0), &v)) != 0) return r;
+    if (save) {
+        if ((r = config_op((uint8_t)(key | CFG_SAVED), 1, v, &sv)) != 0) return r;
+    } else if ((r = config_op((uint8_t)(key | CFG_SAVED), 0, 0, &sv)) == 1) {
+        sv = SAVED_UNSET; /* firmware predates the settings store */
+    } else if (r != 0) {
+        return r;
+    }
+    printf("live : %s\n", v ? on_desc : off_desc);
+    printf("saved: %s\n", saved_name(sv, on_desc, off_desc));
+    return 0;
+}
+
+static int settings_cmd(int argc, char **argv, int argi) {
+    static const char *st[] = { "disabled (flash < 128 KB or unreadable)", "empty (built-in defaults)",
+                                "loaded" };
+    uint8_t d[6], v;
+    int r;
+    if (argi < argc) {
+        if (strcmp(argv[argi], "reset") != 0 || argi + 1 < argc) return 2;
+        if ((r = config_op(CFG_RESET_SAVED, 1, 0, &v)) != 0) return r;
+        printf("Saved defaults cleared; the next replug uses the built-in defaults.\n");
+    }
+    if ((r = read_page(4, d)) != 0) return r;
+    if (d[0] < 5) {
+        fprintf(stderr, "Firmware status protocol %u has no settings store (needs >= 5)\n", d[0]);
+        return 3;
+    }
+    if ((r = read_page(12, d)) != 0) return r;
+    printf("Store      : %s, %u/256 records used, flash 2^%u bytes, at 0x010000\n",
+           d[0] < 3 ? st[d[0]] : "?", le16(d + 1), d[5]);
+    printf("latency    : %s\n", saved_name(d[3], "low (single-buffer, can tear)", "tearfree (double-buffer)"));
+    printf("pillarbox  : %s\n", saved_name(d[4], "on (pillarbox/letterbox)", "off (stretch)"));
     return 0;
 }
 
 /* Read-only raw SPI transaction via debug op 0xDA: returns 7 bytes read after `skip` dummies */
 static int spi_raw(const uint8_t *out, uint8_t nout, uint8_t skip, uint8_t in[7]) {
     uint8_t cmd[8] = { 0xDA, nout, 0, 0, 0, 0, skip };
-    uint8_t resp[8] = { 0 };
+    uint8_t resp[8];
     memcpy(cmd + 2, out, nout);
-    int r = libusb_control_transfer(devh,
-        LIBUSB_REQUEST_TYPE_CLASS | LIBUSB_RECIPIENT_INTERFACE | LIBUSB_ENDPOINT_OUT,
-        HID_SET_REPORT, (3 << 8) | 0x01, HID_IF, cmd, sizeof(cmd), CTRL_TIMEOUT_MS);
-    if (r < 0) return r;
-    r = libusb_control_transfer(devh,
-        LIBUSB_REQUEST_TYPE_CLASS | LIBUSB_RECIPIENT_INTERFACE | LIBUSB_ENDPOINT_IN,
-        HID_GET_REPORT, (3 << 8) | 0x01, HID_IF, resp, sizeof(resp), CTRL_TIMEOUT_MS);
+    int r = hid_xfer(cmd, resp, CTRL_TIMEOUT_MS);
     if (r < 0) return r;
     if (resp[0] != 0xDA) return 1;
     memcpy(in, resp + 1, 7);
     return 0;
+}
+
+/* Read SPI flash through the ms213x_flash-compatible 0xF7 op (256-byte page buffer). */
+static int flash_read(uint32_t addr, uint8_t *buf, uint32_t len) {
+    while (len) {
+        uint16_t n = len > 256 ? 256 : (uint16_t)len;
+        uint8_t cmd[8] = { 0xF7, 0x01, (uint8_t)(addr >> 16), (uint8_t)(addr >> 8), (uint8_t)addr,
+                           (uint8_t)(n >> 8), (uint8_t)n };
+        uint8_t resp[8];
+        int r = hid_xfer(cmd, resp, CTRL_TIMEOUT_MS);
+        if (r < 0) return r;
+        for (uint16_t off = 0; off < n; off += 8) {
+            uint8_t c2[8] = { 0xF7, 0x00, 0, 0, 0, (uint8_t)(off >> 8), (uint8_t)off };
+            if ((r = hid_xfer(c2, resp, CTRL_TIMEOUT_MS)) < 0) return r;
+            memcpy(buf + off, resp, (size_t)(n - off < 8 ? n - off : 8));
+        }
+        addr += n; buf += n; len -= n;
+    }
+    return 0;
+}
+
+static int print_flashread(uint32_t addr, uint32_t len) {
+    uint8_t *buf = malloc(len ? len : 1);
+    int r;
+    if (!buf) return -1;
+    if ((r = flash_read(addr, buf, len)) == 0) {
+        int skipping = 0;
+        for (uint32_t i = 0; i < len; i += 16) {
+            uint32_t end = i + 16 < len ? i + 16 : len;
+            int same = i > 0 && end == i + 16 && memcmp(buf + i, buf + i - 16, 16) == 0;
+            if (same && end < len) { /* like hexdump: '*' for repeated lines, keep the last one */
+                if (!skipping) printf("*\n");
+                skipping = 1;
+                continue;
+            }
+            skipping = 0;
+            printf("%06X:", addr + i);
+            for (uint32_t j = i; j < end; j++) printf(" %02X", buf[j]);
+            printf("\n");
+        }
+    }
+    free(buf);
+    return r;
 }
 
 static int print_flash(void) {
@@ -372,9 +482,16 @@ static void usage(const char *p) {
         "  list          List connected sticks with their serial numbers\n"
         "  flash         Read the SPI flash JEDEC ID and Unique ID live (debug op 0xDA)\n"
         "  version       Print the firmware git build ID\n"
-        "  latency [low|tearfree]\n"
+        "  flashread ADDR LEN\n"
+        "                Hex-dump SPI flash (both hex) via the 0xF7 op; repeated lines print '*'\n"
+        "  latency [low|tearfree] [--save]\n"
         "                Show or set the FRC buffer mode: low = single-buffer (~1 frame less\n"
-        "                latency, can tear), tearfree = double-buffer (default after replug)\n", p);
+        "                latency, can tear), tearfree = double-buffer (built-in default)\n"
+        "  pillarbox [on|off] [--save]\n"
+        "                Show or set aspect-preserving pillarbox/letterbox (built-in default: on)\n"
+        "                --save also stores the (new or current) value in SPI flash as the boot default\n"
+        "  settings [reset]\n"
+        "                Show the saved boot defaults, or clear them all\n", p);
 }
 
 int main(int argc, char **argv) {
@@ -388,7 +505,8 @@ int main(int argc, char **argv) {
     }
     const char *cmd = argi < argc ? argv[argi] : "status";
     if (strcmp(cmd, "status") && strcmp(cmd, "json") && strcmp(cmd, "watch") && strcmp(cmd, "list")
-        && strcmp(cmd, "flash") && strcmp(cmd, "version") && strcmp(cmd, "latency")) {
+        && strcmp(cmd, "flash") && strcmp(cmd, "version") && strcmp(cmd, "latency")
+        && strcmp(cmd, "flashread") && strcmp(cmd, "pillarbox") && strcmp(cmd, "settings")) {
         usage(argv[0]);
         return 1;
     }
@@ -407,18 +525,20 @@ int main(int argc, char **argv) {
     int r;
     if (strcmp(cmd, "flash") == 0) {
         r = print_flash();
+    } else if (strcmp(cmd, "flashread") == 0) {
+        if (argi + 2 >= argc) r = 2;
+        else r = print_flashread((uint32_t)strtoul(argv[argi + 1], NULL, 16),
+                                 (uint32_t)strtoul(argv[argi + 2], NULL, 16));
     } else if (strcmp(cmd, "version") == 0) {
         if ((r = read_status(&s)) == 0) print_build(&s);
     } else if (strcmp(cmd, "latency") == 0) {
-        const char *arg = argi + 1 < argc ? argv[argi + 1] : NULL;
-        uint8_t v = 0;
-        if (arg && strcmp(arg, "low") && strcmp(arg, "tearfree")) {
-            usage(argv[0]);
-            r = 2;
-        } else {
-            r = config_op(CFG_LOW_LATENCY, arg != NULL, (uint8_t)(arg && strcmp(arg, "low") == 0), &v);
-            if (r == 0) printf("%s\n", v ? "low (single-buffer, can tear)" : "tearfree (double-buffer)");
-        }
+        r = setting_cmd(CFG_LOW_LATENCY, "low", "tearfree", "low (single-buffer, can tear)",
+                        "tearfree (double-buffer)", argc, argv, argi + 1);
+    } else if (strcmp(cmd, "pillarbox") == 0) {
+        r = setting_cmd(CFG_PILLARBOX, "on", "off", "on (pillarbox/letterbox)", "off (stretch)",
+                        argc, argv, argi + 1);
+    } else if (strcmp(cmd, "settings") == 0) {
+        r = settings_cmd(argc, argv, argi + 1);
     } else if (strcmp(cmd, "watch") == 0) {
         long ms = argi + 1 < argc ? atol(argv[argi + 1]) : 1000;
         if (ms < 100) ms = 100; /* never hammer EP0/HID */
@@ -450,7 +570,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Device does not answer this open-ms2130 HID op (stock or older firmware?)\n");
         ret = 1;
     } else if (r == 2) {
-        ret = 1; /* bad argument, usage already printed */
+        usage(argv[0]);
+        ret = 1;
+    } else if (r == 3) {
+        ret = 1; /* message already printed */
     } else if (r < 0) {
         fprintf(stderr, "HID transfer failed: %s\n", libusb_strerror(r));
         ret = 1;

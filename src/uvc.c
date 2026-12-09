@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "uvc.h"
+#include "settings.h"
 #include "dwc3.h"
 #include "video.h"
 #include "hdmirx.h"
@@ -300,7 +301,9 @@ uint8_t uvc_pu_get(uint8_t cs, uint8_t req_code, __xdata uint8_t *buf) {
             case UVC_GET_MIN: val = 0u; break;
             case UVC_GET_MAX: val = 1u; break;
             case UVC_GET_RES: val = 1u; break;
-            case UVC_GET_DEF: val = 1u; break;
+            case UVC_GET_DEF: /* the saved boot default, if any */
+                val = (settings_get(SETTING_PILLARBOX) == 0u) ? 0u : 1u;
+                break;
             default: return 0u;
         }
         buf[0] = (uint8_t)(val & 0xFFu);
@@ -354,8 +357,7 @@ uint8_t uvc_pu_set(uint8_t cs, const __xdata uint8_t *buf) {
     int16_t  sval = (int16_t)uval;
 
     if (cs == UVC_PU_BACKLIGHT_COMP) {
-        pu_pillarbox = (uval != 0u) ? 1u : 0u;
-        video_set_pillarbox(pu_pillarbox);
+        uvc_set_pillarbox(uval != 0u ? 1u : 0u);
         return 1u;
     }
 
@@ -497,4 +499,9 @@ uint8_t uvc_is_streaming(void) {
 
 uint8_t uvc_get_pillarbox(void) {
     return pu_pillarbox;
+}
+
+void uvc_set_pillarbox(uint8_t enabled) {
+    pu_pillarbox = enabled ? 1u : 0u;
+    video_set_pillarbox(pu_pillarbox);
 }

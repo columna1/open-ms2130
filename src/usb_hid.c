@@ -8,6 +8,7 @@
 #include "hdmirx.h"
 #include "nosig.h"
 #include "video.h"
+#include "settings.h"
 #include "fw_version.h" /* generated into build/ by tools/gen_version.py */
 
 /*
@@ -189,11 +190,17 @@ static __xdata uint8_t ep5_start_pending = 0;
 static __xdata uint16_t ep5_pending_uframe = 0;
 static __xdata uint8_t setup_pkt[8];
 
-#define HID_STATUS_PROTO_VER    4u
-#define HID_STATUS_NUM_PAGES    12u
+#define HID_STATUS_PROTO_VER    5u
+#define HID_STATUS_NUM_PAGES    13u
 
-/* HID_OP_CONFIG keys */
+/*
+ * HID_OP_CONFIG keys. 0x01..0x7F act on the live setting (RAM only); key | 0x80 is the saved
+ * boot default for the same setting (SPI flash, 0xFF = not saved, set 0xFF to clear it).
+ */
 #define HID_CFG_LOW_LATENCY     0x01u  /* 1 = single-buffer FRC (low latency, can tear), 0 = double-buffer (tear-free) */
+#define HID_CFG_PILLARBOX       0x02u  /* 1 = pillarbox/letterbox, 0 = stretch (= UVC Backlight Compensation) */
+#define HID_CFG_SAVED           0x80u
+#define HID_CFG_RESET_SAVED     0xFEu  /* set: clear every saved default; value = settings store state */
 
 static void put_le16(__xdata uint8_t *p, uint16_t v) {
     p[0] = (uint8_t)(v & 0xFFu);
@@ -228,6 +235,8 @@ static void put_le32(__xdata uint8_t *p, uint32_t v) {
  *   8 otiming: d0 0xF006 pixel clock divider, d1..2 htot, d3..4 vtot, d5 b0 hardware path live
  *   9 mjpeg  : d0..2 largest encoded frame size in the last ~1 s
  *  11 build  : d0..3 first 8 hex digits of the git commit (LE u32), d4..5 git commit count
+ *  12 store  : d0 settings store state (0 disabled, 1 empty, 2 loaded), d1..2 slots used (of 256),
+ *              d3 saved low-latency, d4 saved pillarbox (0xFF = not saved), d5 flash JEDEC capacity byte
  * Firmware without this op never writes 0xA1 into the response, so hosts detect support by
  * checking resp[0] == 0xA1 && resp[1] == page.
  */
@@ -305,6 +314,13 @@ static void hid_fill_status(uint8_t page) {
             put_le32(&d[0], FW_GIT_HASH);
             put_le16(&d[4], FW_GIT_COUNT);
             break;
+        case 12u:
+            d[0] = settings_state();
+            put_le16(&d[1], settings_slots_used());
+            d[3] = settings_get(SETTING_LOW_LATENCY);
+            d[4] = settings_get(SETTING_PILLARBOX);
+            d[5] = settings_flash_capacity();
+            break;
         default:
             break;
     }
@@ -350,6 +366,45 @@ static void write_sfr_by_addr(uint8_t addr, uint8_t val) {
     }
 }
 
+/*
+ * HID_OP_CONFIG: answers [A2, key, value, known, result]. known = 1 for supported keys.
+ * result (protocol >= 5) = SETTINGS_* status of a saved-default write (0 = OK).
+ * Saving can erase a 4 KB flash sector (once per 256 saves, tens of ms), never more.
+ */
+static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
+    uint8_t field = 0xFFu;
+    uint8_t res = SETTINGS_OK;
+
+    hid_resp_buf[0] = HID_OP_CONFIG;
+    hid_resp_buf[1] = key;
+    hid_resp_buf[2] = 0u;
+    hid_resp_buf[3] = 1u;
+    hid_resp_buf[4] = SETTINGS_OK;
+
+    switch (key) {
+        case HID_CFG_LOW_LATENCY:
+            if (set) video_set_low_latency(val);
+            hid_resp_buf[2] = video_get_low_latency();
+            return;
+        case HID_CFG_PILLARBOX:
+            if (set) uvc_set_pillarbox(val);
+            hid_resp_buf[2] = uvc_get_pillarbox();
+            return;
+        case HID_CFG_SAVED | HID_CFG_LOW_LATENCY: field = SETTING_LOW_LATENCY; break;
+        case HID_CFG_SAVED | HID_CFG_PILLARBOX:   field = SETTING_PILLARBOX;   break;
+        case HID_CFG_RESET_SAVED:
+            if (set) hid_resp_buf[4] = settings_reset();
+            hid_resp_buf[2] = settings_state();
+            return;
+        default:
+            hid_resp_buf[3] = 0u;
+            return;
+    }
+    if (set) res = settings_set(field, val);
+    hid_resp_buf[2] = settings_get(field);
+    hid_resp_buf[4] = res;
+}
+
 void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
     uint8_t op = cmd[0];
     uint16_t addr16;
@@ -361,16 +416,8 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
             hid_fill_status(cmd[1]);
             break;
 
-        case HID_OP_CONFIG: /* Settings: A2 key set val -> resp = A2 key value known */
-            hid_resp_buf[0] = HID_OP_CONFIG;
-            hid_resp_buf[1] = cmd[1];
-            hid_resp_buf[2] = 0u;
-            hid_resp_buf[3] = 0u;
-            if (cmd[1] == HID_CFG_LOW_LATENCY) {
-                if (cmd[2]) video_set_low_latency(cmd[3]);
-                hid_resp_buf[2] = video_get_low_latency();
-                hid_resp_buf[3] = 1u;
-            }
+        case HID_OP_CONFIG: /* Settings: A2 key set val -> resp = A2 key value known result */
+            hid_handle_config(cmd[1], cmd[2], cmd[3]);
             break;
 
         case HID_OP_READ_XDATA: /* Read XDATA: B5 hi lo -> resp[3] */
@@ -458,8 +505,11 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
             }
             break;
 
-        case HID_OP_FLASH_ERASE: /* Chip-erase SPI flash */
-            spi_flash_chip_erase();
+        case HID_OP_FLASH_ERASE: /* Erase the firmware image area (ms213x_flash -w) */
+            /* With a settings store (flash >= 128 KB) only the 64 KB block holding the image
+               (max 0x10000 bytes) is erased, so saved settings at 0x10000 survive a reflash */
+            if (settings_state() != SETTINGS_ST_DISABLED) spi_flash_block_erase(0x000000uL);
+            else spi_flash_chip_erase();
             break;
 
         default:

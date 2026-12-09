@@ -20,6 +20,9 @@
 #define SPI_CMD_READ_SR     0x05u
 #define SPI_CMD_WRITE_EN    0x06u
 #define SPI_CMD_CHIP_ERASE  0xC7u
+#define SPI_CMD_SECTOR_ERASE 0x20u /* 4 KB */
+#define SPI_CMD_BLOCK_ERASE 0xD8u  /* 64 KB */
+#define SPI_CMD_READ_JEDEC  0x9Fu
 #define SPI_CMD_READ_UID    0x4Bu
 #define SPI_SR_WIP          0x01u
 
@@ -107,6 +110,36 @@ void spi_flash_chip_erase(void) {
     spi_xfer(SPI_CMD_CHIP_ERASE);
     SPI_CS = 1;
     spi_wait_busy();
+}
+
+static void spi_erase_cmd(uint8_t op, uint32_t addr) {
+    SPICFG &= 0x3F;
+    spi_write_enable();
+    SPI_CS = 0;
+    spi_xfer(op);
+    spi_xfer((uint8_t)(addr >> 16));
+    spi_xfer((uint8_t)(addr >> 8));
+    spi_xfer((uint8_t)(addr & 0xFF));
+    SPI_CS = 1;
+    spi_wait_busy();
+}
+
+void spi_flash_sector_erase(uint32_t addr) {
+    spi_erase_cmd(SPI_CMD_SECTOR_ERASE, addr);
+}
+
+void spi_flash_block_erase(uint32_t addr) {
+    spi_erase_cmd(SPI_CMD_BLOCK_ERASE, addr);
+}
+
+void spi_flash_read_jedec(__xdata uint8_t *id) {
+    SPICFG &= 0x3F;
+    SPI_CS = 0;
+    spi_xfer(SPI_CMD_READ_JEDEC);
+    id[0] = spi_xfer(0xFF);
+    id[1] = spi_xfer(0xFF);
+    id[2] = spi_xfer(0xFF);
+    SPI_CS = 1;
 }
 
 /*

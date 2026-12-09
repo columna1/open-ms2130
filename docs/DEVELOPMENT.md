@@ -60,11 +60,16 @@ build/open-ms2130-ctl json       # one JSON object, for scripts / viewers
 build/open-ms2130-ctl list       # all sticks with their serials;  -s <serial> selects one
 build/open-ms2130-ctl flash      # live JEDEC ID + 0x4B Unique ID over the read-only 0xDA SPI op
 build/open-ms2130-ctl version    # git build ID of the flashed firmware (status page 11)
-build/open-ms2130-ctl latency [low|tearfree]   # show/set the FRC buffer mode (HID op 0xA2, RAM-only)
+build/open-ms2130-ctl latency [low|tearfree] [--save]   # show/set the FRC buffer mode; --save = boot default in flash
+build/open-ms2130-ctl pillarbox [on|off] [--save]       # same for pillarbox/letterbox vs stretch
+build/open-ms2130-ctl settings [reset]  # saved boot defaults (status page 12) / clear them
+build/open-ms2130-ctl flashread 10000 1000   # hex-dump SPI flash via 0xF7 (here: the settings sector)
 ```
 **Build ID:** `make` runs `tools/gen_version.py`, which writes `build/fw_version.h` (first 8 hex digits of the commit, commit count, and whether tracked files were modified). It only rewrites the file when those values change. `ms2130_reg vidstat <build>` compares this with the flashed firmware and prints `!! build ID MISMATCH` before reading symbol addresses from a build that isn't the one on the stick. Two dirty builds of the same commit share an ID, so use `codeverify` in that case.
 
-**FRC mode:** the firmware boots in tear-free double-buffer mode, which is right for OBS and recording. llmon switches to single-buffer low-latency while it runs, toggles with `L`, and restores the previous mode on exit. To measure the difference, compare `capture age` in llmon's title bar (about one frame, ~17 ms at 60 Hz). Look for a tear line in fast horizontal motion in low-latency mode, and check that tear-free mode has none.
+**Persistent settings:** `settings_init()` (after `video_init()`) loads the newest valid record from the flash sector at `0x10000` (format in [registers.md](registers.md)) and applies it over the built-in defaults. Saving goes through HID `0xA2` keys `0x81`/`0x82` and programs one 16-byte record (about 1 ms). Once every 256 saves it erases the 4 KB sector first, which blocks the main loop for tens of ms (up to ~300 ms worst case on these parts). HID `0xFE` (`ms213x_flash -w`) now erases only the 64 KB image block, so settings survive reflashing. Only the mask ROM recovery path chip-erases. Debug variables: `settings_dbg_state` (0 disabled / 1 empty / 2 loaded), `settings_dbg_next_slot`, `settings_dbg_erases`, `settings_dbg_write_errs` (slots that failed read-back verify), and `settings_dbg_jedec[3]`.
+
+**FRC mode:** the firmware boots in tear-free double-buffer mode (unless a different default was saved with `latency low --save`), which is right for OBS and recording. llmon switches to single-buffer low-latency while it runs, toggles with `L`, and restores the previous mode on exit. To measure the difference, compare `capture age` in llmon's title bar (about one frame, ~17 ms at 60 Hz). Look for a tear line in fast horizontal motion in low-latency mode, and check that tear-free mode has none.
 Bandwidth: output fps comes from the live timing generator (`480 MHz / (0xF006+1) / (htot × vtot)`, so it shows the real cadence even when a 30 fps mode was committed), YUY2 frames are `w × h × 2`, and MJPEG frame sizes come from the encoder's `0xF829` counter, sampled at 10 Hz (average/peak over ~1 s). Bytes include the 12-byte UVC header per 30 KB payload.
 Check it first when "llmon shows the wrong thing": it tells you whether the firmware thinks HDMI is locked, what it measured, and what the host committed.
 
