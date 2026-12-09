@@ -9,6 +9,7 @@
 #include "nosig.h"
 #include "video.h"
 #include "settings.h"
+#include "edid.h"
 #include "fw_version.h" /* generated into build/ by tools/gen_version.py */
 
 /*
@@ -62,6 +63,7 @@
 
 #define HID_OP_STATUS           0xA1u  /* open-ms2130 telemetry: A1 page -> resp = A1 page d0..d5 (see docs) */
 #define HID_OP_CONFIG           0xA2u  /* open-ms2130 settings: A2 key set val -> resp = A2 key val known (see docs) */
+#define HID_OP_EDID             0xA3u  /* open-ms2130 live/saved EDID: A3 sub ... (see hid_handle_edid) */
 #define HID_OP_READ_XDATA       0xB5u
 #define HID_OP_WRITE_XDATA      0xB6u
 #define HID_OP_READ_SFR         0xC5u
@@ -190,7 +192,7 @@ static __xdata uint8_t ep5_start_pending = 0;
 static __xdata uint16_t ep5_pending_uframe = 0;
 static __xdata uint8_t setup_pkt[8];
 
-#define HID_STATUS_PROTO_VER    5u
+#define HID_STATUS_PROTO_VER    6u
 #define HID_STATUS_NUM_PAGES    13u
 
 /*
@@ -229,7 +231,9 @@ static void put_le32(__xdata uint8_t *p, uint32_t v) {
  *   2 audio  : d0..3 detected HDMI sample rate (Hz), d4 UAC mute, d5 UAC alt setting
  *   3 output : d0 UVC format index (1 YUY2, 2 MJPEG), d1 frame index, d2..5 interval (100 ns)
  *   4 info   : d0 protocol version, d1 page count, d2 flash UID valid,
- *              d3 settings (b0 low-latency single-buffer FRC), d4 build (b0 git dirty, b1 git ID valid)
+ *              d3 settings (b0 low-latency single-buffer FRC), d4 build (b0 git dirty, b1 git ID valid),
+ *              d5 (protocol >= 6) EDID: b0..1 live source (EDID_SRC_*), b2 saved EDID present,
+ *              b3 HPD pulse in progress
  *   5/6/10 uid: d0..5 = UID bytes 0..5 / 6..11, page 10 d0..3 = UID bytes 12..15
  *   7 mjpeg  : d0..2 last encoded frame size, d3..5 ~1 s average (bytes, 0 unless live MJPEG)
  *   8 otiming: d0 0xF006 pixel clock divider, d1..2 htot, d3..4 vtot, d5 b0 hardware path live
@@ -287,6 +291,8 @@ static void hid_fill_status(uint8_t page) {
             d[2] = flash_uid_valid;
             d[3] = video_get_low_latency();
             d[4] = (uint8_t)((FW_GIT_DIRTY ? 0x01u : 0u) | (FW_GIT_VALID ? 0x02u : 0u));
+            d[5] = (uint8_t)(edid_live_source() | (edid_has_saved() ? 0x04u : 0u)
+                             | (hdmirx_hpd_pending() ? 0x08u : 0u));
             break;
         case 5u:
             for (i = 0; i < 6u; i++) d[i] = flash_uid[i];
@@ -393,7 +399,12 @@ static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
         case HID_CFG_SAVED | HID_CFG_LOW_LATENCY: field = SETTING_LOW_LATENCY; break;
         case HID_CFG_SAVED | HID_CFG_PILLARBOX:   field = SETTING_PILLARBOX;   break;
         case HID_CFG_RESET_SAVED:
-            if (set) hid_resp_buf[4] = settings_reset();
+            /* Also drops the saved EDID; the live one stays until replug or "edid default" */
+            if (set) {
+                res = settings_reset();
+                if (res == SETTINGS_OK) res = edid_clear_saved();
+                hid_resp_buf[4] = res;
+            }
             hid_resp_buf[2] = settings_state();
             return;
         default:
@@ -403,6 +414,54 @@ static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
     if (set) res = settings_set(field, val);
     hid_resp_buf[2] = settings_get(field);
     hid_resp_buf[4] = res;
+}
+
+/*
+ * HID_OP_EDID (protocol >= 6). Every answer starts [A3, sub]:
+ *   A3 00          info : -> d2 live source (EDID_SRC_*), d3 saved EDID present (0xFF = no
+ *                         flash store), d4 HPD pulse in progress, d5 last result, d6 applies
+ *   A3 01 off b0..b4 stage up to 5 bytes at off into the 256-byte buffer -> d2 off
+ *   A3 02 off      read 5 bytes of the live DDC EDID RAM -> d2 off, d3..7 bytes
+ *   A3 03 flags    apply the staged EDID (or built-in with EDID_APPLY_DEFAULT), drop HPD for
+ *                  ~600 ms, and with EDID_APPLY_SAVE save it (built-in: clear the saved one)
+ *                  -> d2 result (EDID_*), d3 live source, d4 saved. Saving erases a 4 KB sector.
+ *   A3 04 off      read 5 staged bytes -> d2 off, d3..7 bytes
+ */
+static void hid_handle_edid(const __xdata uint8_t *cmd) {
+    uint8_t sub = cmd[1];
+    uint8_t i;
+
+    hid_resp_buf[0] = HID_OP_EDID;
+    hid_resp_buf[1] = sub;
+    switch (sub) {
+        case 0x00u:
+            hid_resp_buf[2] = edid_live_source();
+            hid_resp_buf[3] = settings_state() == SETTINGS_ST_DISABLED ? 0xFFu : edid_has_saved();
+            hid_resp_buf[4] = hdmirx_hpd_pending() ? 1u : 0u;
+            hid_resp_buf[5] = edid_last_result();
+            hid_resp_buf[6] = edid_dbg_applies;
+            break;
+        case 0x01u:
+            edid_stage(cmd[2], &cmd[3], 5u);
+            hid_resp_buf[2] = cmd[2];
+            break;
+        case 0x02u:
+            hid_resp_buf[2] = cmd[2];
+            hdmirx_read_edid(cmd[2], &hid_resp_buf[3], 5u);
+            break;
+        case 0x03u:
+            hid_resp_buf[2] = edid_apply(cmd[2]);
+            hid_resp_buf[3] = edid_live_source();
+            hid_resp_buf[4] = edid_has_saved();
+            break;
+        case 0x04u:
+            hid_resp_buf[2] = cmd[2];
+            for (i = 0; i < 5u; i++) hid_resp_buf[3u + i] = edid_staged_byte((uint8_t)(cmd[2] + i));
+            break;
+        default:
+            hid_resp_buf[0] = 0u; /* unknown sub-op */
+            break;
+    }
 }
 
 void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
@@ -418,6 +477,10 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
 
         case HID_OP_CONFIG: /* Settings: A2 key set val -> resp = A2 key value known result */
             hid_handle_config(cmd[1], cmd[2], cmd[3]);
+            break;
+
+        case HID_OP_EDID: /* Live/saved EDID: A3 sub ... (see hid_handle_edid) */
+            hid_handle_edid(cmd);
             break;
 
         case HID_OP_READ_XDATA: /* Read XDATA: B5 hi lo -> resp[3] */

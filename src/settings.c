@@ -42,8 +42,7 @@ __xdata uint8_t  settings_dbg_erases;    /* sector erases since boot */
 __xdata uint8_t  settings_dbg_write_errs;/* slots that failed read-back verify since boot */
 __xdata uint8_t  settings_dbg_jedec[3];
 
-static uint16_t crc16(const __xdata uint8_t *p, uint8_t n) {
-    uint16_t crc = 0xFFFFu;
+uint16_t settings_crc16(uint16_t crc, const __xdata uint8_t *p, uint8_t n) {
     while (n--) {
         crc ^= (uint16_t)(*p++) << 8;
         for (uint8_t b = 0; b < 8u; b++) {
@@ -56,7 +55,7 @@ static uint16_t crc16(const __xdata uint8_t *p, uint8_t n) {
 static uint8_t rec_is_valid(void) {
     uint16_t crc;
     if (rec_buf[0] != REC_MAGIC || rec_buf[1] != REC_VERSION) return 0u;
-    crc = crc16(rec_buf, REC_CRC_OFF);
+    crc = settings_crc16(0xFFFFu, rec_buf, REC_CRC_OFF);
     return (rec_buf[REC_CRC_OFF] == (uint8_t)(crc & 0xFFu)
             && rec_buf[REC_CRC_OFF + 1u] == (uint8_t)(crc >> 8)) ? 1u : 0u;
 }
@@ -129,7 +128,7 @@ static uint8_t write_record(void) {
         rec_buf[0] = REC_MAGIC;
         rec_buf[1] = REC_VERSION;
         for (i = 0; i < SETTINGS_NUM_FIELDS; i++) rec_buf[2u + i] = cur[i];
-        crc = crc16(rec_buf, REC_CRC_OFF);
+        crc = settings_crc16(0xFFFFu, rec_buf, REC_CRC_OFF);
         rec_buf[REC_CRC_OFF] = (uint8_t)(crc & 0xFFu);
         rec_buf[REC_CRC_OFF + 1u] = (uint8_t)(crc >> 8);
         spi_flash_write_page(rec_addr, rec_buf, REC_LEN);

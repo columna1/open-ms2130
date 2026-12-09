@@ -106,28 +106,63 @@ static void hdmirx_set_hpd(uint8_t high) {
     }
 }
 
-/* Upload 256-byte EDID to XDATA 0xF900..0xF9FF with valid block checksums */
-static void hdmirx_load_edid(void) {
+/* Next table byte: the caller's XDATA copy, or the built-in table when src is NULL */
+static uint8_t edid_src_byte(const __xdata uint8_t *src, uint8_t i, uint8_t hi) {
+    if (src) return hi ? src[128u + i] : src[i];
+    return hi ? open_ms2130_edid[128u + i] : open_ms2130_edid[i];
+}
+
+/*
+ * Write a 256-byte EDID (src, or the built-in one if NULL) to the DDC EDID RAM
+ * 0xF900..0xF9FF, recomputing both block checksums. The RAM reads back 0xFF and ignores
+ * writes unless 0xF062 bit 7 hands it to the CPU; while that bit is set the DDC slave
+ * can't serve it, so callers hold HPD low around it.
+ */
+static void hdmirx_load_edid(const __xdata uint8_t *src) {
     uint8_t sum0 = 0, sum1 = 0;
 
-    hdmirx_set_hpd(0u);
     XREG(0xF062) |= 0x80; /* CPU access to EDID RAM */
 
     for (uint8_t i = 0; i < 127u; i++) {
-        uint8_t b = open_ms2130_edid[i];
+        uint8_t b = edid_src_byte(src, i, 0u);
         XREG(REG_EDID_RAM_BASE + i) = b;
         sum0 = (uint8_t)(sum0 + b);
     }
     XREG(REG_EDID_RAM_BASE + 127u) = (uint8_t)(0u - sum0);
 
     for (uint8_t i = 0; i < 127u; i++) {
-        uint8_t b = open_ms2130_edid[128u + i];
+        uint8_t b = edid_src_byte(src, i, 1u);
         XREG(REG_EDID_RAM_BASE + 128u + i) = b;
         sum1 = (uint8_t)(sum1 + b);
     }
     XREG(REG_EDID_RAM_BASE + 255u) = (uint8_t)(0u - sum1);
 
     XREG(0xF062) &= (uint8_t)~0x80; /* Hand EDID RAM to DDC slave */
+}
+
+/* Polls (~100 ms each) that HPD stays low after a live EDID change. HDMI needs >= 100 ms
+ * for the source to see an unplug; longer covers slow sources. */
+#define EDID_HPD_LOW_POLLS 6u
+
+/* Debug state for ms2130_reg vidstat (see docs/DEVELOPMENT.md) */
+__xdata uint8_t hdmi_dbg_hpd_hold;    /* polls left before HPD goes high again (0 = idle) */
+__xdata uint8_t hdmi_dbg_edid_loads;  /* live EDID reloads since boot */
+
+void hdmirx_set_edid(const __xdata uint8_t *src) {
+    hdmirx_set_hpd(0u);
+    hdmirx_load_edid(src);
+    hdmi_dbg_edid_loads++;
+    hdmi_dbg_hpd_hold = EDID_HPD_LOW_POLLS; /* hdmirx_poll() raises HPD again */
+}
+
+void hdmirx_read_edid(uint8_t off, __xdata uint8_t *dst, uint8_t n) {
+    XREG(0xF062) |= 0x80;
+    while (n--) *dst++ = XREG(REG_EDID_RAM_BASE + off++);
+    XREG(0xF062) &= (uint8_t)~0x80;
+}
+
+uint8_t hdmirx_hpd_pending(void) {
+    return hdmi_dbg_hpd_hold;
 }
 
 /* Configure HDMI RX TMDS PHY/PLL wrapper (0xFC00..0xFC3B) */
@@ -298,8 +333,10 @@ static void hdmirx_update_colorspace(uint8_t force) {
     }
 }
 
-void hdmirx_init(void) {
+void hdmirx_init(const __xdata uint8_t *edid) {
     hdmi_locked = 0u;
+    hdmi_dbg_hpd_hold = 0u;
+    hdmi_dbg_edid_loads = 0u;
     hdmi_stable_cnt = 0u;
     hdmi_unlock_cnt = 0u;
     hdmi_poll_div = 0u;
@@ -346,8 +383,9 @@ void hdmirx_init(void) {
     dwc_phy_i2c_write(0x2Du, 0x0000u);
     dwc_hdmi_write32(HDMI_PHY_I2C_CTRL, 0x00000040uL);
 
-    /* 4. Upload open-source EDID and assert HPD high so source transmits */
-    hdmirx_load_edid();
+    /* 4. Upload the EDID (saved custom one or built-in) and assert HPD high so source transmits */
+    hdmirx_set_hpd(0u);
+    hdmirx_load_edid(edid);
     delay_ms_approx(20u);
     hdmirx_set_hpd(1u);
 }
@@ -372,6 +410,9 @@ void hdmirx_poll(void) {
     /* Run at ~10 Hz inside main loop so USB polling stays ultra-responsive */
     if (++hdmi_poll_div < 4000u) return;
     hdmi_poll_div = 0u;
+
+    /* End of the HPD low pulse after a live EDID change: the source re-reads the EDID */
+    if (hdmi_dbg_hpd_hold && --hdmi_dbg_hpd_hold == 0u) hdmirx_set_hpd(1u);
 
     /* Check video-to-USB bridge & audio Isoch EP watchdogs */
     video_watchdog_poll();

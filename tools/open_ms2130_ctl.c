@@ -7,7 +7,8 @@
  *
  *   open-ms2130-ctl [-s SERIAL | -i INDEX] [status|watch [ms]|json|list|flash|version|
  *                   latency [low|tearfree] [--save]|pillarbox [on|off] [--save]|settings [reset]|
- *                   flashread ADDR LEN]
+ *                   edid [info|get [FILE]|set PRESET|FILE [--save]|default [--save]|presets|
+ *                   export PRESET FILE]|flashread ADDR LEN]
  */
 #include <libusb.h>
 #include <stdint.h>
@@ -49,11 +50,15 @@ typedef struct {
     uint16_t htot, vtot;
     /* protocol >= 4 */
     uint8_t low_latency, build_flags; /* build_flags: b0 git dirty, b1 git ID valid */
+    /* protocol >= 6: b0..1 live EDID source, b2 saved EDID present, b3 HPD pulse active */
+    uint8_t edid_flags;
     uint32_t git_hash;
     uint16_t git_count;
 } status_t;
 
 static libusb_device_handle *devh;
+
+static const char *edid_src_name(uint8_t src);
 
 static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static uint32_t le24(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16); }
@@ -241,6 +246,7 @@ static int read_status(status_t *s) {
     if ((r = read_page(4, d)) != 0) return r;
     s->proto = d[0]; s->pages = d[1]; s->uid_valid = d[2];
     if (s->proto >= 4) { s->low_latency = d[3] & 1; s->build_flags = d[4]; }
+    if (s->proto >= 6) s->edid_flags = d[5];
     if ((r = read_page(0, d)) != 0) return r;
     s->flags = d[0]; s->in_w = le16(d + 1); s->in_h = le16(d + 3); s->colorspace = d[5];
     if ((r = read_page(1, d)) != 0) return r;
@@ -372,6 +378,10 @@ static void print_status(const status_t *s) {
         printf("Bandwidth  : needs firmware with status protocol >= 2\n");
     }
     printf("FRC mode   : %s\n", latency_name(s));
+    if (s->proto >= 6)
+        printf("EDID       : %s%s%s\n", edid_src_name(s->edid_flags & 3),
+               (s->edid_flags & 4) ? ", custom saved for boot" : "",
+               (s->edid_flags & 8) ? ", HPD low (source re-reading)" : "");
     printf("UAC audio  : %s%s\n", (s->flags & 0x40) ? "streaming (0.19 MB/s)" : (s->audio_alt ? "armed" : "idle"),
            s->audio_mute ? ", muted" : "");
     printf("USB link   : %s\n", (s->flags & 0x20) ? "SuperSpeed (5 Gbps)" : "High-Speed (480 Mbps)");
@@ -416,6 +426,10 @@ static void print_json(const status_t *s) {
         printf("\"low_latency\":%s,\"build\":{\"git\":\"%08x\",\"count\":%u,\"dirty\":%s,\"valid\":%s},",
                s->low_latency ? "true" : "false", s->git_hash, s->git_count,
                (s->build_flags & 1) ? "true" : "false", (s->build_flags & 2) ? "true" : "false");
+    if (s->proto >= 6)
+        printf("\"edid\":{\"live\":\"%s\",\"saved\":%s,\"hpd_pulse\":%s},",
+               (const char *[]){ "builtin", "uploaded", "saved", "?" }[s->edid_flags & 3],
+               (s->edid_flags & 4) ? "true" : "false", (s->edid_flags & 8) ? "true" : "false");
     printf("\"uid\":");
     if (s->uid_valid) {
         printf("\"");
@@ -424,6 +438,341 @@ static void print_json(const status_t *s) {
     } else {
         printf("null}\n");
     }
+}
+
+/* ---- EDID (HID op 0xA3, protocol >= 6) ---- */
+
+#define OP_EDID 0xA3
+#define EDID_APPLY_DEFAULT 0x01
+#define EDID_APPLY_SAVE 0x02
+
+static const char *edid_src_name(uint8_t src) {
+    static const char *n[] = { "built-in", "uploaded (until replug)", "saved custom (from flash)" };
+    return src < 3 ? n[src] : "?";
+}
+
+typedef struct {
+    uint32_t pclk_khz;
+    uint16_t ha, hbl, hfp, hsw, va, vbl, vfp, vsw;
+    uint8_t hpos, vpos;
+} timing_t;
+
+/* CEA-861 / VESA DMT timings */
+static const timing_t T_1080P60 = { 148500, 1920, 280, 88, 44, 1080, 45, 4, 5, 1, 1 };
+static const timing_t T_720P60  = {  74250, 1280, 370, 110, 40, 720, 30, 5, 5, 1, 1 };
+static const timing_t T_720P120 = { 148500, 1280, 370, 110, 40, 720, 30, 5, 5, 1, 1 };
+static const timing_t T_1024X768 = { 65000, 1024, 320, 24, 136, 768, 38, 3, 6, 0, 0 };
+static const timing_t T_800X600  = { 40000,  800, 256, 40, 128, 600, 28, 1, 4, 1, 1 };
+
+typedef struct {
+    const char *name, *desc, *monitor_name;
+    uint8_t serial;
+    uint16_t w_mm, h_mm;
+    uint8_t est0, est1;            /* established timings bytes 0x23/0x24 */
+    uint8_t std[16];               /* standard timings, 01 01 = unused */
+    const timing_t *dtd[2];        /* base block detailed timings (dtd[0] preferred) */
+    uint8_t vmin, vmax, hmin_khz, hmax_khz, maxclk_10mhz; /* range limits */
+    uint8_t vics[8], nvics;        /* CEA Video Data Block, first marked native if native_vic */
+    uint8_t native_vic;
+    uint8_t max_tmds_5mhz;         /* HDMI VSDB max TMDS clock */
+} preset_t;
+
+#define STD_UNUSED 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01
+
+static const preset_t presets[] = {
+    { "1080p", "1080p60 preferred, nothing above 1080p (no 1440p / 4K30), 720p and 4:3 modes kept",
+      "OMS 1080p", 2, 600, 340, 0x21, 0x08,
+      { 0x81, 0xC0, 0x81, 0x80, 0x95, 0x00, 0x81, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01 },
+      { &T_1080P60, &T_720P60 }, 24, 75, 15, 90, 15,
+      { 16, 31, 34, 32, 4, 19, 2, 1 }, 8, 1, 33 },
+    { "1080p60", "1080p60 only (plus the mandatory 640x480): sources can't pick anything else",
+      "OMS 1080p60", 3, 600, 340, 0x20, 0x00, { STD_UNUSED },
+      { &T_1080P60, NULL }, 48, 62, 30, 70, 15,
+      { 16, 1 }, 2, 1, 33 },
+    { "720p120", "720p120 preferred (high-frame-rate capture), 720p60 fallback, nothing larger",
+      "OMS 720p120", 4, 600, 340, 0x20, 0x00, { STD_UNUSED },
+      { &T_720P120, &T_720P60 }, 48, 121, 30, 95, 15,
+      { 47, 4, 1 }, 3, 1, 33 },
+    { "4x3", "4:3 only: 1024x768 preferred, 800x600, 640x480 (retro / BIOS sources, pillarbox tests)",
+      "OMS 4x3", 5, 400, 300, 0x21, 0x08, { STD_UNUSED },
+      { &T_1024X768, &T_800X600 }, 50, 61, 30, 50, 7,
+      { 1, 2 }, 2, 0, 15 },
+};
+#define NUM_PRESETS (sizeof(presets) / sizeof(presets[0]))
+
+static void put_dtd(uint8_t *p, const timing_t *t, uint16_t hmm, uint16_t vmm) {
+    uint16_t pc = (uint16_t)(t->pclk_khz / 10);
+    p[0] = (uint8_t)pc; p[1] = (uint8_t)(pc >> 8);
+    p[2] = (uint8_t)t->ha; p[3] = (uint8_t)t->hbl; p[4] = (uint8_t)(((t->ha >> 8) << 4) | (t->hbl >> 8));
+    p[5] = (uint8_t)t->va; p[6] = (uint8_t)t->vbl; p[7] = (uint8_t)(((t->va >> 8) << 4) | (t->vbl >> 8));
+    p[8] = (uint8_t)t->hfp; p[9] = (uint8_t)t->hsw;
+    p[10] = (uint8_t)(((t->vfp & 0x0F) << 4) | (t->vsw & 0x0F));
+    p[11] = (uint8_t)((((t->hfp >> 8) & 3) << 6) | (((t->hsw >> 8) & 3) << 4) |
+                      (((t->vfp >> 4) & 3) << 2) | ((t->vsw >> 4) & 3));
+    p[12] = (uint8_t)hmm; p[13] = (uint8_t)vmm; p[14] = (uint8_t)(((hmm >> 8) << 4) | (vmm >> 8));
+    p[15] = 0; p[16] = 0;
+    p[17] = (uint8_t)(0x18 | (t->vpos ? 0x04 : 0) | (t->hpos ? 0x02 : 0)); /* digital separate sync */
+}
+
+static void put_text_desc(uint8_t *p, uint8_t tag, const char *s) {
+    size_t i, n = strlen(s);
+    memset(p, 0, 5);
+    p[3] = tag;
+    for (i = 0; i < 13; i++) p[5 + i] = i < n ? (uint8_t)s[i] : (i == n ? 0x0A : 0x20);
+}
+
+static void edid_fix_checksums(uint8_t e[256]) {
+    for (int b = 0; b < 2; b++) {
+        uint8_t s = 0;
+        for (int i = 0; i < 127; i++) s = (uint8_t)(s + e[b * 128 + i]);
+        e[b * 128 + 127] = (uint8_t)(0 - s);
+    }
+}
+
+/* EDID 1.3 base block + CEA-861 rev 3 extension with audio and an HDMI VSDB, in the same
+ * style as the firmware's built-in table */
+static void build_preset(const preset_t *pr, uint8_t e[256]) {
+    static const uint8_t head[] = {
+        0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00,
+        0x3D, 0xB3, 0x30, 0x21,                 /* PNP ID "OMS" (unregistered), product 0x2130 */
+        0x00, 0x00, 0x00, 0x00,                 /* serial (set below) */
+        0x01, 0x24, 0x01, 0x03,                 /* week 1 2026, EDID 1.3 */
+        0x80, 0x00, 0x00, 0x78, 0x0E,           /* digital, size (set below), gamma 2.2, RGB, sRGB, preferred = DTD 1 */
+        0xEE, 0x91, 0xA3, 0x54, 0x4C, 0x99, 0x26, 0x0F, 0x50, 0x54 /* sRGB */
+    };
+    uint8_t *x = e + 128, *p;
+    memset(e, 0, 256);
+    memcpy(e, head, sizeof(head));
+    e[12] = pr->serial;            /* distinct serial: OSes that cache EDIDs see a new monitor */
+    e[21] = (uint8_t)((pr->w_mm + 5) / 10);
+    e[22] = (uint8_t)((pr->h_mm + 5) / 10);
+    e[35] = pr->est0; e[36] = pr->est1; e[37] = 0;
+    memcpy(e + 38, pr->std, 16);
+    put_dtd(e + 54, pr->dtd[0], pr->w_mm, pr->h_mm);
+    if (pr->dtd[1]) put_dtd(e + 72, pr->dtd[1], pr->w_mm, pr->h_mm);
+    else { memset(e + 72, 0, 18); e[75] = 0x10; }           /* dummy descriptor */
+    put_text_desc(e + 90, 0xFC, pr->monitor_name);
+    put_text_desc(e + 108, 0xFD, "");
+    e[113] = pr->vmin; e[114] = pr->vmax; e[115] = pr->hmin_khz; e[116] = pr->hmax_khz;
+    e[117] = pr->maxclk_10mhz; e[118] = 0x00; e[119] = 0x0A;  /* default GTF, no secondary curve */
+    for (int i = 120; i < 126; i++) e[i] = 0x20;
+    e[126] = 1;
+
+    x[0] = 0x02; x[1] = 0x03;
+    x[3] = 0xF0 | 0x01;            /* underscan, basic audio, YCbCr 4:4:4 + 4:2:2, 1 native DTD */
+    p = x + 4;
+    *p++ = (uint8_t)(0x40 | pr->nvics);                       /* Video Data Block */
+    for (int i = 0; i < pr->nvics; i++)
+        *p++ = (uint8_t)(pr->vics[i] | (i == 0 && pr->native_vic ? 0x80 : 0));
+    *p++ = 0x23; *p++ = 0x09; *p++ = 0x07; *p++ = 0x01;       /* Audio: 2ch LPCM 32/44.1/48 kHz 16-bit */
+    *p++ = 0x83; *p++ = 0x01; *p++ = 0x00; *p++ = 0x00;       /* Speakers: FL/FR */
+    *p++ = 0xE2; *p++ = 0x00; *p++ = 0x0A;                    /* VCDB: IT + CE underscanned, RGB range not selectable */
+    *p++ = 0x67; *p++ = 0x03; *p++ = 0x0C; *p++ = 0x00;       /* HDMI VSDB, OUI 00-0C-03 */
+    *p++ = 0x10; *p++ = 0x00;                                 /* physical address 1.0.0.0 */
+    *p++ = 0x00; *p++ = pr->max_tmds_5mhz;
+    x[2] = (uint8_t)(p - x);       /* DTD offset: no extension DTDs */
+    edid_fix_checksums(e);
+}
+
+static const preset_t *find_preset(const char *name) {
+    for (size_t i = 0; i < NUM_PRESETS; i++)
+        if (strcmp(presets[i].name, name) == 0) return &presets[i];
+    return NULL;
+}
+
+static int edid_info(uint8_t out[8]) {
+    uint8_t cmd[8] = { OP_EDID, 0x00 };
+    int r = hid_xfer(cmd, out, CTRL_TIMEOUT_MS);
+    if (r < 0) return r;
+    return (out[0] == OP_EDID && out[1] == 0x00) ? 0 : 1;
+}
+
+/* sub 0x02 = live DDC RAM, 0x04 = staging buffer */
+static int edid_read(uint8_t sub, uint8_t e[256]) {
+    for (int off = 0; off < 256; off += 5) {
+        uint8_t cmd[8] = { OP_EDID, sub, (uint8_t)off }, resp[8];
+        int r = hid_xfer(cmd, resp, CTRL_TIMEOUT_MS);
+        if (r < 0) return r;
+        if (resp[0] != OP_EDID || resp[1] != sub || resp[2] != off) return 1;
+        memcpy(e + off, resp + 3, (size_t)(256 - off < 5 ? 256 - off : 5));
+    }
+    return 0;
+}
+
+static int edid_upload(const uint8_t e[256]) {
+    uint8_t chk[256];
+    int r;
+    for (int off = 0; off < 256; off += 5) {
+        uint8_t cmd[8] = { OP_EDID, 0x01, (uint8_t)off }, resp[8];
+        memcpy(cmd + 3, e + off, (size_t)(256 - off < 5 ? 256 - off : 5));
+        if ((r = hid_xfer(cmd, resp, CTRL_TIMEOUT_MS)) < 0) return r;
+        if (resp[0] != OP_EDID || resp[1] != 0x01) return 1;
+    }
+    if ((r = edid_read(0x04, chk)) != 0) return r;
+    if (memcmp(chk, e, 256) != 0) {
+        fprintf(stderr, "EDID upload verify failed (staging buffer differs)\n");
+        return 3;
+    }
+    return 0;
+}
+
+static int edid_apply_op(uint8_t flags) {
+    static const char *err[] = { "ok", "no flash store (flash smaller than 128 KB?)",
+                                 "flash write/verify failed", "?", "not a valid EDID (bad header or > 1 extension)" };
+    uint8_t cmd[8] = { OP_EDID, 0x03, flags }, resp[8];
+    int r = hid_xfer(cmd, resp, (flags & EDID_APPLY_SAVE) ? 3000 : CTRL_TIMEOUT_MS);
+    if (r < 0) return r;
+    if (resp[0] != OP_EDID || resp[1] != 0x03) return 1;
+    if (resp[2] != 0) {
+        fprintf(stderr, "EDID apply failed: %s\n", resp[2] < 5 ? err[resp[2]] : "unknown error");
+        return 3;
+    }
+    return 0;
+}
+
+/* Preferred mode from the first detailed timing descriptor */
+static void print_edid_summary(const uint8_t e[256]) {
+    const uint8_t *d = e + 54;
+    char name[14] = "";
+    for (int k = 0; k < 4; k++) {
+        const uint8_t *q = e + 54 + 18 * k;
+        if (q[0] == 0 && q[1] == 0 && q[3] == 0xFC) {
+            int i;
+            for (i = 0; i < 13 && q[5 + i] != 0x0A; i++) name[i] = (char)q[5 + i];
+            name[i] = 0;
+        }
+    }
+    unsigned pc = (unsigned)(d[0] | (d[1] << 8)) * 10;
+    unsigned ha = d[2] | ((d[4] & 0xF0) << 4), hb = d[3] | ((d[4] & 0x0F) << 8);
+    unsigned va = d[5] | ((d[7] & 0xF0) << 4), vb = d[6] | ((d[7] & 0x0F) << 8);
+    printf("Name       : %s\n", name[0] ? name : "(none)");
+    if (pc && ha && va)
+        printf("Preferred  : %ux%u @ %.2f Hz (%.2f MHz)\n", ha, va,
+               pc * 1000.0 / ((ha + hb) * (double)(va + vb)), pc / 1000.0);
+    printf("Extensions : %u\n", e[126]);
+}
+
+static int write_file(const char *path, const uint8_t *buf, size_t n) {
+    FILE *f = fopen(path, "wb");
+    if (!f || fwrite(buf, 1, n, f) != n) {
+        fprintf(stderr, "Cannot write %s\n", path);
+        if (f) fclose(f);
+        return 3;
+    }
+    fclose(f);
+    return 0;
+}
+
+/* A preset name, or a 128/256-byte binary EDID file */
+static int load_edid_arg(const char *arg, uint8_t e[256], const char **what) {
+    const preset_t *pr = find_preset(arg);
+    if (pr) {
+        build_preset(pr, e);
+        *what = pr->name;
+        return 0;
+    }
+    FILE *f = fopen(arg, "rb");
+    if (!f) {
+        fprintf(stderr, "'%s' is neither a preset (see 'edid presets') nor a readable file\n", arg);
+        return 3;
+    }
+    memset(e, 0, 256);
+    size_t n = fread(e, 1, 256, f);
+    int extra = fgetc(f) != EOF;
+    fclose(f);
+    static const uint8_t hdr[8] = { 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0 };
+    if ((n != 128 && n != 256) || extra || memcmp(e, hdr, 8) != 0) {
+        fprintf(stderr, "%s: expected a 128- or 256-byte binary EDID\n", arg);
+        return 3;
+    }
+    if (e[126] > 1 || (n == 128 && e[126] != 0)) {
+        fprintf(stderr, "%s: has %u extension blocks; the MS2130 EDID RAM holds 256 bytes (1 extension)\n",
+                arg, e[126]);
+        return 3;
+    }
+    edid_fix_checksums(e);
+    *what = arg;
+    return 0;
+}
+
+static int edid_cmd(int argc, char **argv, int argi) {
+    const char *sub = argi < argc ? argv[argi] : "info";
+    uint8_t e[256], info[8];
+    int r, save = 0;
+
+    for (int i = argi + 1; i < argc; i++)
+        if (strcmp(argv[i], "--save") == 0) save = 1;
+
+    if ((r = edid_info(info)) != 0) {
+        if (r == 1) fprintf(stderr, "Firmware has no live EDID op (needs status protocol >= 6)\n");
+        return r == 1 ? 3 : r;
+    }
+    if (strcmp(sub, "info") == 0) {
+        printf("Live EDID  : %s\n", edid_src_name(info[2]));
+        printf("Saved EDID : %s\n", info[3] == 0xFF ? "no flash store" : info[3] ? "custom (used at boot)" : "none (built-in at boot)");
+        if (info[4]) printf("HPD        : low (source re-reading EDID)\n");
+        if ((r = edid_read(0x02, e)) != 0) return r;
+        print_edid_summary(e);
+        return 0;
+    }
+    if (strcmp(sub, "get") == 0) {
+        if ((r = edid_read(0x02, e)) != 0) return r;
+        size_t n = e[126] ? 256 : 128;
+        if (argi + 1 < argc) {
+            if ((r = write_file(argv[argi + 1], e, n)) != 0) return r;
+            printf("Wrote %zu bytes to %s (check with: edid-decode %s)\n", n, argv[argi + 1], argv[argi + 1]);
+        } else {
+            for (size_t i = 0; i < n; i++) printf("%02x%s", e[i], (i % 16 == 15) ? "\n" : " ");
+        }
+        return 0;
+    }
+    if (strcmp(sub, "set") == 0 || strcmp(sub, "default") == 0) {
+        const char *what = "built-in";
+        uint8_t flags = save ? EDID_APPLY_SAVE : 0;
+        if (strcmp(sub, "set") == 0) {
+            if (argi + 1 >= argc || strcmp(argv[argi + 1], "--save") == 0) return 2;
+            if ((r = load_edid_arg(argv[argi + 1], e, &what)) != 0) return r;
+            if ((r = edid_upload(e)) != 0) return r;
+        } else {
+            flags |= EDID_APPLY_DEFAULT;
+        }
+        if ((r = edid_apply_op(flags)) != 0) return r;
+        if (strcmp(sub, "set") == 0) {
+            uint8_t live[256];
+            if ((r = edid_read(0x02, live)) != 0) return r;
+            if (memcmp(live, e, e[126] ? 256 : 128) != 0) {
+                fprintf(stderr, "Live EDID RAM read-back differs from the uploaded EDID\n");
+                return 3;
+            }
+        }
+        printf("Applied %s EDID; HPD pulsed, the source should re-read it now.\n", what);
+        if (save)
+            printf(flags & EDID_APPLY_DEFAULT ? "Saved custom EDID cleared; boots with the built-in one.\n"
+                                              : "Saved to SPI flash; used at every boot (clear: edid default --save).\n");
+        return 0;
+    }
+    return 2;
+}
+
+/* Commands that need no device */
+static int edid_offline_cmd(int argc, char **argv, int argi) {
+    if (argi < argc && strcmp(argv[argi], "presets") == 0) {
+        printf("default    firmware built-in: 640x480 .. 1080p60, 720p120, 1440p60, 4K30\n");
+        for (size_t i = 0; i < NUM_PRESETS; i++) printf("%-10s %s\n", presets[i].name, presets[i].desc);
+        return 0;
+    }
+    if (argi + 2 < argc && strcmp(argv[argi], "export") == 0) {
+        const preset_t *pr = find_preset(argv[argi + 1]);
+        uint8_t e[256];
+        if (!pr) {
+            fprintf(stderr, "Unknown preset '%s' (see 'edid presets'; 'default' is in the firmware: use 'edid get')\n",
+                    argv[argi + 1]);
+            return 3;
+        }
+        build_preset(pr, e);
+        return write_file(argv[argi + 2], e, 256);
+    }
+    return -100; /* not an offline command */
 }
 
 /* Open the stick whose iSerial matches `serial` (if given), else the index-th stick. */
@@ -491,7 +840,16 @@ static void usage(const char *p) {
         "                Show or set aspect-preserving pillarbox/letterbox (built-in default: on)\n"
         "                --save also stores the (new or current) value in SPI flash as the boot default\n"
         "  settings [reset]\n"
-        "                Show the saved boot defaults, or clear them all\n", p);
+        "                Show the saved boot defaults (and saved EDID), or clear them all\n"
+        "  edid [info]   Show the live EDID source and preferred mode\n"
+        "  edid get [FILE]\n"
+        "                Hex-dump the live EDID, or save it as a binary file (for edid-decode)\n"
+        "  edid set PRESET|FILE [--save]\n"
+        "                Load a preset or a 128/256-byte EDID file live and pulse HPD so the\n"
+        "                source re-reads it; --save also makes it the boot EDID\n"
+        "  edid default [--save]\n"
+        "                Back to the built-in EDID (--save also clears the saved one)\n"
+        "  edid presets  List presets          edid export PRESET FILE   Write a preset to a file\n", p);
 }
 
 int main(int argc, char **argv) {
@@ -506,9 +864,14 @@ int main(int argc, char **argv) {
     const char *cmd = argi < argc ? argv[argi] : "status";
     if (strcmp(cmd, "status") && strcmp(cmd, "json") && strcmp(cmd, "watch") && strcmp(cmd, "list")
         && strcmp(cmd, "flash") && strcmp(cmd, "version") && strcmp(cmd, "latency")
-        && strcmp(cmd, "flashread") && strcmp(cmd, "pillarbox") && strcmp(cmd, "settings")) {
+        && strcmp(cmd, "flashread") && strcmp(cmd, "pillarbox") && strcmp(cmd, "settings")
+        && strcmp(cmd, "edid")) {
         usage(argv[0]);
         return 1;
+    }
+    if (strcmp(cmd, "edid") == 0) {
+        int o = edid_offline_cmd(argc, argv, argi + 1);
+        if (o != -100) return o ? 1 : 0;
     }
     if (libusb_init(NULL) < 0) return 1;
     if (strcmp(cmd, "list") == 0) {
@@ -539,6 +902,8 @@ int main(int argc, char **argv) {
                         argc, argv, argi + 1);
     } else if (strcmp(cmd, "settings") == 0) {
         r = settings_cmd(argc, argv, argi + 1);
+    } else if (strcmp(cmd, "edid") == 0) {
+        r = edid_cmd(argc, argv, argi + 1);
     } else if (strcmp(cmd, "watch") == 0) {
         long ms = argi + 1 < argc ? atol(argv[argi + 1]) : 1000;
         if (ms < 100) ms = 100; /* never hammer EP0/HID */

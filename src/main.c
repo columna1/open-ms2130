@@ -7,6 +7,7 @@
 #include "hdmirx.h"
 #include "nosig.h"
 #include "settings.h"
+#include "edid.h"
 
 /*
  * open-ms2130 open-source MS2130 USB 3.0 HDMI capture firmware.
@@ -89,8 +90,9 @@ void main(void) {
     /* Saved defaults from SPI flash (FRC latency mode, pillarbox) override the built-in ones */
     settings_init();
 
-    /* 3. Load open-source EDID, initialize Synopsys DWC HDMI RX & assert HPD */
-    hdmirx_init();
+    /* 3. Load the EDID (saved custom one from SPI flash, else built-in), initialize
+     *    Synopsys DWC HDMI RX & assert HPD */
+    hdmirx_init(edid_init());
 
     /* 4. Main loop: continuously service USB DWC3, HID flasher & HDMI RX */
     for (;;) {

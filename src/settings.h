@@ -36,4 +36,7 @@ uint8_t settings_state(void);
 uint16_t settings_slots_used(void);
 uint8_t settings_flash_capacity(void);            /* JEDEC capacity byte read at boot */
 
+/* CRC-16/CCITT-FALSE: start with crc = 0xFFFF, chain calls to cover more than 255 bytes */
+uint16_t settings_crc16(uint16_t crc, const __xdata uint8_t *p, uint8_t n);
+
 #endif /* SETTINGS_H */

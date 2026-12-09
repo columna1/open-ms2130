@@ -22,13 +22,14 @@ Open-source 8051 C firmware and hardware register reference for MacroSilicon / U
 - **Persistent Settings**: boot defaults for the FRC latency mode and pillarbox are saved in SPI flash (`open-ms2130-ctl latency low --save`, `pillarbox off --save`, `settings [reset]`) as CRC-checked records in a 4 KB sector at `0x10000`. They survive replugs and `ms213x_flash -w` reflashes.
   - Sharpening and luma/chroma range-lift bypassed (`0xF6B0=0x00, 0xF6BE=0x11, 0xF6BF=0x11` when neutral)
   - Dynamic input-to-output frame-rate matching using `HDMI_MD_FRAME_TICKS` (`0xE160`) and an incremental 2D `(htot, vtot, 0xF006)` solver — locks within ~3–20 ppm across 23.976/24/29.97/30/40/50/59.94/60/119.88/120 Hz to eliminate cadence judder and rolling tears (~34 ms end-to-end latency in low-latency viewers)
+- **Live EDID Switching, No Reflash**: `open-ms2130-ctl edid set 1080p60` swaps the EDID the source sees and pulses HPD so it renegotiates on the spot. Presets: `1080p` (cap at 1080p, no 1440p/4K30), `1080p60` (force it), `720p120`, `4x3` (retro/BIOS); you can also load any 128/256-byte `.bin`, e.g. one dumped from your monitor. `--save` keeps it across replugs and reflashes (own SPI flash sector at `0x11000`), `edid default --save` goes back to the built-in one, and `edid get` dumps the live EDID for `edid-decode`.
 - **Live Signal Telemetry & Unique Serials**: Read-only HID status op (`0xA1`) with the companion `open-ms2130-ctl` CLI (`make ctl`) reporting HDMI input mode, exact refresh rate, color space, TMDS clock, audio sample rate, the committed UVC mode, FRC mode, and the firmware's git build ID while streaming. The USB serial number is the SPI flash factory 128-bit Unique ID, so multiple sticks get distinct, stable IDs.
 - **Always USB-Reflashable**: Full [`ms213x_flash`](https://github.com/steve-m/ms213x_flash)-compatible HID vendor protocol on Interface 4 (`0xB5`/`0xB6`/`0xC5`/`0xC6`/`0xF7`/`0xF8`/`0xFE`), initialized before video/HDMI so firmware updates stay over USB 3.0. `0xFE` erases only the 64 KB image block (not the whole chip) when the flash has room for the settings sector.
 
 ## Supported Hardware & Current Scope
 - **Tested on:** MS2130 USB 3.0 HDMI capture sticks (standard 25-series SPI NOR flash, USB 3.0 SuperSpeed & USB 2.0 High-Speed).
 - **Not yet tested on:** MS2130S / MS2131 / MS2131S variants (different loop-through/GPIO wiring — back up flash first before experimenting).
-- **Current scope:** Uncompressed YUY2 and hardware-encoded MJPEG output (`1920×1080`, `1280×720`, `1024×768`, `640×480`, scaling HDMI inputs from `640×480` up to `3840×2160@30`) and 48 kHz 16-bit stereo PCM audio (other HDMI sample rates are resampled to 48 kHz by the hardware ASRC). Idle power reduction, live EDID upload, and additional improvements are planned — see [ROADMAP.md](ROADMAP.md).
+- **Current scope:** Uncompressed YUY2 and hardware-encoded MJPEG output (`1920×1080`, `1280×720`, `1024×768`, `640×480`, scaling HDMI inputs from `640×480` up to `3840×2160@30`) and 48 kHz 16-bit stereo PCM audio (other HDMI sample rates are resampled to 48 kHz by the hardware ASRC). Idle power reduction and additional improvements are planned — see [ROADMAP.md](ROADMAP.md).
 
 ## Toolchain
 Install **SDCC** (Small Device C Compiler) and Python 3:
@@ -63,7 +64,8 @@ Unplug and replug the stick to boot the new firmware.
 - `src/nosig.c` / `.h` — Pre-rendered DWC3 SRAM **`NO SIGNAL`** screen (YUY2 rows and composed MJPEG) with animated live indicator & clean EOF handover to hardware DMA
 - `tools/nosig_jpeg.py` — Byte-exact reference model of the MJPEG `NO SIGNAL` encoder (`python3 tools/nosig_jpeg.py 1920 1080 0 out.jpg`)
 - `src/audio.c` / `.h` — HDMI RX audio extraction, ACR sample-rate detection, `0xF84x` hardware ASRC & `0xF10x` Isoch IN audio packetizer
-- `src/hdmirx.c` / `.h` — Open-source EDID, Synopsys DWC HDMI RX, Gen3 TMDS PHY I2C lock & hot-plug detection
+- `src/hdmirx.c` / `.h` — Built-in EDID, Synopsys DWC HDMI RX, Gen3 TMDS PHY I2C lock, hot-plug detection & live EDID reload (HPD pulse)
+- `src/edid.c` / `.h` — Live EDID upload (HID `0xA3`) and the saved boot EDID in SPI flash
 - `src/ms2130_regs.h` — MS2130 SFR & XDATA register definitions
 - `tools/open_ms2130_ctl.c` — Host telemetry CLI (`make ctl`, libusb-1.0)
 - `tools/pack_fw.py` — Packs Intel HEX into MS2130 `3C C3` flash image and verifies checksums

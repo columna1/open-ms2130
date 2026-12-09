@@ -24,6 +24,16 @@ The largest possible image ends at `0x10000` (`0x30 + 0xFFCC + 4`), so the 4 KB 
 
 At boot, the last slot with a valid CRC is loaded, and the next save goes into the slot after the last non-erased one. The sector is erased once all 256 slots are used. A torn write leaves a bad-CRC slot that is skipped.
 
+### Saved EDID Sector (`0x011000`–`0x011FFF`, open-ms2130)
+Same capacity rule as the settings sector (`src/edid.c`). If it holds a valid EDID, the firmware loads it into the EDID RAM at boot instead of the built-in table.
+
+| Offset | Size | Field |
+| :--- | :--- | :--- |
+| `0x000` | 256 B | EDID (base block + at most one extension, checksums already fixed) |
+| `0x100` | 8 B | Header: `'E' 'D' 'I' 'D'`, version `1`, `0`, CRC-16/CCITT-FALSE of the 256 EDID bytes (LE) |
+
+The header is programmed after the data, so a torn save leaves no valid header and the built-in EDID is used. Clearing (`edid default --save`, `settings reset`) erases the sector.
+
 ## Hardware SPI Flash Controller (SFRs `0xC7`–`0xCA`, `P2.2`)
 * `XDATA 0xF01F`: `0x00` before GPIO mux setup, `0x10` to enable hardware SPI.
 * `P2.2` (SFR bit `0xA2`): SPI `CS#` (0 = active, 1 = idle).
@@ -181,7 +191,7 @@ All `0xE000`–`0xEFFF` registers are 32-bit little-endian (writes commit on byt
 * `0xE3A0` (`HDMI_PDEC_AVI_HB`) & `0xE3A4` (`HDMI_PDEC_AVI_PB`): Live CEA-861 AVI InfoFrame header & PB1..PB4 (`(PB >> 5) & 3` = color space `Y1:Y0`: `0`=RGB, `1`=YCbCr422, `2`=YCbCr444, `3`=YCbCr420; `(PB >> 18) & 3` = RGB quantization range; `(PB >> 24) & 0x7F` = VIC)
 * `0xE400`: bit 31 must remain `0` for live video output
 * `0xE800`: `HDMI_DMI_DISABLE_IF` — low bits `0..4` are active-high **disable** bits (`VID_DISABLE` etc.)! Must be `0x00005F00` (not `0x401F`!); pulse bit 15 (`0x0000DF00 -> 0x00005F00`) after PHY CDR settles (~20 ms)
-* `0xF900`–`0xF9FF`: 256-byte DDC EDID RAM (write while `0xF062` bit 7 = 1, then clear bit 7 to hand to DDC slave)
+* `0xF900`–`0xF9FF`: 256-byte DDC EDID RAM (write while `0xF062` bit 7 = 1, then clear bit 7 to hand to DDC slave). CPU reads return `0xFF` unless bit 7 is set. Changing it live only takes effect once the source re-reads it, which it does after an HPD low pulse (≥ 100 ms; open-ms2130 holds HPD low ~600 ms)
 * `0xFC00`–`0xFC10`: TMDS analog PHY PLL wrapper (`0xFC01` bit 6 = powerdown, must be cleared to 0; `0xFC00` bits 2:0 = PLL reset; VCO post-divider bands in `0xFC05`/`0xFC08`: `< 50 MHz` → `0x04`/`0x40`, `50–100 MHz` → `0x05`/`0x80`, `>= 100 MHz` → `0x06`/`0x00`)
 
 ## SPI NOR Flash Unique ID
@@ -196,7 +206,7 @@ All `0xE000`–`0xEFFF` registers are 32-bit little-endian (writes commit on byt
 | `0xC6` | Set | Write 8051 SFR: `C6 <sfr> <val>` |
 | `0xF7` | Set/Get | SPI flash read: `F7 01 <a2> <a1> <a0> <len_hi> <len_lo>`, then `F7 00 00 00 00 <off_hi> <off_lo> 00` |
 | `0xF8` | Set | SPI flash write: `F8 01 <a2> <a1> <a0> <len_hi> <len_lo>`, then `F8 00 <6 bytes>` chunks |
-| `0xFE` | Set | SPI flash erase before `ms213x_flash -w`. open-ms2130 block-erases (`0xD8`) only `0x000000..0x00FFFF` (the largest possible image) when the flash is ≥ 128 KB, so the settings sector at `0x10000` survives; smaller parts get a chip erase (`0xC7`). Stock firmware and the mask ROM loader always chip-erase |
+| `0xFE` | Set | SPI flash erase before `ms213x_flash -w`. open-ms2130 block-erases (`0xD8`) only `0x000000..0x00FFFF` (the largest possible image) when the flash is ≥ 128 KB, so the settings and saved-EDID sectors at `0x10000`/`0x11000` survive; smaller parts get a chip erase (`0xC7`). Stock firmware and the mask ROM loader always chip-erase |
 | `0xD5` | Set+Get | *open-ms2130 debug, read-only:* DWC3 core register `D5 <hi> <lo>` → response `[D5, hi, lo, b0, b1, b2, b3]` (32-bit LE) |
 | `0xD9` | Set+Get | *open-ms2130 debug, read-only:* DWC3 SRAM word `D9 <hi> <lo>` (e.g. TRB rings `0xF830`/`0xF860`, event buffer `0xFA00`) → same layout as `0xD5` |
 | `0xA1` | Set+Get | *open-ms2130 telemetry, read-only:* `A1 <page>` → response `[A1, page, d0..d5]` (LE). Older firmware never answers with `A1` in byte 0, which is how hosts detect support. Pages below. |
@@ -204,7 +214,9 @@ All `0xE000`–`0xEFFF` registers are 32-bit little-endian (writes commit on byt
 
 | `0xDA` | Set+Get | *open-ms2130 debug, read-only:* raw SPI transaction `DA <nout 1..4> <o0..o3> <skip>` → response `[DA, 7 bytes read after skip dummy bytes]`; only ID/status/SFDP opcodes (`9F 4B 5A 90 05 35 15 AB FF`) are accepted, anything else answers `[00 …]` |
 
-`0xA1` status pages (read by `tools/open_ms2130_ctl.c`, protocol version 5):
+| `0xA3` | Set+Get | *open-ms2130 live EDID (protocol ≥ 6):* every answer starts `[A3, sub]`. `A3 00` info → `d2` live source (`0` built-in, `1` uploaded since boot, `2` saved one loaded at boot), `d3` saved EDID present (`0xFF` = no flash store), `d4` HPD pulse in progress, `d5` last result, `d6` applies since boot. `A3 01 <off> <b0..b4>` stages up to 5 bytes at `off` in a 256-byte XDATA buffer. `A3 04 <off>` reads 5 staged bytes, `A3 02 <off>` reads 5 bytes of the live EDID RAM (`[A3, sub, off, b0..b4]`). `A3 03 <flags>` applies the staged EDID (`flags` b0 = built-in instead, b1 = also save as the boot EDID, or with b0 clear the saved one): it checks the header and extension count (≤ 1), recomputes both checksums, rewrites `0xF900`, and pulses HPD low for ~600 ms without blocking → `d2` result (`0` ok, `1` no flash store, `2` flash write failed, `4` not a valid EDID), `d3` live source, `d4` saved. Saving erases a 4 KB sector, so allow a few hundred ms |
+
+`0xA1` status pages (read by `tools/open_ms2130_ctl.c`, protocol version 6):
 
 | Page | Contents |
 | :--- | :--- |
@@ -212,7 +224,7 @@ All `0xE000`–`0xEFFF` registers are 32-bit little-endian (writes commit on byt
 | `1` timing | `d0..3` input frame period in 24 MHz ticks (`0xE160`, `0` = unknown; fps = 24e6 / ticks), `d4..5` raw `0xE09C` TMDS rate (TMDS kHz = raw × 375 / 64) |
 | `2` audio | `d0..3` detected HDMI ACR sample rate (Hz), `d4` UAC mute, `d5` UAC alt setting |
 | `3` output | `d0` UVC format index (`1` YUY2, `2` MJPEG), `d1` frame index (`1` 1080p, `2` 720p, `3` 1024×768, `4` 640×480), `d2..5` frame interval (100 ns) |
-| `4` info | `d0` protocol version, `d1` page count, `d2` SPI flash UID valid, `d3` settings (b0 = low-latency single-buffer FRC), `d4` build (b0 = git tree dirty at build time, b1 = git ID valid) — *`d3`/`d4` protocol ≥ 4* |
+| `4` info | `d0` protocol version, `d1` page count, `d2` SPI flash UID valid, `d3` settings (b0 = low-latency single-buffer FRC), `d4` build (b0 = git tree dirty at build time, b1 = git ID valid) — *`d3`/`d4` protocol ≥ 4*. `d5` EDID (*protocol ≥ 6*): b0..1 live source (as `A3 00` `d2`), b2 saved EDID present, b3 HPD pulse in progress |
 | `12` store | Persistent settings store (*protocol ≥ 5*): `d0` state (`0` disabled: flash < 128 KB or JEDEC ID unreadable, `1` empty: built-in defaults, `2` a record was loaded), `d1..2` records used of 256 in the current sector, `d3` saved low-latency, `d4` saved pillarbox (`0xFF` = not saved), `d5` JEDEC capacity byte (log2 bytes, `0x14` = 1 MB) |
 | `11` build | `d0..3` first 8 hex digits of the git commit as a LE u32 (`6bff1cea` → `EA 1C FF 6B`), `d4..5` git commit count. `tools/gen_version.py` writes the same values to `build/fw_version.h`, which `ms2130_reg vidstat <build>` compares against — *protocol ≥ 4* |
 | `7` mjpeg | `d0..2` last sampled encoded frame size, `d3..5` mean of the last ~1 s of 10 Hz samples (bytes, 24-bit; `0` unless the live hardware MJPEG path is streaming) — *protocol ≥ 2* |

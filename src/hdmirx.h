@@ -9,8 +9,20 @@
  * + TMDS PHY wrapper (0xFC00..0xFC3F) for open-ms2130.
  */
 
-/* Load open-source EDID, initialize DWC HDMI RX controller, and assert HPD */
-void hdmirx_init(void);
+/* Load the EDID (256 bytes, or the built-in one if NULL), initialize the DWC HDMI RX
+ * controller, and assert HPD */
+void hdmirx_init(const __xdata uint8_t *edid);
+
+/* Live EDID change: drop HPD, rewrite the EDID RAM (src, or built-in if NULL; both block
+ * checksums are recomputed) and raise HPD again ~600 ms later from hdmirx_poll(), so the
+ * source re-reads it. Doesn't block. */
+void hdmirx_set_edid(const __xdata uint8_t *src);
+
+/* Copy n bytes of the live EDID RAM from offset off (wraps at 256) */
+void hdmirx_read_edid(uint8_t off, __xdata uint8_t *dst, uint8_t n);
+
+/* Non-zero while the HPD low pulse of a live EDID change is in progress */
+uint8_t hdmirx_hpd_pending(void);
 
 /* Non-blocking periodic poll: detect TMDS lock and switch live HDMI vs pattern */
 void hdmirx_poll(void);
