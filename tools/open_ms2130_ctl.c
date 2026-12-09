@@ -7,7 +7,7 @@
  *
  *   open-ms2130-ctl [-s SERIAL | -i INDEX] [status|watch [ms]|json|list|flash|version|
  *                   latency [low|tearfree] [--save]|pillarbox [on|off] [--save]|settings [reset]|
- *                   usb2 [on|off]|
+ *                   usb2 [on|off]|hpd [always|on-stream] [--save]|
  *                   edid [info|get [FILE]|set PRESET|FILE [--save]|default [--save]|presets|
  *                   export PRESET FILE]|flashread ADDR LEN]
  */
@@ -29,6 +29,7 @@
 #define CFG_LOW_LATENCY 0x01
 #define CFG_PILLARBOX 0x02
 #define CFG_FORCE_USB2 0x03 /* live = this boot's link mode (read-only); saved = next boot */
+#define CFG_HPD_ON_STREAM 0x04 /* protocol >= 10: 1 = HPD high only while a UVC/UAC stream is open */
 #define CFG_SAVED 0x80       /* key | 0x80 = saved boot default (protocol >= 5) */
 #define CFG_RESET_SAVED 0xFE
 #define SAVED_UNSET 0xFF
@@ -54,7 +55,8 @@ typedef struct {
     uint16_t htot, vtot;
     /* protocol >= 4 */
     uint8_t low_latency, build_flags; /* build_flags: b0 git dirty, b1 git ID valid */
-    /* protocol >= 6: b0..1 live EDID source, b2 saved EDID present, b3 HPD pulse active */
+    /* protocol >= 6: b0..1 live EDID source, b2 saved EDID present, b3 HPD pulse active;
+     * protocol >= 10: b4 HPD policy on-stream, b5 HPD high now */
     uint8_t edid_flags;
     uint32_t git_hash;
     uint16_t git_count;
@@ -177,6 +179,9 @@ static int usb2_cmd(int argc, char **argv, int argi) {
     return 0;
 }
 
+#define HPD_ON_DESC "on-stream (HPD only while a UVC/UAC stream is open, lowest idle power)"
+#define HPD_OFF_DESC "always (source always sees a display)"
+
 static int settings_cmd(int argc, char **argv, int argi) {
     static const char *st[] = { "disabled (flash < 128 KB or unreadable)", "empty (built-in defaults)",
                                 "loaded" };
@@ -199,6 +204,8 @@ static int settings_cmd(int argc, char **argv, int argi) {
     printf("pillarbox  : %s\n", saved_name(d[4], "on (pillarbox/letterbox)", "off (stretch)"));
     if (config_op((uint8_t)(CFG_FORCE_USB2 | CFG_SAVED), 0, 0, &v) == 0)
         printf("usb2       : %s\n", saved_name(v, "on (force USB 2.0 High-Speed)", "off (SuperSpeed capable)"));
+    if (config_op((uint8_t)(CFG_HPD_ON_STREAM | CFG_SAVED), 0, 0, &v) == 0)
+        printf("hpd        : %s\n", saved_name(v, HPD_ON_DESC, HPD_OFF_DESC));
     return 0;
 }
 
@@ -442,6 +449,10 @@ static void print_status(const status_t *s) {
         printf("EDID       : %s%s%s\n", edid_src_name(s->edid_flags & 3),
                (s->edid_flags & 4) ? ", custom saved for boot" : "",
                (s->edid_flags & 8) ? ", HPD low (source re-reading)" : "");
+    if (s->proto >= 10)
+        printf("HPD        : %s, %s\n", (s->edid_flags & 0x20) ? "high" : "low (source sees no display)",
+               (s->edid_flags & 0x10) ? "on-stream policy (high only while a UVC/UAC stream is open)"
+                                      : "always-high policy");
     printf("UAC audio  : %s%s", (s->flags & 0x40) ? "streaming (0.19 MB/s)" : (s->audio_alt ? "armed" : "idle"),
            s->audio_mute ? ", muted" : "");
     if (s->proto >= 8) {
@@ -500,6 +511,9 @@ static void print_json(const status_t *s) {
         printf("\"edid\":{\"live\":\"%s\",\"saved\":%s,\"hpd_pulse\":%s},",
                (const char *[]){ "builtin", "uploaded", "saved", "?" }[s->edid_flags & 3],
                (s->edid_flags & 4) ? "true" : "false", (s->edid_flags & 8) ? "true" : "false");
+    if (s->proto >= 10)
+        printf("\"hpd\":{\"policy\":\"%s\",\"high\":%s},",
+               (s->edid_flags & 0x10) ? "on-stream" : "always", (s->edid_flags & 0x20) ? "true" : "false");
     printf("\"uid\":");
     if (s->uid_valid) {
         printf("\"");
@@ -910,6 +924,10 @@ static void usage(const char *p) {
         "                Show or set aspect-preserving pillarbox/letterbox (built-in default: on)\n"
         "                --save also stores the (new or current) value in SPI flash as the boot default\n"
         "  usb2 [on|off]  Show or save forcing USB 2.0 High-Speed at boot (testing; needs a replug)\n"
+        "  hpd [always|on-stream] [--save]\n"
+        "                Show or set the HPD policy: always = source always sees a display (built-in\n"
+        "                default); on-stream = like stock, HPD only while a UVC/UAC stream is open\n"
+        "                (lowest idle power; the source re-modesets at each stream start)\n"
         "  settings [reset]\n"
         "                Show the saved boot defaults (and saved EDID), or clear them all\n"
         "  edid [info]   Show the live EDID source and preferred mode\n"
@@ -936,7 +954,7 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "status") && strcmp(cmd, "json") && strcmp(cmd, "watch") && strcmp(cmd, "list")
         && strcmp(cmd, "flash") && strcmp(cmd, "version") && strcmp(cmd, "latency")
         && strcmp(cmd, "flashread") && strcmp(cmd, "pillarbox") && strcmp(cmd, "settings")
-        && strcmp(cmd, "edid") && strcmp(cmd, "usb2")) {
+        && strcmp(cmd, "edid") && strcmp(cmd, "usb2") && strcmp(cmd, "hpd")) {
         usage(argv[0]);
         return 1;
     }
@@ -973,6 +991,14 @@ int main(int argc, char **argv) {
                         argc, argv, argi + 1);
     } else if (strcmp(cmd, "settings") == 0) {
         r = settings_cmd(argc, argv, argi + 1);
+    } else if (strcmp(cmd, "hpd") == 0) {
+        if ((r = read_status(&s)) == 0 && s.proto < 10) {
+            fprintf(stderr, "Firmware status protocol %u has no HPD policy (needs >= 10)\n", s.proto);
+            r = 3;
+        } else if (r == 0) {
+            r = setting_cmd(CFG_HPD_ON_STREAM, "on-stream", "always", HPD_ON_DESC, HPD_OFF_DESC,
+                            argc, argv, argi + 1);
+        }
     } else if (strcmp(cmd, "usb2") == 0) {
         r = usb2_cmd(argc, argv, argi + 1);
     } else if (strcmp(cmd, "edid") == 0) {

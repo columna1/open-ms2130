@@ -21,6 +21,17 @@ void hdmirx_set_edid(const __xdata uint8_t *src);
 /* Copy n bytes of the live EDID RAM from offset off (wraps at 256) */
 void hdmirx_read_edid(uint8_t off, __xdata uint8_t *dst, uint8_t n);
 
+/* HPD policy. ALWAYS (default): HPD high from boot, so the source always sees a display
+ * (splitters, desktops, consoles; ~100 mA idle with a locked source). ON_STREAM (like stock):
+ * HPD high only while a UVC or UAC stream is open, dropped ~3 s after the last one stops, so
+ * the source stops driving TMDS (lowest idle current), at the cost of a source modeset
+ * (~1 s of NO SIGNAL) at each stream start and no input telemetry while idle. */
+#define HDMI_HPD_ALWAYS     0u
+#define HDMI_HPD_ON_STREAM  1u
+void    hdmirx_set_hpd_policy(uint8_t policy); /* non-zero = HDMI_HPD_ON_STREAM; applied by hdmirx_poll() */
+uint8_t hdmirx_get_hpd_policy(void);
+uint8_t hdmirx_get_hpd_level(void);            /* 1 = HPD driven high now */
+
 /* Non-zero while the HPD low pulse of a live EDID change is in progress */
 uint8_t hdmirx_hpd_pending(void);
 

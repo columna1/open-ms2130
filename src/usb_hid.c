@@ -199,8 +199,9 @@ static __xdata uint8_t ep5_start_pending = 0;
 static __xdata uint16_t ep5_pending_uframe = 0;
 static __xdata uint8_t setup_pkt[8];
 
-/* 9: page 3 bFrameIndex numbers the 11-size list (1 = 1920x1080 .. 11 = 640x480, uvc.c) */
-#define HID_STATUS_PROTO_VER    9u
+/* 9: page 3 bFrameIndex numbers the 11-size list (1 = 1920x1080 .. 11 = 640x480, uvc.c)
+ * 10: HPD policy (HID_CFG_HPD_ON_STREAM; page 4 d5 b4/b5) */
+#define HID_STATUS_PROTO_VER    10u
 #define HID_STATUS_NUM_PAGES    15u
 
 /*
@@ -212,6 +213,7 @@ static __xdata uint8_t setup_pkt[8];
 #define HID_CFG_FORCE_USB2      0x03u  /* 1 = High-Speed forced at boot (DCFG), 0 = SuperSpeed capable.
                                         * Live value is read-only (what this boot used); the saved
                                         * key 0x83 takes effect at the next replug. */
+#define HID_CFG_HPD_ON_STREAM   0x04u  /* 1 = HPD high only while a UVC/UAC stream is open (stock), 0 = always */
 #define HID_CFG_SAVED           0x80u
 #define HID_CFG_RESET_SAVED     0xFEu  /* set: clear every saved default; value = settings store state */
 
@@ -244,7 +246,7 @@ static void put_le32(__xdata uint8_t *p, uint32_t v) {
  *   4 info   : d0 protocol version, d1 page count, d2 flash UID valid,
  *              d3 settings (b0 low-latency single-buffer FRC), d4 build (b0 git dirty, b1 git ID valid),
  *              d5 (protocol >= 6) EDID: b0..1 live source (EDID_SRC_*), b2 saved EDID present,
- *              b3 HPD pulse in progress
+ *              b3 HPD pulse in progress, (protocol >= 10) b4 HPD policy on-stream, b5 HPD high now
  *   5/6/10 uid: d0..5 = UID bytes 0..5 / 6..11, page 10 d0..3 = UID bytes 12..15
  *   7 mjpeg  : d0..2 last encoded frame size, d3..5 ~1 s average (bytes, 0 unless live MJPEG)
  *   8 otiming: d0 0xF006 pixel clock divider, d1..2 htot, d3..4 vtot, d5 b0 hardware path live
@@ -308,7 +310,9 @@ static void hid_fill_status(uint8_t page) {
             d[3] = video_get_low_latency();
             d[4] = (uint8_t)((FW_GIT_DIRTY ? 0x01u : 0u) | (FW_GIT_VALID ? 0x02u : 0u));
             d[5] = (uint8_t)(edid_live_source() | (edid_has_saved() ? 0x04u : 0u)
-                             | (hdmirx_hpd_pending() ? 0x08u : 0u));
+                             | (hdmirx_hpd_pending() ? 0x08u : 0u)
+                             | (hdmirx_get_hpd_policy() ? 0x10u : 0u)
+                             | (hdmirx_get_hpd_level() ? 0x20u : 0u));
             break;
         case 5u:
             for (i = 0; i < 6u; i++) d[i] = flash_uid[i];
@@ -424,12 +428,17 @@ static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
             if (set) uvc_set_pillarbox(val);
             hid_resp_buf[2] = uvc_get_pillarbox();
             return;
+        case HID_CFG_HPD_ON_STREAM:
+            if (set) hdmirx_set_hpd_policy(val);
+            hid_resp_buf[2] = hdmirx_get_hpd_policy();
+            return;
         case HID_CFG_SAVED | HID_CFG_LOW_LATENCY: field = SETTING_LOW_LATENCY; break;
         case HID_CFG_FORCE_USB2:
             hid_resp_buf[2] = dwc3_forced_hs;
             return;
         case HID_CFG_SAVED | HID_CFG_PILLARBOX:   field = SETTING_PILLARBOX;   break;
         case HID_CFG_SAVED | HID_CFG_FORCE_USB2:  field = SETTING_FORCE_USB2;  break;
+        case HID_CFG_SAVED | HID_CFG_HPD_ON_STREAM: field = SETTING_HPD_ON_STREAM; break;
         case HID_CFG_RESET_SAVED:
             /* Also drops the saved EDID; the live one stays until replug or "edid default" */
             if (set) {

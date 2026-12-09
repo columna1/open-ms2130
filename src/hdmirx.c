@@ -101,7 +101,14 @@ static void delay_ms_approx(uint8_t ms) {
     }
 }
 
+/* HPD policy (see hdmirx.h). Not reset by hdmirx_init(): settings_apply() sets it first. */
+__xdata uint8_t hdmi_dbg_hpd_policy;  /* HDMI_HPD_ALWAYS / HDMI_HPD_ON_STREAM */
+__xdata uint8_t hdmi_dbg_hpd_level;   /* HPD as driven now (1 = high) */
+__xdata uint8_t hdmi_dbg_hpd_idle;    /* polls since the last UVC/UAC stream (on-stream policy) */
+__xdata uint8_t hdmi_dbg_hpd_raises;  /* policy-driven HPD rises since boot */
+
 static void hdmirx_set_hpd(uint8_t high) {
+    hdmi_dbg_hpd_level = high ? 1u : 0u;
     if (high) {
         XREG(0xF063) |= 0x08;
         dwc_hdmi_mod32(HDMI_SETUP_CTRL, 0x00000001uL, 0x00000001uL);
@@ -158,6 +165,50 @@ void hdmirx_set_edid(const __xdata uint8_t *src) {
     hdmirx_load_edid(src);
     hdmi_dbg_edid_loads++;
     hdmi_dbg_hpd_hold = EDID_HPD_LOW_POLLS; /* hdmirx_poll() raises HPD again */
+}
+
+/* HPD should be high: always, or (on-stream policy) while a UVC or UAC stream is open */
+static uint8_t hdmirx_hpd_wanted(void) {
+    return (hdmi_dbg_hpd_policy != HDMI_HPD_ON_STREAM || uvc_is_streaming() || audio_is_streaming())
+           ? 1u : 0u;
+}
+
+void hdmirx_set_hpd_policy(uint8_t policy) {
+    hdmi_dbg_hpd_policy = policy ? HDMI_HPD_ON_STREAM : HDMI_HPD_ALWAYS;
+    hdmi_dbg_hpd_idle = 0u; /* a switch to on-stream while idle drops HPD after the full delay */
+}
+
+uint8_t hdmirx_get_hpd_policy(void) {
+    return hdmi_dbg_hpd_policy;
+}
+
+uint8_t hdmirx_get_hpd_level(void) {
+    return hdmi_dbg_hpd_level;
+}
+
+/* Polls (~100 ms each) with no stream before the on-stream policy drops HPD. Stock waits
+ * ~3 s too; it keeps HPD up across the stop/start of a format or resolution switch, so the
+ * source doesn't re-modeset (~1 s) on every switch. */
+#define HPD_IDLE_DROP_POLLS 30u
+
+/* Run from hdmirx_poll(): ends the live-EDID HPD pulse and applies the HPD policy */
+static void hdmirx_hpd_poll(void) {
+    if (hdmi_dbg_hpd_hold) {
+        /* End of the HPD low pulse after a live EDID change: the source re-reads the EDID.
+         * Under the on-stream policy with no stream open HPD just stays low. */
+        if (--hdmi_dbg_hpd_hold == 0u && hdmirx_hpd_wanted()) hdmirx_set_hpd(1u);
+        hdmi_dbg_hpd_idle = 0u;
+    } else if (hdmirx_hpd_wanted()) {
+        hdmi_dbg_hpd_idle = 0u;
+        if (!hdmi_dbg_hpd_level) {
+            hdmirx_set_hpd(1u);
+            hdmi_dbg_hpd_raises++;
+        }
+    } else if (hdmi_dbg_hpd_level && ++hdmi_dbg_hpd_idle >= HPD_IDLE_DROP_POLLS) {
+        /* The source drops TMDS; hdmirx_poll() then unlocks after its usual debounce */
+        hdmi_dbg_hpd_idle = 0u;
+        hdmirx_set_hpd(0u);
+    }
 }
 
 void hdmirx_read_edid(uint8_t off, __xdata uint8_t *dst, uint8_t n) {
@@ -429,7 +480,10 @@ void hdmirx_init(const __xdata uint8_t *edid) {
     hdmirx_set_hpd(0u);
     hdmirx_load_edid(edid);
     delay_ms_approx(20u);
-    hdmirx_set_hpd(1u);
+    /* On-stream policy: stays low until the first UVC/UAC stream (hdmirx_hpd_poll()) */
+    hdmi_dbg_hpd_idle = 0u;
+    hdmi_dbg_hpd_raises = 0u;
+    if (hdmirx_hpd_wanted()) hdmirx_set_hpd(1u);
 }
 
 uint8_t hdmirx_get_input_size(uint16_t *w, uint16_t *h) {
@@ -453,8 +507,7 @@ void hdmirx_poll(void) {
     if (++hdmi_poll_div < 4000u) return;
     hdmi_poll_div = 0u;
 
-    /* End of the HPD low pulse after a live EDID change: the source re-reads the EDID */
-    if (hdmi_dbg_hpd_hold && --hdmi_dbg_hpd_hold == 0u) hdmirx_set_hpd(1u);
+    hdmirx_hpd_poll();
 
     /* Check video-to-USB bridge & audio Isoch EP watchdogs */
     video_watchdog_poll();

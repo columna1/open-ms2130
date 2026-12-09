@@ -15,6 +15,7 @@
 #define SETTING_LOW_LATENCY   0u      /* 1 = single-buffer FRC, 0 = double-buffer tear-free */
 #define SETTING_PILLARBOX     1u      /* 1 = pillarbox/letterbox, 0 = stretch */
 #define SETTING_FORCE_USB2    2u      /* 1 = connect High-Speed only (USB 2.0 testing); boot-time */
+#define SETTING_HPD_ON_STREAM 3u      /* 1 = HPD high only while a UVC/UAC stream is open, 0 = always */
 #define SETTINGS_NUM_FIELDS   12u
 
 /* settings_state() */

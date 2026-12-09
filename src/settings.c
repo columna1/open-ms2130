@@ -3,6 +3,7 @@
 #include "spi_flash.h"
 #include "video.h"
 #include "uvc.h"
+#include "hdmirx.h"
 
 /*
  * Persistent settings store: an append-only log of 16-byte records in one 4 KB sector.
@@ -75,6 +76,8 @@ static void read_slot(uint16_t slot) {
 void settings_apply(void) {
     if (cur[SETTING_LOW_LATENCY] != SETTINGS_UNSET) video_set_low_latency(cur[SETTING_LOW_LATENCY]);
     if (cur[SETTING_PILLARBOX] != SETTINGS_UNSET) uvc_set_pillarbox(cur[SETTING_PILLARBOX]);
+    /* Always set: the policy variable isn't otherwise initialised (unset = HPD always high) */
+    hdmirx_set_hpd_policy(cur[SETTING_HPD_ON_STREAM] == 1u ? HDMI_HPD_ON_STREAM : HDMI_HPD_ALWAYS);
 }
 
 void settings_init(void) {
