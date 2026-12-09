@@ -22,7 +22,7 @@
 static const __code uint8_t open_ms2130_edid[256] = {
     /* --- Block 0: EDID 1.3 (128 bytes) --- */
     0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, /* Header */
-    0x39, 0xF3, 0x30, 0x21,                         /* Mfg "OMS", Prod 0x2130 */
+    0x3D, 0xB3, 0x30, 0x21,                         /* Mfg PNP ID "OMS" (unregistered), Prod 0x2130 */
     0x01, 0x00, 0x00, 0x00,                         /* Serial 1 */
     0x01, 0x24,                                     /* Week 1, Year 2026 */
     0x01, 0x03,                                     /* EDID 1.3 */
