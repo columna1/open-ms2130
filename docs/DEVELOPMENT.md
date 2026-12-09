@@ -106,12 +106,16 @@ Watchdog debug variables in `src/video.c` (find addresses with `grep wd_dbg buil
 - `wd_dbg_pulse_cnt` / `wd_dbg_rearm_cnt` / `wd_dbg_vsync_cnt`: wrap-around counts of phase-0 `0xF12A` pulses, phase-1 full EP7/`0xF120` re-arms, and `0xF620` VSYNC-stall bridge resets. Read them before and after a stress run.
 - `wd_dbg_force`: write `1` (force a phase-0 pulse) or `2` (force a phase-1 full re-arm) with `ms2130_reg write <addr> 02` to exercise recovery paths on demand during a live stream.
 - `vid_dbg_start_trb` / `vid_dbg_start_cnt[2]`: DWC3 TRB chosen by the last `video_stream_start()` and how many starts used TRB0/TRB1 (packetizer phase alignment).
+- `vid_dbg_pwr_save` (default 1) / `vid_dbg_pwr_gated` / `vid_dbg_pwr_downs`: idle power gating of the video pipeline (see `video_power_down()` and registers.md "Idle power gating"). Write `vid_dbg_pwr_save = 0` to keep the pipeline running for A/B power measurements. It takes effect on the next stream start, and writing 1 re-gates on the next idle watchdog tick. Don't write `vid_dbg_pwr_gated` directly: the flag would no longer match the hardware.
 - `vid_dbg_flushes`: post-stop packetizer flushes started (see `0xF12A` in registers.md). `vid_dbg_flush_ms` (default 20): minimum hold when a stream start ends a flush early; writable for experiments.
 - `hdmi_dbg_avi_q` / `hdmi_dbg_avi_vic`: AVI RGB quantization bits (`0xFF` = DVI) and VIC that select the CSC input range (`hdmirx_rgb_full_range()`: explicit Q wins, else VIC > 1 = limited CE timing, VIC 0/1 and DVI = full). Also in status page 13 / `open-ms2130-ctl`.
 - `dwc3_dbg_cmd_timeouts` / `dwc3_dbg_to_ep` / `dwc3_dbg_to_cmd`: DEPCMDs whose CmdAct never cleared within 50000 polls (each one blocks the main loop, EP0 and HID for ~1 s). `dwc3_dbg_max_*`: slowest completed command.
 - `aud_dbg_end_timeouts`: EP 5 async End Transfers whose EPCMDCMPLT never arrived (cleared by `audio_watchdog_poll()` after ~500 ms).
 
 All of these are shown by `ms2130_reg vidstat <build_dir>`. A healthy stress run leaves every counter except `vid_dbg_start_cnt` at 0.
+
+### Measuring Power (ChargerLab KM003C)
+With the stick plugged in through a KM003C whose data port is connected to the host, the kernel `powerz` hwmon driver exposes VBUS: `in0_input` (mV) and `curr1_input` (mA) in the `/sys/class/hwmon/hwmon*` whose `name` is `powerz`. Average for a few seconds (the value updates roughly once per second). Every HID access (including `ms2130_reg`/`open-ms2130-ctl`) resumes the USB link from autosuspend for ~2 s, which adds ~29 mA, so wait ~4 s after the last access before sampling (`/sys/bus/usb/devices/<port>/power/runtime_status` should be `suspended`). Reference, locked 1080p60 source: 100 mA idle (gated), 129 mA UAC only, 180 mA 1080p60 YUY2, 65 mA NO SIGNAL streaming, 34 mA idle with no HDMI signal.
 
 ### Firmware Gotchas Found on Silicon
 - **XINIT:** SDCC's stock startup copies initialized `__xdata` variables with `movx @r0` paged by P2; the MS2130 core does not page `@Ri` through P2, so the copy lands in XDATA `0x00xx`. `main()` calls `xinit_fixup()` first to redo it with `movx @dptr`. Check with `ms2130_reg codeverify build/open_ms2130.ihx` (code RAM) and by comparing `dump 140C 80` with the XINIT bytes right after boot.

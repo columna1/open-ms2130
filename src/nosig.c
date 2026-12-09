@@ -479,6 +479,7 @@ void nosig_invalidate_sram(void) {
 
 void nosig_stream_start(uint16_t width, uint16_t height, uint8_t is_mjpeg, uint32_t frame_interval_100ns) {
     video_pkt_flush_end(); /* the CPU is about to own DWC3 SRAM */
+    video_idle_power_down(); /* NO SIGNAL is CPU-drawn: the video pipeline is idle */
     ns_width = width;
     ns_height = height;
     ns_is_mjpeg = is_mjpeg;

@@ -123,6 +123,55 @@ static void video_apply_pixel_clock(uint8_t f006_val) {
     XREG(0xF006) = f006_val;
 }
 
+/*
+ * Idle power gating. While no live stream runs (host idle or suspended, or the CPU-drawn
+ * NO SIGNAL screen), the scaler/FRC/output pipeline has nothing to do, but it kept running
+ * at full rate: 132 mA from VBUS idle vs 180 mA streaming 1080p60, with HDMI locked.
+ * Measured on a KM003C with a locked 1080p60 source, one block at a time:
+ *   SDRAM clock idle (0xF014 = 0x32, 0xF015 bit 0)  -22 mA
+ *   output pixel clock 0xF006 = 0 + VPLL power-down  -8 mA
+ *   0xF003 = 0x00 (video/SDRAM clock enables)         -2 mA   (0xF004 bit 0: ~0)
+ * -> ~100 mA idle. Left on: PLL2 (-1 mA, its init blocks), 0xF00D (audio clocks: UAC
+ * capture must keep working without video), HDMI RX (input detection, telemetry and
+ * instant stream start; the ~60 mA it costs is mostly the source's TMDS current into our
+ * termination, which no 0xE2C0 / 0xFC0x / 0xF06x bit changed; only HPD low stops it).
+ * The input measurement (0xF618, E160) and audio keep working while gated. SDRAM content
+ * is lost (no refresh), which is fine: every stream start rewrites the FRC buffers.
+ * Writing vid_dbg_pwr_save = 0 over HID disables gating (for A/B measurements).
+ */
+__xdata uint8_t vid_dbg_pwr_save = 1u;    /* 1 = gate the pipeline while idle */
+__xdata uint8_t vid_dbg_pwr_gated = 0u;   /* 1 = pipeline currently gated */
+__xdata uint8_t vid_dbg_pwr_downs = 0u;   /* gate events (wrap-around) */
+static __xdata uint8_t pwr_saved_f003 = 0xFFu;
+static __xdata uint8_t pkt_flush_ticks = 0u;   /* post-stop packetizer flush, see video_pkt_flush_begin */
+
+static void video_power_down(void) {
+    if (vid_dbg_pwr_gated || !vid_dbg_pwr_save) return;
+    vid_dbg_pwr_gated = 1u;
+    vid_dbg_pwr_downs++;
+    XREG(0xF006) = 0x00u;                     /* output pixel clock off */
+    XREG(0xD141) &= (uint8_t)~0x40;           /* VPLL power-down & gate (as video_vpll_set) */
+    XREG(0xD140) |= 0x07u;
+    REG_PLL_GATE &= (uint8_t)~0x01;
+    XREG(0xD141) &= (uint8_t)~0x02;
+    current_vpll_div = 0xFFu;                 /* next video_apply_pixel_clock() relocks it */
+    XREG(0xF004) &= (uint8_t)~0x01;
+    XREG(0xF014)  = 0x32u;                    /* SDRAM clock idle */
+    XREG(0xF015) |= 0x01u;
+    pwr_saved_f003 = XREG(0xF003);
+    XREG(0xF003)  = 0x00u;
+}
+
+static void video_power_up(void) {
+    if (!vid_dbg_pwr_gated) return;
+    vid_dbg_pwr_gated = 0u;
+    XREG(0xF014)  = 0x23u;                    /* SDRAM clock active */
+    XREG(0xF015) &= (uint8_t)~0x01;
+    XREG(0xF003)  = pwr_saved_f003;
+    XREG(0xF004) |= 0x01u;
+    /* 0xF006 + VPLL come back in video_timing_configure() -> video_apply_pixel_clock() */
+}
+
 static __xdata uint16_t cur_out_w = 1920u;
 static __xdata uint16_t cur_out_h = 1080u;
 static __xdata uint8_t  cur_is_120hz = 0u;
@@ -817,6 +866,15 @@ void video_init(void) {
     video_bridge_enable();
     video_mjpeg_load_qtables();
     video_timing_configure(1920u, 1080u, 0u);
+
+    /* Nothing streams until a host starts it */
+    vid_dbg_pwr_gated = 0u;
+    video_power_down();
+}
+
+/* NO SIGNAL / idle: gate the pipeline unless a post-stop packetizer flush still needs it */
+void video_idle_power_down(void) {
+    if (!video_streaming && !pkt_flush_ticks) video_power_down();
 }
 
 /*
@@ -832,7 +890,6 @@ void video_init(void) {
  */
 __xdata uint8_t vid_dbg_flush_ms = 20u;   /* minimum hold when a start ends the flush early */
 __xdata uint8_t vid_dbg_flushes = 0u;     /* flushes started (wrap-around) */
-static __xdata uint8_t pkt_flush_ticks = 0u;
 
 static void video_pkt_flush_begin(void) {
     XREG(REG_VID_PKT_CTRL) = VID_PKT_RUN;
@@ -904,6 +961,7 @@ void video_watchdog_poll(void) {
             XREG(REG_VID_PKT_MODE) = 0x00u;
             XREG(REG_VID_PKT_CTRL) = VID_PKT_STOP;
         }
+        if (!pkt_flush_ticks) video_power_down(); /* idle (also re-gates after a HID toggle) */
         wd_stall_cnt = 0u;
         wd_good_cnt = 0u;
         wd_recover_phase = 0u;
@@ -981,6 +1039,7 @@ __xdata uint8_t vid_dbg_start_cnt[2] = {0u, 0u}; /* starts at TRB0 / TRB1 (wrap-
 void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval_100ns, uint8_t is_mjpeg) {
     uint8_t is_120hz = (!is_mjpeg && width == 1280u && frame_interval_100ns <= 100000uL) ? 1u : 0u;
     video_pkt_flush_end();
+    video_power_up();
     video_aborted = 0u;
     wd_stall_cnt = 0u;
     wd_f12a_pulse = 0u;
@@ -1074,6 +1133,7 @@ void video_stream_stop(void) {
     video_bridge_reset(); /* Flush video-to-USB bridge FIFO */
     dwc3_ep_bulk_in_stop(DWC3_EP_BULK_IN_NUM);
     if (was_live) video_pkt_flush_begin(); /* EP 7 is ending: nothing reaches the host */
+    else          video_idle_power_down(); /* the flush tick gates it after a live stop */
 }
 
 /* --- MJPEG bitrate telemetry (sampled at ~10 Hz from hdmirx_poll) --- */

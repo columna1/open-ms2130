@@ -17,6 +17,7 @@ void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval
 
 /* Stop hardware video packetizer */
 void video_stream_stop(void);
+void video_idle_power_down(void);
 
 /* End a pending post-stop packetizer flush (call before anything else uses DWC3 SRAM / 0xF120) */
 void video_pkt_flush_end(void);

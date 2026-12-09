@@ -139,6 +139,20 @@ Autonomously encodes baseline YUV 4:2:2 (16×8 MCU) JPEG frames with full `SOI`/
 * `0xF823`–`0xF824`: SOF0 frame height (**little-endian**).
 * **Initialization sequence:** Halt JPEG (`0xF803=0, 0xF820=2`) and clear `0xF04C` bit 1 before bridge reset, configure output timing (`0xF006` + `VPLL = 2 × pixel_clk` + `0xF6xx`), wait for `0xF620` VSYNC latch, release bridge resets (`0xF050`/`0xF00B`/`0xF00C`), set `0xF04C |= 0x02`, program `0xF800`–`0xF827` with interrupts masked (`EA = 0`), enable bridge output (`0xF04C |= 0x01`, `0xF007 |= 0x03`, `0xF04D |= 0x60`), then arm `0xF120 = 0x89` + DWC3 EP7 TRB ring.
 
+### Idle power gating (`video_power_down()` / `video_power_up()`)
+Measured VBUS current with a locked 1080p60 input, pipeline idle (132 mA ungated):
+| Write (idle) | Saves | Restore |
+| :--- | :--- | :--- |
+| `0xF014 = 0x32`, `0xF015 \|= 0x01` (SDRAM clock idle) | 22 mA | `0xF014 = 0x23`, `0xF015 &= ~0x01`; no SDRAM re-init/BIST needed (content is lost) |
+| VPLL power-down: `0xD141 &= ~0x40`, `0xD140 \|= 0x07`, `0xF00E &= ~0x01`, `0xD141 &= ~0x02` | 9 mA | full `video_vpll_set()` relock (~80 ms fixed settle) |
+| `0xF006 = 0x00` (output pixel clock) | ~1 mA | `video_apply_pixel_clock()` |
+| `0xF003 = 0x00` | 2 mA | saved value (`0xFF`) |
+| `0xF004 &= ~0x01` | ~0 | `\|= 0x01` |
+| PLL2 off (`0xF00E` bit 1, `0xD120` bit 0, `0xF026`/`0xF027` bit 1) | 1 mA | not gated (blocking init) |
+| `0xF00D = 0x00` | — | **kills UAC audio**; never gate |
+| `0xF00B` bits 5–7, `0xF5ED` bit 0, `0xFC00 \|= 0x07` + `0xFC01 \|= 0x40`, `0xE2C0` PDDQ, `0xFC21`–`0xFC23`, `0xFC3B`, `0xF061` bits 0–1 | ≤ 1 mA each | not gated |
+`0xF060 = 0x00` drops the TMDS clock detection but saves only 2 mA: almost all of the ~64 mA a locked HDMI input costs is analog (termination current driven by the source). With the clocks gated, `0xF618` (input active pixels), `0xE160` and the AVI/audio paths keep working, so `hdmirx_poll()` still tracks mode changes.
+
 ## SDRAM Controller & Frame Rate Converter (`0xF500`–`0xF5EF`)
 * `0xF500`: bit 0 = one-shot SDRAM init trigger (self-clears `0xE1 -> 0xE0`; trigger once after init, do not re-trigger while FRC is active)
 * `0xF5ED` bit 0 = SDRAM power up, `0xF5CF` bit 5 = refresh/write inhibit (`0` = active)
