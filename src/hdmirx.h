@@ -35,6 +35,10 @@ uint8_t hdmirx_get_input_size(uint16_t *w, uint16_t *h);
 
 /* Returns last detected CEA-861 AVI color space (HDMI_CS_RGB / YCBCR422 / YCBCR444 / YCBCR420) */
 uint8_t hdmirx_get_colorspace(void);
+/* 1 when the RGB input is full range (0..255) and the CSC scales it to limited range */
+uint8_t hdmirx_get_rgb_full_range(void);
+extern __xdata uint8_t hdmi_dbg_avi_q;   /* raw AVI Q1:Q0, 0xFF = DVI */
+extern __xdata uint8_t hdmi_dbg_avi_vic; /* AVI VIC */
 
 /* Returns measured HDMI input frame period in 24 MHz ticks (0 if unavailable) */
 uint32_t hdmirx_get_frame_ticks(void);

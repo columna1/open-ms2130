@@ -15,7 +15,10 @@
  *   - Extension DTDs: 1280x720 @ 120 Hz (148.50 MHz), 3840x2160 @ 30 Hz (297.00 MHz)
  *   - Standard/Est:  640x480, 800x600, 1024x768, 1280x720, 1280x800, 1280x1024, 1440x900, 1600x900
  *   - CEA-861 VICs:  16* (1080p60), 4 (720p60), 47 (720p120), 31 (1080p50), 19 (720p50),
- *                    34 (1080p30), 32 (1080p24), 2/3 (480p60), 17 (576p50), 1 (640x480p60)
+ *                    34 (1080p30), 32 (1080p24), 2/3 (480p60), 17 (576p50), 1 (640x480p60),
+ *                    95/94/93 (4K30/25/24, the CTA equivalents of the HDMI VICs)
+ *   - VCDB:          QS = 1 (RGB quantization range selectable) so sources state the range in
+ *                    the AVI InfoFrame Q bits instead of leaving them at "default"; CE + IT underscan
  *   - Audio:         2ch LPCM 32 / 44.1 / 48 kHz 16-bit
  *   - HDMI 1.4 VSDB: IEEE OUI 00-0C-03, Max TMDS 300 MHz, HDMI VIC 1/2/3 (4K30/25/24)
  */
@@ -26,7 +29,7 @@ static const __code uint8_t open_ms2130_edid[256] = {
     0x01, 0x00, 0x00, 0x00,                         /* Serial 1 */
     0x01, 0x24,                                     /* Week 1, Year 2026 */
     0x01, 0x03,                                     /* EDID 1.3 */
-    0x80, 0x3C, 0x22, 0x78, 0x0A,                   /* Digital, 60x34 cm, gamma 2.2 */
+    0x80, 0x3C, 0x22, 0x78, 0x0E,                   /* Digital, 60x34 cm, gamma 2.2, sRGB default */
     0xEE, 0x91, 0xA3, 0x54, 0x4C, 0x99, 0x26, 0x0F, 0x50, 0x54, /* sRGB chromaticity */
     0x21, 0x08, 0x00,                               /* Established timings: 640x480, 800x600, 1024x768 @ 60 */
     0xD1, 0xC0, 0x81, 0xC0, 0x81, 0x00, 0xA9, 0xC0, /* Standard: 1920x1080, 1280x720, 1280x800, 1600x900 @ 60 */
@@ -45,9 +48,11 @@ static const __code uint8_t open_ms2130_edid[256] = {
     0x00, /* Checksum placeholder (computed on upload) */
 
     /* --- Block 1: CEA-861 Extension (128 bytes) --- */
-    0x02, 0x03, 0x26, 0x71, /* CEA rev 3, DTD offset 38 (0x26), YCbCr444/422 + Basic Audio */
-    /* Video Data Block (12 bytes: VIC 16*, 4, 47, 31, 19, 34, 32, 2, 3, 17, 1) */
-    0x4B, 0x90, 0x04, 0x2F, 0x1F, 0x13, 0x22, 0x20, 0x02, 0x03, 0x11, 0x01,
+    0x02, 0x03, 0x2C, 0xF1, /* CEA rev 3, DTD offset 44 (0x2C), underscan, YCbCr444/422 + Basic Audio */
+    /* Video Data Block (15 bytes: VIC 16*, 4, 47, 31, 19, 34, 32, 2, 3, 17, 1, 95, 94, 93) */
+    0x4E, 0x90, 0x04, 0x2F, 0x1F, 0x13, 0x22, 0x20, 0x02, 0x03, 0x11, 0x01, 0x5F, 0x5E, 0x5D,
+    /* Video Capability Data Block (3 bytes: QS = 1, CE + IT always underscanned) */
+    0xE2, 0x00, 0x4A,
     /* Audio Data Block (4 bytes: 2ch LPCM 32/44.1/48 kHz 16-bit) */
     0x23, 0x09, 0x07, 0x01,
     /* Speaker Allocation (4 bytes: FL/FR) */
@@ -60,10 +65,10 @@ static const __code uint8_t open_ms2130_edid[256] = {
     /* DTD #4: 3840x2160 @ 30 Hz (297.00 MHz, 4400x2250) */
     0x04, 0x74, 0x00, 0x30, 0xF2, 0x70, 0x5A, 0x80,
     0xB0, 0x58, 0x8A, 0x00, 0x58, 0x54, 0x21, 0x00, 0x00, 0x1E,
-    /* Padding to 127 bytes (53 bytes) + checksum */
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    /* Padding to 127 bytes (47 bytes) + checksum */
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
     0x00  /* Checksum placeholder (computed on upload) */
 };
 
@@ -266,6 +271,7 @@ static __xdata uint16_t hdmi_poll_div = 0;
 static __xdata uint16_t hdmi_last_w = 0;
 static __xdata uint16_t hdmi_last_h = 0;
 static __xdata uint8_t  hdmi_last_cs = HDMI_CS_RGB;
+static __xdata uint8_t  hdmi_last_full = 0;
 static __xdata uint8_t  hdmi_last_band = 0xFF;
 static __xdata uint32_t hdmi_frame_ticks = 0;
 static __xdata uint32_t hdmi_cand_ticks = 0;
@@ -316,20 +322,47 @@ static void hdmirx_poll_framerate(uint8_t force) {
     }
 }
 
-static uint8_t hdmirx_read_avi_colorspace(void) {
+/*
+ * AVI InfoFrame (0xE3A4 = PB1..PB4): colour space Y1:Y0 (PB1 bits 6:5), RGB quantization
+ * Q1:Q0 (PB3 bits 3:2) and VIC (PB4). Sets hdmi_avi_* and returns the colour space.
+ */
+__xdata uint8_t hdmi_dbg_avi_q;    /* raw AVI Q1:Q0 (0 default, 1 limited, 2 full; 0xFF = DVI, no AVI) */
+__xdata uint8_t hdmi_dbg_avi_vic;  /* AVI VIC (0 = IT / PC timing) */
+
+static uint8_t hdmirx_read_avi(void) {
+    uint32_t pb;
     uint32_t hb = dwc_hdmi_read32(HDMI_PDEC_AVI_HB);
-    /* DVI sources transmit no AVI InfoFrames -> default to RGB */
+    /* DVI sources transmit no AVI InfoFrames -> RGB (full range, PC convention) */
     if ((hb & 0x00001FFFuL) == 0uL) {
+        hdmi_dbg_avi_q = 0xFFu;
+        hdmi_dbg_avi_vic = 0u;
         return HDMI_CS_RGB;
     }
-    return (uint8_t)((dwc_hdmi_read32(HDMI_PDEC_AVI_PB) >> 5) & 0x03uL);
+    pb = dwc_hdmi_read32(HDMI_PDEC_AVI_PB);
+    hdmi_dbg_avi_q = (uint8_t)((pb >> 18) & 0x03uL);
+    hdmi_dbg_avi_vic = (uint8_t)((pb >> 24) & 0x7FuL);
+    return (uint8_t)((pb >> 5) & 0x03uL);
+}
+
+/*
+ * RGB quantization range of the input (CTA-861): an explicit Q wins; with Q = 0 (default,
+ * what sources send unless the EDID sets QS) CE timings (any VIC except 1 = 640x480) are
+ * limited range and IT timings (VIC 0, DVI) are full range.
+ */
+static uint8_t hdmirx_rgb_full_range(void) {
+    if (hdmi_dbg_avi_q == 0xFFu) return 1u;
+    if (hdmi_dbg_avi_q == 1u) return 0u;
+    if (hdmi_dbg_avi_q == 2u) return 1u;
+    return (hdmi_dbg_avi_vic > 1u) ? 0u : 1u;
 }
 
 static void hdmirx_update_colorspace(uint8_t force) {
-    uint8_t cs = hdmirx_read_avi_colorspace();
-    if (force || cs != hdmi_last_cs) {
+    uint8_t cs = hdmirx_read_avi();
+    uint8_t full = (cs == HDMI_CS_RGB) ? hdmirx_rgb_full_range() : 0u;
+    if (force || cs != hdmi_last_cs || full != hdmi_last_full) {
         hdmi_last_cs = cs;
-        video_set_input_colorspace(cs);
+        hdmi_last_full = full;
+        video_set_input_colorspace(cs, full);
     }
 }
 
@@ -341,6 +374,9 @@ void hdmirx_init(const __xdata uint8_t *edid) {
     hdmi_unlock_cnt = 0u;
     hdmi_poll_div = 0u;
     hdmi_last_cs = HDMI_CS_RGB;
+    hdmi_last_full = 0u;
+    hdmi_dbg_avi_q = 0u;
+    hdmi_dbg_avi_vic = 0u;
     hdmi_last_band = 0xFFu;
     hdmi_frame_ticks = 0uL;
     hdmi_cand_ticks = 0uL;
@@ -488,7 +524,8 @@ void hdmirx_poll(void) {
             hdmi_frame_ticks = 0uL;
             hdmi_cand_ticks = 0uL;
             hdmi_ticks_stable = 0u;
-            video_set_input_colorspace(HDMI_CS_RGB);
+            hdmi_last_full = 0u;
+            video_set_input_colorspace(HDMI_CS_RGB, 0u);
             audio_on_hdmi_unlock();
             dwc_hdmi_mod32(HDMI_VIDEO_CTRL, HDMI_VIDEO_MUTE_MASK, HDMI_VIDEO_AVMUTE);
             video_update_scaler(); /* Restore 1:1 scaler for test pattern */
@@ -506,6 +543,10 @@ uint8_t hdmirx_is_locked(void) {
 
 uint8_t hdmirx_get_colorspace(void) {
     return hdmi_last_cs;
+}
+
+uint8_t hdmirx_get_rgb_full_range(void) {
+    return hdmi_last_full;
 }
 
 uint32_t hdmirx_get_frame_ticks(void) {

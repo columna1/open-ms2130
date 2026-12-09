@@ -192,8 +192,8 @@ static __xdata uint8_t ep5_start_pending = 0;
 static __xdata uint16_t ep5_pending_uframe = 0;
 static __xdata uint8_t setup_pkt[8];
 
-#define HID_STATUS_PROTO_VER    6u
-#define HID_STATUS_NUM_PAGES    13u
+#define HID_STATUS_PROTO_VER    7u
+#define HID_STATUS_NUM_PAGES    14u
 
 /*
  * HID_OP_CONFIG keys. 0x01..0x7F act on the live setting (RAM only); key | 0x80 is the saved
@@ -241,6 +241,8 @@ static void put_le32(__xdata uint8_t *p, uint32_t v) {
  *  11 build  : d0..3 first 8 hex digits of the git commit (LE u32), d4..5 git commit count
  *  12 store  : d0 settings store state (0 disabled, 1 empty, 2 loaded), d1..2 slots used (of 256),
  *              d3 saved low-latency, d4 saved pillarbox (0xFF = not saved), d5 flash JEDEC capacity byte
+ *  13 range  : (protocol >= 7) d0 AVI RGB quantization Q1:Q0 (0 default, 1 limited, 2 full, 0xFF = DVI),
+ *              d1 AVI VIC, d2 b0 = RGB input treated as full range (CSC scales it to limited)
  * Firmware without this op never writes 0xA1 into the response, so hosts detect support by
  * checking resp[0] == 0xA1 && resp[1] == page.
  */
@@ -326,6 +328,11 @@ static void hid_fill_status(uint8_t page) {
             d[3] = settings_get(SETTING_LOW_LATENCY);
             d[4] = settings_get(SETTING_PILLARBOX);
             d[5] = settings_flash_capacity();
+            break;
+        case 13u:
+            d[0] = hdmi_dbg_avi_q;
+            d[1] = hdmi_dbg_avi_vic;
+            d[2] = hdmirx_get_rgb_full_range();
             break;
         default:
             break;

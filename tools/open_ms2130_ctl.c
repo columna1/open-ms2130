@@ -35,6 +35,8 @@ typedef struct {
     uint8_t flags;
     uint16_t in_w, in_h;
     uint8_t colorspace;
+    /* protocol >= 7: AVI Q1:Q0 (0xFF = DVI), AVI VIC, RGB input treated as full range */
+    uint8_t avi_q, avi_vic, rgb_full;
     uint32_t frame_ticks;
     uint16_t clk_raw;
     uint32_t audio_rate;
@@ -276,12 +278,26 @@ static int read_status(status_t *s) {
         if ((r = read_page(11, d)) != 0) return r;
         s->git_hash = le32(d); s->git_count = le16(d + 4);
     }
+    if (s->proto >= 7) {
+        if ((r = read_page(13, d)) != 0) return r;
+        s->avi_q = d[0]; s->avi_vic = d[1]; s->rgb_full = d[2] & 1;
+    }
     return 0;
 }
 
 static const char *cs_name(uint8_t cs) {
     static const char *n[] = { "RGB", "YCbCr 4:2:2", "YCbCr 4:4:4", "YCbCr 4:2:0" };
     return cs < 4 ? n[cs] : "?";
+}
+
+/* "RGB full range (IT timing)" etc.; just the colour space before protocol 7 */
+static const char *cs_desc(const status_t *s) {
+    static char b[64];
+    if (s->proto < 7 || s->colorspace != 0) return cs_name(s->colorspace);
+    snprintf(b, sizeof(b), "RGB %s range (%s)", s->rgb_full ? "full" : "limited",
+             s->avi_q == 0xFF ? "DVI" : s->avi_q == 1 ? "AVI Q=limited" : s->avi_q == 2 ? "AVI Q=full"
+             : s->avi_vic > 1 ? "CE timing" : "IT timing");
+    return b;
 }
 
 static void frame_dims(uint8_t idx, unsigned *w, unsigned *h) {
@@ -351,7 +367,7 @@ static void print_status(const status_t *s) {
     frame_dims(s->frame_idx, &ow, &oh);
     if (s->flags & 0x01) {
         printf("HDMI input : %ux%u @ %.3f Hz, %s, TMDS %.2f MHz\n",
-               s->in_w, s->in_h, in_fps(s), cs_name(s->colorspace), tmds_mhz(s));
+               s->in_w, s->in_h, in_fps(s), cs_desc(s), tmds_mhz(s));
         printf("HDMI audio : %u Hz%s\n", s->audio_rate, s->audio_rate != 48000 ? " (ASRC -> 48000 Hz)" : "");
     } else {
         printf("HDMI input : NO SIGNAL (+5V %s, TMDS clock %s)\n",
@@ -401,14 +417,15 @@ static void print_json(const status_t *s) {
     frame_dims(s->frame_idx, &ow, &oh);
     printf("{\"proto\":%u,\"locked\":%s,\"plus5v\":%s,\"tmds_stable\":%s,"
            "\"input\":{\"width\":%u,\"height\":%u,\"fps\":%.4f,\"frame_ticks_24mhz\":%u,"
-           "\"colorspace\":\"%s\",\"tmds_mhz\":%.3f},"
+           "\"colorspace\":\"%s\",\"rgb_range\":\"%s\",\"avi_q\":%d,\"vic\":%u,\"tmds_mhz\":%.3f},"
            "\"audio\":{\"hdmi_rate\":%u,\"uac_streaming\":%s,\"uac_alt\":%u,\"muted\":%s},"
            "\"output\":{\"format\":\"%s\",\"width\":%u,\"height\":%u,\"fps\":%.3f,"
            "\"streaming\":%s,\"nosignal_screen\":%s,\"pillarbox\":%s},"
            "\"usb_superspeed\":%s,",
            s->proto, (s->flags & 1) ? "true" : "false", (s->flags & 2) ? "true" : "false",
            (s->flags & 4) ? "true" : "false", s->in_w, s->in_h, in_fps(s), s->frame_ticks,
-           cs_name(s->colorspace), tmds_mhz(s), s->audio_rate,
+           cs_name(s->colorspace), s->proto < 7 ? "unknown" : s->rgb_full ? "full" : "limited",
+           s->proto < 7 || s->avi_q == 0xFF ? -1 : (int)s->avi_q, s->avi_vic, tmds_mhz(s), s->audio_rate,
            (s->flags & 0x40) ? "true" : "false", s->audio_alt, s->audio_mute ? "true" : "false",
            s->fmt_idx == 2 ? "MJPEG" : "YUY2", ow, oh,
            s->interval_100ns ? 1e7 / s->interval_100ns : 0.0,
@@ -566,7 +583,7 @@ static void build_preset(const preset_t *pr, uint8_t e[256]) {
         *p++ = (uint8_t)(pr->vics[i] | (i == 0 && pr->native_vic ? 0x80 : 0));
     *p++ = 0x23; *p++ = 0x09; *p++ = 0x07; *p++ = 0x01;       /* Audio: 2ch LPCM 32/44.1/48 kHz 16-bit */
     *p++ = 0x83; *p++ = 0x01; *p++ = 0x00; *p++ = 0x00;       /* Speakers: FL/FR */
-    *p++ = 0xE2; *p++ = 0x00; *p++ = 0x0A;                    /* VCDB: IT + CE underscanned, RGB range not selectable */
+    *p++ = 0xE2; *p++ = 0x00; *p++ = 0x4A;                    /* VCDB: QS = 1 (RGB range via AVI Q), IT + CE underscanned */
     *p++ = 0x67; *p++ = 0x03; *p++ = 0x0C; *p++ = 0x00;       /* HDMI VSDB, OUI 00-0C-03 */
     *p++ = 0x10; *p++ = 0x00;                                 /* physical address 1.0.0.0 */
     *p++ = 0x00; *p++ = pr->max_tmds_5mhz;

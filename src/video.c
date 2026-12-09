@@ -164,7 +164,17 @@ void video_set_bcsh(int8_t brightness, uint8_t contrast, uint8_t saturation, int
     XREG(REG_VID_LATCH) = 0x01;
 }
 
-void video_set_input_colorspace(uint8_t cs) {
+/*
+ * Input CSC (0xF039). Bits 3:0 = 0x04 | mode select the RGB -> YCbCr matrix or a YCbCr
+ * passthrough. Measured on silicon with a Raspberry Pi 5 source (exact RGB patches):
+ *   bit 4 (0x10): RGB input is full range (0..255): scale to limited-range output
+ *                 (RGB 0 -> Y 16, 255 -> Y 234/235, chroma 16..240). Clear = the input is
+ *                 already limited (16..235) and only the matrix is applied, so full-range
+ *                 RGB came out as Y 0..255 with chroma clipped at 255.
+ *   bit 5 (0x20): BT.709 coefficients instead of BT.601 (kept clear: the output is BT.601,
+ *                 the JFIF convention every MJPEG decoder assumes, and what VS_COLORFORMAT says).
+ */
+void video_set_input_colorspace(uint8_t cs, uint8_t rgb_full_range) {
     uint8_t mode;
     if (cs == HDMI_CS_YCBCR444) {
         mode = 0x01u;
@@ -174,14 +184,15 @@ void video_set_input_colorspace(uint8_t cs) {
         mode = 0x03u;
     } else {
         mode = 0x00u; /* RGB -> YUY2 CSC active */
+        if (rgb_full_range) mode = 0x10u;
     }
 
-    if (mode == 0x00u) {
+    if ((mode & 0x0Fu) == 0x00u) {
         REG_VID_IN_FMT &= (uint8_t)~0x02u;
     } else {
         REG_VID_IN_FMT |= 0x02u;
     }
-    REG_VID_ROUTE9 = (uint8_t)((REG_VID_ROUTE9 & (uint8_t)~0x0Fu) | 0x04u | mode);
+    REG_VID_ROUTE9 = (uint8_t)((REG_VID_ROUTE9 & (uint8_t)~0x3Fu) | 0x04u | mode);
 }
 
 static __xdata uint8_t  aspect_pillarbox = 1;

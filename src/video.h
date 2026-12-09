@@ -34,8 +34,9 @@ void video_set_pillarbox(uint8_t enabled);
 void    video_set_low_latency(uint8_t enabled);
 uint8_t video_get_low_latency(void);
 
-/* Configure MS2130 input color-space converter (HDMI_CS_RGB / YCBCR422 / YCBCR444 / YCBCR420) */
-void video_set_input_colorspace(uint8_t cs);
+/* Configure MS2130 input color-space converter (HDMI_CS_RGB / YCBCR422 / YCBCR444 / YCBCR420);
+ * rgb_full_range = RGB input uses 0..255 (scaled to limited-range YCbCr output) */
+void video_set_input_colorspace(uint8_t cs, uint8_t rgb_full_range);
 
 /* Periodic watchdog: recover video-to-USB bridge if 0xF620 timing latch stalls */
 void video_watchdog_poll(void);

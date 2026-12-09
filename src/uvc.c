@@ -85,8 +85,8 @@
     2,                      /* 2 discrete intervals */ \
     0x0A, 0x8B, 0x02, 0x00, /* 60 fps */ \
     0x15, 0x16, 0x05, 0x00, /* 30 fps */ \
-    /* CS_INTERFACE: VS_COLORFORMAT (6 B; BT.709) */ \
-    6, 0x24, 0x0D, 1, 1, 1, \
+    /* CS_INTERFACE: VS_COLORFORMAT (6 B; BT.709 primaries/transfer, BT.601 matrix = the CSC's output) */ \
+    6, 0x24, 0x0D, 1, 1, 4, \
     /* CS_INTERFACE: VS_FORMAT_MJPEG #2 (4 frames) (11 B) */ \
     11, 0x24, 0x06, 2, 4, 0x01, 1, 0, 0, 0, 0, \
     /* CS_INTERFACE: VS_FRAME_MJPEG #1: 1920x1080 @ 60/50/30 fps (38 B) */ \
@@ -131,8 +131,8 @@
     2,                      /* 2 discrete intervals */ \
     0x0A, 0x8B, 0x02, 0x00, /* 60 fps */ \
     0x15, 0x16, 0x05, 0x00, /* 30 fps */ \
-    /* CS_INTERFACE: VS_COLORFORMAT (6 B; BT.709) */ \
-    6, 0x24, 0x0D, 1, 1, 1
+    /* CS_INTERFACE: VS_COLORFORMAT (6 B; BT.709 primaries/transfer, BT.601 matrix = the CSC's output) */ \
+    6, 0x24, 0x0D, 1, 1, 4
 
 #define UAC_COMMON_AC_AND_AS_HEAD \
     /* IAD: Audio Interface Collection (IF 2..3) (8 B) */ \
