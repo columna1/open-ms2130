@@ -359,6 +359,8 @@ static __xdata uint16_t match_v_max;
 static __xdata uint16_t match_v;
 static __xdata uint16_t match_h;
 
+static __xdata uint8_t  match_frc_drop;  /* input faster than output (2:1 harmonic) */
+
 static __xdata uint16_t match_cache_w = 0;
 static __xdata uint16_t match_cache_h = 0;
 static __xdata uint8_t  match_cache_120 = 0xFF;
@@ -375,6 +377,7 @@ static void video_compute_matched_timing(uint16_t width, uint16_t height, uint8_
 
     match_tmp = hdmirx_get_frame_ticks();
     if (match_tmp == 0uL) {
+        match_frc_drop = 0u;
         if (width == 1920u) {
             match_f006 = 0x02u; match_htot = 2370u; match_vtot = 1125u;
         } else if (width == 1280u && is_120hz) {
@@ -399,10 +402,12 @@ static void video_compute_matched_timing(uint16_t width, uint16_t height, uint8_
     match_cache_tin = match_tmp;
 
     /* Select exact 1:1, 2:1 (e.g. 60 Hz -> 720p120), or 1:2 (120 Hz -> 1080p60) harmonic */
+    match_frc_drop = 0u;
     if (is_120hz && match_tmp >= 350000uL) {
         match_tmp >>= 1;
     } else if (!is_120hz && match_tmp < 320000uL) {
         match_tmp <<= 1;
+        match_frc_drop = 1u;
     }
 
     /* 0xF006: 2 -> div 3 (160 MHz), 5 -> div 6 (80 MHz), 11 -> div 12 (40 MHz for 640x480) */
@@ -464,6 +469,18 @@ static void video_compute_matched_timing(uint16_t width, uint16_t height, uint8_
 static void video_bridge_reset(void);
 static void video_mjpeg_configure(uint16_t width, uint16_t height);
 
+/*
+ * 0xF58E bit 1: FRC drops input frames. Needed when the input runs faster than the output
+ * (120 Hz -> 1080p60): without it the double-buffer writer laps the reader and, depending on
+ * the phase at stream start, every output frame was torn between two input frames. It must
+ * stay clear otherwise: with it set, 60 Hz -> 720p120 repeated one frame forever.
+ * (Measured with a Pi 5 page-flipping a frame counter; bit 5 of stock's 0x22 had no effect.)
+ */
+static void video_apply_frc_drop(void) {
+    if (match_frc_drop) XREG(0xF58E) |= 0x02u;
+    else                XREG(0xF58E) &= (uint8_t)~0x02u;
+}
+
 void video_update_framerate(void) {
     uint8_t f006_changed;
     if (!video_streaming) return;
@@ -474,6 +491,7 @@ void video_update_framerate(void) {
         cur_f006 = match_f006;
         cur_htot = match_htot;
         cur_vtot = match_vtot;
+        video_apply_frc_drop();
         if (f006_changed) {
             video_apply_pixel_clock(cur_f006);
         }
@@ -511,6 +529,7 @@ static void video_timing_configure(uint16_t width, uint16_t height, uint8_t is_1
     cur_f006 = match_f006;
     cur_htot = match_htot;
     cur_vtot = match_vtot;
+    video_apply_frc_drop();
     video_apply_pixel_clock(cur_f006);
 
     /* Pre/post scaler, active windows (pillarbox/letterbox), & FRC stride */
