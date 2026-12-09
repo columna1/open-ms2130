@@ -437,6 +437,7 @@ static __xdata uint16_t match_htot;
 static __xdata uint16_t match_vtot;
 static __xdata uint32_t match_target_px;
 static __xdata uint32_t match_best_err;
+static __xdata uint32_t match_tol;
 static __xdata uint32_t match_prod;
 static __xdata uint32_t match_tmp;
 static __xdata uint32_t match_num;
@@ -473,7 +474,10 @@ static __xdata uint32_t match_cache_treq = 0;
  * (stock 1080p10 = 2133 x 1125 at 24 MHz), which also spreads a frame over its period
  * (lower USB burst rate). Never above 160 MHz (0xF006 = 2), at most 256 (0xF006 = 0xFF).
  * The (htot, vtot) search is a single-division incremental 2D scan (< 1 ms on the 8051),
- * cached; ~1-15 ppm from the target.
+ * cached. It takes the smallest vtot within ~30 ppm of the target (else the closest): the
+ * data of one frame leaves during its active lines, so extra vertical blanking raises the
+ * rate USB must sustain (720x480@60 needed 46.8 MB/s at vtot 542, 43.7 at 507; that
+ * matters at High-Speed, where ~41.5 MB/s modes were already dropping frames).
  */
 static void video_compute_matched_timing(uint16_t width, uint16_t height, uint8_t is_120hz) {
     uint8_t div;
@@ -526,6 +530,7 @@ static void video_compute_matched_timing(uint16_t width, uint16_t height, uint8_
     match_htot     = match_h_min;
     match_vtot     = match_v;
     match_best_err = 0xFFFFFFFFuL;
+    match_tol      = match_target_px >> 15;     /* ~30 ppm */
 
     /* Initial even h rounded UP at v_min (single 32-bit div + single 32-bit mul) */
     match_den = (uint32_t)match_v << 1;
@@ -555,6 +560,7 @@ static void video_compute_matched_timing(uint16_t width, uint16_t height, uint8_
             match_best_err = match_tmp;
             match_htot = match_h;
             match_vtot = match_v;
+            if (match_tmp <= match_tol) break;
         }
         match_v++;
         match_prod += (uint32_t)match_h;
@@ -969,6 +975,12 @@ __xdata uint8_t wd_dbg_pulse_cnt = 0u;  /* Phase-0 0xF12A pulses issued */
 __xdata uint8_t wd_dbg_rearm_cnt = 0u;  /* Phase-1 full EP7/0xF120 re-arms issued */
 __xdata uint8_t wd_dbg_vsync_cnt = 0u;  /* 0xF620 VSYNC-stall bridge resets issued */
 __xdata uint8_t wd_dbg_force = 0u;      /* 1 = force phase 0, 2 = force phase 1 on next tick */
+/* First VSYNC-stall since boot (or since wd_dbg_snap_n was written 0 over HID): watchdog
+ * ticks since the stream started, then 0xF006, 0xD156, 0xF58E, 0xF04C, 0xF050, 0xF007,
+ * 0xF04D, 0xF00B, 0xF00C and 0xF120..0xF137 as they were before the bridge reset. */
+__xdata uint8_t wd_dbg_snap_n = 0u;
+__xdata uint8_t wd_dbg_snap[34];
+static __xdata uint8_t wd_ticks = 0u;   /* watchdog ticks since the stream started (saturates) */
 
 static __xdata uint8_t  wd_grace = 0u;
 static __xdata uint8_t  wd_vs_div = 0u;
@@ -1023,6 +1035,7 @@ void video_watchdog_poll(void) {
         }
         return;
     }
+    if (wd_ticks != 0xFFu) wd_ticks++;
     if (wd_f12a_pulse) {
         wd_f12a_pulse = 0u;
         wd_stall_cnt = 0u;
@@ -1044,6 +1057,21 @@ void video_watchdog_poll(void) {
     wd_vs_div = 0u;
     if (XREG(REG_TG_LATCH_ADDR) & 0x01u) {
         wd_dbg_vsync_cnt++;
+        if (!wd_dbg_snap_n) {
+            uint8_t i;
+            wd_dbg_snap[0] = wd_ticks;
+            wd_dbg_snap[1] = XREG(0xF006);
+            wd_dbg_snap[2] = XREG(0xD156);
+            wd_dbg_snap[3] = XREG(0xF58E);
+            wd_dbg_snap[4] = XREG(0xF04C);
+            wd_dbg_snap[5] = XREG(0xF050);
+            wd_dbg_snap[6] = XREG(0xF007);
+            wd_dbg_snap[7] = XREG(0xF04D);
+            wd_dbg_snap[8] = XREG(0xF00B);
+            wd_dbg_snap[9] = XREG(0xF00C);
+            for (i = 0u; i < 24u; i++) wd_dbg_snap[10u + i] = XREG(0xF120u + i);
+            wd_dbg_snap_n = 1u;
+        }
         video_bridge_reset();
         delay_loops(500);
         XREG(0xF050) &= (uint8_t)~0x01;
@@ -1160,6 +1188,7 @@ void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval
     wd_good_cnt = 0u;
     wd_grace = (uint8_t)(10u + 2u * wd_frame_ticks); /* ~1 s at the ~10 Hz tick, + 2 frames */
     wd_vs_div = 0u;
+    wd_ticks = 0u;
     dwc3_ep_bulk_in_prepare_hw_ring();
 
     /* 5. The 0xF120 packetizer keeps its BUF0/BUF1 ping-pong position across
@@ -1169,10 +1198,14 @@ void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval
      *    (0xF136 == 0x000C) and BUF0 holding the previous frame's tail, the
      *    packetizer resumes in BUF1: starting DWC3 at TRB0 then sent stale data and
      *    wedged (0xF130 = 0, ~every other STREAMON) until a watchdog re-arm.
-     *    Start DWC3 on the half the packetizer will fill next instead. */
+     *    Start DWC3 on the half the packetizer will fill next instead.
+     *    BUF0 = 0x0000 (nothing stamped, e.g. after 1360x768 @15 or 640x480 @60) is not
+     *    "holding a tail": the packetizer fills BUF0 next. Reading it as one started DWC3 on
+     *    TRB1, and every following lower-rate stream began with a 4-byte error frame
+     *    and a VSYNC-stall bridge reset (10/10 for @15 -> @8 at High-Speed). */
     pkt_fill0 = (uint16_t)XREG(0xF134) | ((uint16_t)XREG(0xF135) << 8);
     pkt_fill1 = (uint16_t)XREG(0xF136) | ((uint16_t)XREG(0xF137) << 8);
-    vid_dbg_start_trb = (pkt_fill1 == 0x000Cu && pkt_fill0 != 0x000Cu) ? 1u : 0u;
+    vid_dbg_start_trb = (pkt_fill1 == 0x000Cu && pkt_fill0 > 0x000Cu) ? 1u : 0u;
     vid_dbg_start_cnt[vid_dbg_start_trb]++;
 
     video_streaming = 1u;
