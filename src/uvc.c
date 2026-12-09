@@ -490,3 +490,11 @@ void uvc_on_video_stall(void) {
         }
     }
 }
+
+uint8_t uvc_is_streaming(void) {
+    return stream_active;
+}
+
+uint8_t uvc_get_pillarbox(void) {
+    return pu_pillarbox;
+}

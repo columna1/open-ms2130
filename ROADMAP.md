@@ -43,13 +43,19 @@ Planned features, compatibility work, and improvements over stock MS2130 firmwar
   - Keep single-buffer low-latency (~34 ms) as the default, with a runtime toggle (HID / UVC Extension Unit) to switch to double-buffer FRC for guaranteed tear-free recording.
 - [ ] **Persistent Settings in Unused SPI Flash**
   - Store user preferences (default latency mode, custom EDID, BCSH defaults) in a dedicated high SPI flash sector so settings persist across unplugs without recompiling.
-- [ ] **Live HDMI Signal Telemetry & Companion CLI (`open-ms2130-ctl`)**
-  - Expose detected HDMI resolution, refresh rate, TMDS clock, color space, and audio sample rate over HID, paired with a small cross-platform CLI for telemetry, EDID switching, and configuration.
-- [ ] **Unique USB Serial Numbers from SPI Flash UID (Multi-Card Support)**
+- [x] **Live HDMI Signal Telemetry & Companion CLI (`open-ms2130-ctl`)**
+  - Read-only HID status op `0xA1` exposes HDMI lock/+5V/TMDS clock, input resolution, exact refresh rate (`0xE160`), AVI color space, detected audio sample rate, committed UVC mode, USB link speed, and flash UID; `tools/open_ms2130_ctl.c` (`make ctl`) prints it as text, JSON, or a live `watch` view, including live USB bandwidth (exact YUY2 rate, measured MJPEG frame sizes from the encoder's `0xF829` counter, and link utilization). EDID switching and configuration commands will land in the same CLI with the items below.
+- [x] **Unique USB Serial Numbers from SPI Flash UID (Multi-Card Support)**
   - Read the SPI NOR flash factory 64-bit Unique ID (`JEDEC 0x4B`) at boot to populate the USB serial string descriptor, so plugging in multiple MS2130 sticks gives each card a distinct persistent ID for OBS and Linux `udev` rules.
 - [ ] **Built-In Hardware Test-Pattern Generator Mode**
   - Expose the MS2130's hardware test patterns (`0xF6EA`: color bars, grayscale ramp, solid black) via HID to turn any stick into an instant 1080p60/720p120 calibration source.
 - [ ] **Integer Scaling & Center-Crop Presets**
   - Use the hardware pre/post scalers and active windows to offer crisp integer scaling or border-crop presets for letterboxed retro/handheld sources.
+- [ ] **Soft Reboot / USB Re-Enumeration over HID**
+  - A HID command that soft-disconnects (`DCTL` Run/Stop = 0) and restarts the firmware, or drops into the mask ROM loader, so a flash → test cycle no longer needs a physical replug. Needs research into how the mask ROM reloads code RAM from SPI.
+- [ ] **UVC Extension Unit Mirror of Telemetry & Settings**
+  - Expose the `0xA1` status pages (and later the latency-mode / EDID preset switches) as a UVC Extension Unit, so `v4l2-ctl`/`uvcdynctrl`, OBS plugins, and Windows apps can read them through the video driver without claiming the HID interface.
+- [ ] **Viewer On-Screen Signal Info (llmon)**
+  - Show the telemetry (input mode, refresh rate, colour space, audio rate, NO SIGNAL reason) as a toggleable overlay in the low-latency viewer.
 - [ ] **GitHub Actions CI**
   - Automated SDCC build and `tools/pack_fw.py --verify` check on every push and pull request.

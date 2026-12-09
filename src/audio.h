@@ -22,5 +22,7 @@ void    audio_on_xfer_complete(void);
 void    audio_on_xfer_not_ready(uint16_t cur_uframe);
 void    audio_set_mute(uint8_t muted);
 uint8_t audio_get_mute(void);
+uint32_t audio_get_rate(void);     /* detected HDMI ACR sample rate (Hz) fed to the ASRC */
+uint8_t audio_is_streaming(void);  /* 1 while the 0xF100 / EP 5 Isoch IN stream is armed */
 
 #endif /* AUDIO_H */

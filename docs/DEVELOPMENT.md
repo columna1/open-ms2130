@@ -51,6 +51,18 @@ Always inspect `build/open_ms2130.mem` after significant changes:
 
 Because Interface 4 stays active even while video/audio are streaming (or stalled!), you can read and write any XDATA register (`0xB5`/`0xB6`) or 8051 SFR (`0xC5`/`0xC6`) in real time to isolate faults before touching firmware code.
 
+### Signal Telemetry (`open-ms2130-ctl`)
+`make ctl` builds `build/open-ms2130-ctl` (needs libusb-1.0). It uses the read-only `0xA1` status op (see [registers.md](registers.md)), so it is safe while streaming and needs no `.map` file:
+```bash
+build/open-ms2130-ctl            # HDMI input mode/fps/colorspace/TMDS clock, audio rate, UVC output, USB speed, flash UID
+build/open-ms2130-ctl watch 500  # refresh every 500 ms (clamped to >= 100 ms; don't hammer EP0)
+build/open-ms2130-ctl json       # one JSON object, for scripts / viewers
+build/open-ms2130-ctl list       # all sticks with their serials;  -s <serial> selects one
+build/open-ms2130-ctl flash      # live JEDEC ID + 0x4B Unique ID over the read-only 0xDA SPI op
+```
+Bandwidth: output fps comes from the live timing generator (`480 MHz / (0xF006+1) / (htot × vtot)`, so it shows the real cadence even when a 30 fps mode was committed), YUY2 frames are `w × h × 2`, and MJPEG frame sizes come from the encoder's `0xF829` counter, sampled at 10 Hz (average/peak over ~1 s). Bytes include the 12-byte UVC header per 30 KB payload.
+Check it first when "llmon shows the wrong thing": it tells you whether the firmware thinks HDMI is locked, what it measured, and what the host committed.
+
 ### Key Live-Debug Registers
 
 | Subsystem | Registers | Healthy Live State | What to Check When Broken |

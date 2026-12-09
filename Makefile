@@ -30,7 +30,13 @@ verify: build/open_ms2130.bin
 flash: build/open_ms2130.bin
 	$(MS213X_FLASH) -w $<
 
+# Host-side telemetry CLI (needs libusb-1.0 development files)
+ctl: build/open-ms2130-ctl
+
+build/open-ms2130-ctl: tools/open_ms2130_ctl.c | build
+	$(CC) -O2 -Wall -Wextra $< -o $@ $$(pkg-config --cflags --libs libusb-1.0)
+
 clean:
 	rm -rf build
 
-.PHONY: all verify flash clean
+.PHONY: all verify flash ctl clean

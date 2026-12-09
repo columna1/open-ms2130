@@ -66,5 +66,7 @@ void uvc_on_hdmi_locked(void);
 void uvc_on_hdmi_unlocked(void);
 void uvc_on_ep7_cmd_complete(void);
 void uvc_on_video_stall(void);
+uint8_t uvc_is_streaming(void);
+uint8_t uvc_get_pillarbox(void);
 
 #endif /* UVC_H */

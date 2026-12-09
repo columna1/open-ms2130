@@ -20,6 +20,7 @@
 #define SPI_CMD_READ_SR     0x05u
 #define SPI_CMD_WRITE_EN    0x06u
 #define SPI_CMD_CHIP_ERASE  0xC7u
+#define SPI_CMD_READ_UID    0x4Bu
 #define SPI_SR_WIP          0x01u
 
 static uint8_t spi_xfer(uint8_t out) {
@@ -106,4 +107,68 @@ void spi_flash_chip_erase(void) {
     spi_xfer(SPI_CMD_CHIP_ERASE);
     SPI_CS = 1;
     spi_wait_busy();
+}
+
+/*
+ * The mask ROM may leave the flash in quad/dual "continuous read" (XIP) mode, in which the
+ * first byte of the next CS cycle is taken as address/mode bits instead of an opcode. Clock
+ * 0xFF bytes in one CS cycle to drop out of it (Winbond/GigaDevice/XMC "mode bit reset").
+ */
+static void spi_mode_reset(void) {
+    SPI_CS = 0;
+    for (uint8_t i = 0; i < 8u; i++) {
+        spi_xfer(0xFF);
+    }
+    SPI_CS = 1;
+}
+
+/*
+ * Read-only raw SPI transaction for debugging (HID 0xDA): sends out[0..nout-1], clocks `skip`
+ * bytes, then reads nin bytes. Only allowlisted ID/status/SFDP opcodes are accepted.
+ */
+uint8_t spi_flash_raw_read(const __xdata uint8_t *out, uint8_t nout, uint8_t skip,
+                           __xdata uint8_t *in, uint8_t nin) {
+    uint8_t op = out[0];
+    if (nout == 0u || nout > 5u) return 0u;
+    if (op != 0x9Fu && op != 0x4Bu && op != 0x5Au && op != 0x90u && op != 0x05u
+        && op != 0x35u && op != 0x15u && op != 0xABu && op != 0xFFu) {
+        return 0u;
+    }
+    SPICFG &= 0x3F;
+    SPI_CS = 0;
+    for (uint8_t i = 0; i < nout; i++) spi_xfer(out[i]);
+    while (skip--) spi_xfer(0xFF);
+    for (uint8_t i = 0; i < nin; i++) in[i] = spi_xfer(0xFF);
+    SPI_CS = 1;
+    return 1u;
+}
+
+/*
+ * Read the factory-programmed 64-bit Unique ID (0x4B + 4 dummy bytes; Winbond W25Q,
+ * GigaDevice GD25Q, XMC, Puya and most 25-series parts return at least 8 UID bytes here).
+ * Returns 0 if the part answered all-0x00 or all-0xFF (no UID support / not wired).
+ */
+static uint8_t spi_read_uid_once(__xdata uint8_t *uid8) {
+    uint8_t and_v = 0xFFu;
+    uint8_t or_v = 0x00u;
+    SPI_CS = 0;
+    spi_xfer(SPI_CMD_READ_UID);
+    for (uint8_t i = 0; i < 4u; i++) {
+        spi_xfer(0xFF);
+    }
+    for (uint8_t i = 0; i < 8u; i++) {
+        uint8_t v = spi_xfer(0xFF);
+        uid8[i] = v;
+        and_v &= v;
+        or_v |= v;
+    }
+    SPI_CS = 1;
+    return (and_v != 0xFFu && or_v != 0x00u) ? 1u : 0u;
+}
+
+uint8_t spi_flash_read_uid(__xdata uint8_t *uid8) {
+    SPICFG &= 0x3F;
+    spi_mode_reset();
+    if (spi_read_uid_once(uid8)) return 1u;
+    return spi_read_uid_once(uid8);
 }

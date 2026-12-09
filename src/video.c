@@ -971,3 +971,55 @@ void video_stream_stop(void) {
     video_bridge_reset(); /* Flush video-to-USB bridge FIFO */
     dwc3_ep_bulk_in_stop(DWC3_EP_BULK_IN_NUM);
 }
+
+/* --- MJPEG bitrate telemetry (sampled at ~10 Hz from hdmirx_poll) --- */
+
+#define JPEG_STATS_WINDOW 10u /* samples per average/peak window (~1 s) */
+
+static __xdata uint32_t js_last;
+static __xdata uint32_t js_sum;
+static __xdata uint32_t js_win_max;
+static __xdata uint32_t js_avg;
+static __xdata uint32_t js_peak;
+static __xdata uint8_t  js_n;
+
+static uint32_t jpeg_read_frame_size(void) {
+    static __xdata uint32_t a;
+    static __xdata uint32_t b;
+    uint8_t tries = 3u;
+    /* The encoder updates the 3 bytes once per frame; re-read to avoid a torn value */
+    do {
+        a = (uint32_t)XREG(REG_JPEG_FRAME_SIZE) | ((uint32_t)XREG(REG_JPEG_FRAME_SIZE + 1u) << 8)
+          | ((uint32_t)XREG(REG_JPEG_FRAME_SIZE + 2u) << 16);
+        b = (uint32_t)XREG(REG_JPEG_FRAME_SIZE) | ((uint32_t)XREG(REG_JPEG_FRAME_SIZE + 1u) << 8)
+          | ((uint32_t)XREG(REG_JPEG_FRAME_SIZE + 2u) << 16);
+    } while (a != b && --tries);
+    return b;
+}
+
+void video_stats_poll(void) {
+    if (!video_streaming || !cur_is_mjpeg) {
+        js_last = 0uL; js_sum = 0uL; js_win_max = 0uL; js_avg = 0uL; js_peak = 0uL; js_n = 0u;
+        return;
+    }
+    js_last = jpeg_read_frame_size();
+    js_sum += js_last;
+    if (js_last > js_win_max) js_win_max = js_last;
+    if (++js_n >= JPEG_STATS_WINDOW) {
+        js_avg = js_sum / JPEG_STATS_WINDOW;
+        js_peak = js_win_max;
+        js_sum = 0uL;
+        js_win_max = 0uL;
+        js_n = 0u;
+    }
+    if (js_avg == 0uL) js_avg = js_last; /* first window not complete yet */
+    if (js_peak < js_last) js_peak = js_last;
+}
+
+uint32_t video_get_jpeg_last(void) { return js_last; }
+uint32_t video_get_jpeg_avg(void)  { return js_avg; }
+uint32_t video_get_jpeg_peak(void) { return js_peak; }
+uint8_t  video_get_pclk_div(void)  { return cur_f006; }
+uint16_t video_get_htot(void)      { return cur_htot; }
+uint16_t video_get_vtot(void)      { return cur_vtot; }
+uint8_t  video_is_live(void)       { return video_streaming; }

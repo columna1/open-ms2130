@@ -277,3 +277,11 @@ void audio_set_mute(uint8_t muted) {
 uint8_t audio_get_mute(void) {
     return audio_muted;
 }
+
+uint32_t audio_get_rate(void) {
+    return audio_last_rate;
+}
+
+uint8_t audio_is_streaming(void) {
+    return audio_streaming;
+}

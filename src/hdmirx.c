@@ -235,6 +235,9 @@ static __xdata uint8_t  hdmi_last_band = 0xFF;
 static __xdata uint32_t hdmi_frame_ticks = 0;
 static __xdata uint32_t hdmi_cand_ticks = 0;
 static __xdata uint8_t  hdmi_ticks_stable = 0;
+static __xdata uint8_t  hdmi_has_5v = 0;      /* telemetry: last polled +5V detect */
+static __xdata uint8_t  hdmi_clk_stable = 0;  /* telemetry: last polled CKM stable bit */
+static __xdata uint16_t hdmi_clk_rate = 0;    /* telemetry: last polled CKM TMDS rate (raw) */
 
 static uint32_t hdmirx_read_frame_ticks(void) {
     uint32_t t = dwc_hdmi_read32(HDMI_MD_FRAME_TICKS);
@@ -372,12 +375,16 @@ void hdmirx_poll(void) {
 
     /* Check video-to-USB bridge & audio Isoch EP watchdogs */
     video_watchdog_poll();
+    video_stats_poll();
     audio_watchdog_poll();
 
     has_5v   = (uint8_t)((dwc_hdmi_read32(HDMI_SETUP_CTRL) >> 24) & 0x0FuL);
     ckm      = dwc_hdmi_read32(HDMI_CKM_RESULT);
     stable   = (uint8_t)((ckm >> 17) & 1u);
     clk_rate = (uint16_t)(ckm & 0xFFFFu);
+    hdmi_has_5v     = has_5v ? 1u : 0u;
+    hdmi_clk_stable = stable;
+    hdmi_clk_rate   = clk_rate;
 
     if (has_5v && stable && clk_rate > 800u) {
         uint8_t band = hdmirx_clk_band(clk_rate);
@@ -464,4 +471,16 @@ uint32_t hdmirx_get_frame_ticks(void) {
     if (!hdmi_locked) return 0uL;
     if (hdmi_frame_ticks != 0uL) return hdmi_frame_ticks;
     return hdmirx_read_frame_ticks();
+}
+
+uint8_t hdmirx_has_5v(void) {
+    return hdmi_has_5v;
+}
+
+uint8_t hdmirx_clk_is_stable(void) {
+    return hdmi_clk_stable;
+}
+
+uint16_t hdmirx_get_clk_raw(void) {
+    return hdmi_clk_rate;
 }

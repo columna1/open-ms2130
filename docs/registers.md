@@ -103,9 +103,10 @@ Autonomously streams UVC-headered 30 KB Bulk payloads from `0xF6xx` directly int
 * `0xF060`–`0xF065`: HDMI RX / DDC wrapper — `0xF062` bit 7 = CPU EDID RAM access (`0xF900`–`0xF9FF`), `0xF063` bit 3 (`0x08`) = HPD high
 
 ## Hardware Baseline MJPEG Encoder (`0xF800`–`0xF827`)
-Autonomously encodes baseline YUV 4:2:2 (16×8 MCU) JPEG frames with full `SOI`/`DQT`/`SOF0`/`DHT`/`SOS`/`EOI` framing directly into the `0xF12x` UVC Bulk packetizer at **0% 8051 CPU usage**. Registers `0xF800`–`0xF827` are **write-only** (read back `0x00`). Width must be a multiple of 16 and height a multiple of 8.
+Autonomously encodes baseline YUV 4:2:2 (16×8 MCU) JPEG frames with full `SOI`/`DQT`/`SOF0`/`DHT`/`SOS`/`EOI` framing directly into the `0xF12x` UVC Bulk packetizer at **0% 8051 CPU usage**. Configuration registers `0xF800`–`0xF827` are treated as write-only (read-back is unreliable); see `0xF829` for the readable frame-size counter. Width must be a multiple of 16 and height a multiple of 8.
 * `0xF820` (`REG_JPEG_RST`): Soft reset — write `0x02`, wait ≥ 8 NOPs, write `0x00`, then `0x01` to release (hold `0x02` when idle / YUY2).
 * `0xF800`–`0xF803` (`REG_JPEG_CTRL`): 32-bit BE run control — write `00 00 00 00` to halt before programming, `00 00 00 01` to start encoding.
+* `0xF829`–`0xF82B` (`REG_JPEG_FRAME_SIZE`): **readable** 24-bit LE byte size of the last encoded JPEG frame — matches the host's V4L2 `bytesused` exactly (verified: 10/12 random samples equal a captured frame's size during 1080p60). Unlike the configuration registers this range reads back live.
 * `0xF826` (`REG_JPEG_QTAB_ADDR`) & `0xF827` (`REG_JPEG_QTAB_DATA`): Quantization table port — write `0xF826 = 0x00`, then write **128 bytes** sequentially to `0xF827` (64-byte Luma Q-table + 64-byte Chroma Q-table in ITU-T T.81 zig-zag order; hardware emits `DQT` markers and table IDs `0x00`/`0x01` automatically).
 * `0xF804`–`0xF805`: Frame height (**big-endian**).
 * `0xF806`–`0xF809`: Encoder mode/header flags (`0x01, 0xE2, 0x00, 0x00`).
@@ -181,3 +182,20 @@ All `0xE000`–`0xEFFF` registers are 32-bit little-endian (writes commit on byt
 | `0xFE` | Set | SPI flash chip erase |
 | `0xD5` | Set+Get | *open-ms2130 debug, read-only:* DWC3 core register `D5 <hi> <lo>` → response `[D5, hi, lo, b0, b1, b2, b3]` (32-bit LE) |
 | `0xD9` | Set+Get | *open-ms2130 debug, read-only:* DWC3 SRAM word `D9 <hi> <lo>` (e.g. TRB rings `0xF830`/`0xF860`, event buffer `0xFA00`) → same layout as `0xD5` |
+| `0xA1` | Set+Get | *open-ms2130 telemetry, read-only:* `A1 <page>` → response `[A1, page, d0..d5]` (LE). Older firmware never answers with `A1` in byte 0, which is how hosts detect support. Pages below. |
+
+| `0xDA` | Set+Get | *open-ms2130 debug, read-only:* raw SPI transaction `DA <nout 1..4> <o0..o3> <skip>` → response `[DA, 7 bytes read after skip dummy bytes]`; only ID/status/SFDP opcodes (`9F 4B 5A 90 05 35 15 AB FF`) are accepted, anything else answers `[00 …]` |
+
+`0xA1` status pages (read by `tools/open_ms2130_ctl.c`, protocol version 2):
+
+| Page | Contents |
+| :--- | :--- |
+| `0` signal | `d0` flags: b0 HDMI locked, b1 +5V present, b2 TMDS clock stable (`0xE09C` bit 17), b3 UVC streaming, b4 NO SIGNAL screen active, b5 USB SuperSpeed, b6 UAC streaming, b7 pillarbox. `d1..2` input width, `d3..4` input height (0 when not locked), `d5` AVI colorspace (`0` RGB, `1` 4:2:2, `2` 4:4:4, `3` 4:2:0) |
+| `1` timing | `d0..3` input frame period in 24 MHz ticks (`0xE160`, `0` = unknown; fps = 24e6 / ticks), `d4..5` raw `0xE09C` TMDS rate (TMDS kHz = raw × 375 / 64) |
+| `2` audio | `d0..3` detected HDMI ACR sample rate (Hz), `d4` UAC mute, `d5` UAC alt setting |
+| `3` output | `d0` UVC format index (`1` YUY2, `2` MJPEG), `d1` frame index (`1` 1080p, `2` 720p, `3` 1024×768, `4` 640×480), `d2..5` frame interval (100 ns) |
+| `4` info | `d0` protocol version, `d1` page count, `d2` SPI flash UID valid |
+| `7` mjpeg | `d0..2` last sampled encoded frame size, `d3..5` mean of the last ~1 s of 10 Hz samples (bytes, 24-bit; `0` unless the live hardware MJPEG path is streaming) — *protocol ≥ 2* |
+| `8` out timing | `d0` live `0xF006` divider, `d1..2` htot, `d3..4` vtot, `d5` b0 = hardware path live; output fps = 480 MHz / (div + 1) / (htot × vtot) — *protocol ≥ 2* |
+| `9` mjpeg peak | `d0..2` largest sampled frame size in the last ~1 s window — *protocol ≥ 2* |
+| `5`/`6` uid | SPI flash 64-bit Unique ID bytes `0..5` / `6..7` (also the USB iSerial, as 16 hex chars) |

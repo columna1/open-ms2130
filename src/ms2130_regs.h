@@ -213,6 +213,7 @@ __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
 #define REG_JPEG_HEIGHT_LE      0xF823u  /* 16-bit LE SOF0 height */
 #define REG_JPEG_QTAB_ADDR      0xF826u  /* Quantization table write index (auto-inc) */
 #define REG_JPEG_QTAB_DATA      0xF827u  /* Quantization table data port (128 bytes) */
+#define REG_JPEG_FRAME_SIZE     0xF829u  /* 24-bit LE byte size of the last encoded JPEG (read-only, = UVC bytesused) */
 
 /* MS2130 Hardware Audio Resampler (ASRC) & DDC EDID RAM */
 #define REG_ASRC_CTRL           0xF841u  /* bit 0 = enable, bit 3 = bypass */

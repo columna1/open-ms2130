@@ -27,4 +27,10 @@ uint8_t hdmirx_get_colorspace(void);
 /* Returns measured HDMI input frame period in 24 MHz ticks (0 if unavailable) */
 uint32_t hdmirx_get_frame_ticks(void);
 
+/* Telemetry (values from the last ~10 Hz poll): +5V present, CKM clock stable, and the
+ * raw CKM TMDS rate count (TMDS clock kHz = raw * 375 / 64) */
+uint8_t  hdmirx_has_5v(void);
+uint8_t  hdmirx_clk_is_stable(void);
+uint16_t hdmirx_get_clk_raw(void);
+
 #endif /* HDMIRX_H */

@@ -36,4 +36,14 @@ void video_set_input_colorspace(uint8_t cs);
 /* Periodic watchdog: recover video-to-USB bridge if 0xF620 timing latch stalls */
 void video_watchdog_poll(void);
 
+/* ~10 Hz telemetry sampler for the hardware MJPEG frame size (0xF829) */
+void     video_stats_poll(void);
+uint32_t video_get_jpeg_last(void);  /* last sampled encoded frame size (bytes), 0 if not live MJPEG */
+uint32_t video_get_jpeg_avg(void);   /* mean of the last ~1 s of samples */
+uint32_t video_get_jpeg_peak(void);  /* largest sample in the last ~1 s window */
+uint8_t  video_get_pclk_div(void);   /* live 0xF006 (pixel clock = 480 MHz / (div + 1)) */
+uint16_t video_get_htot(void);       /* live output timing totals: fps = pclk / (htot * vtot) */
+uint16_t video_get_vtot(void);
+uint8_t  video_is_live(void);        /* 1 while the hardware 0xF120 path is streaming */
+
 #endif /* VIDEO_H */

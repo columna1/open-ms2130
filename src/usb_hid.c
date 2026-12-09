@@ -5,6 +5,9 @@
 #include "spi_flash.h"
 #include "uvc.h"
 #include "audio.h"
+#include "hdmirx.h"
+#include "nosig.h"
+#include "video.h"
 
 /*
  * USB 2.0/3.0 EP0 control engine, DWC3 event dispatcher, and HID flash/register server.
@@ -55,12 +58,14 @@
 #define HID_REQ_SET_IDLE        0x0Au
 #define HID_REQ_SET_PROTOCOL    0x0Bu
 
+#define HID_OP_STATUS           0xA1u  /* open-ms2130 telemetry: A1 page -> resp = A1 page d0..d5 (see docs) */
 #define HID_OP_READ_XDATA       0xB5u
 #define HID_OP_WRITE_XDATA      0xB6u
 #define HID_OP_READ_SFR         0xC5u
 #define HID_OP_WRITE_SFR        0xC6u
 #define HID_OP_DBG_DWC3_REG     0xD5u  /* open-ms2130 debug: D5 hi lo -> resp[3..6] = DWC3 reg (LE) */
 #define HID_OP_DBG_DWC3_MEM     0xD9u  /* open-ms2130 debug: D9 hi lo -> resp[3..6] = DWC3 SRAM word (LE) */
+#define HID_OP_DBG_SPI          0xDAu  /* open-ms2130 debug: DA nout o0..o3 skip -> resp[1..7] = 7 bytes read (read-only opcodes) */
 #define HID_OP_DBG_CODE         0xDCu  /* open-ms2130 debug: DC hi lo -> resp[3..7] = 5 CODE bytes (MOVC) */
 #define HID_OP_FLASH_READ       0xF7u
 #define HID_OP_FLASH_WRITE      0xF8u
@@ -127,6 +132,7 @@ static const __code uint8_t desc_str2[24] = {
     24, 0x03,
     'o',0,'p',0,'e',0,'n',0,'-',0,'m',0,'s',0,'2',0,'1',0,'3',0,'0',0
 };
+/* Fallback serial when the SPI flash has no readable Unique ID */
 static const __code uint8_t desc_str3[18] = {
     18, 0x03,
     '0',0,'0',0,'0',0,'0',0,'0',0,'0',0,'0',0,'1',0
@@ -138,6 +144,11 @@ static __xdata uint8_t flash_page_buf[SPI_PAGE_SIZE];
 static __xdata uint8_t hid_resp_buf[8];
 static __xdata uint8_t hid_cmd_buf[8];
 static __xdata uint8_t uvc_ctrl_buf[UVC_PROBE_LEN];
+/* Serial string descriptor built at boot from the SPI flash 64-bit UID (16 hex chars) */
+#define DESC_STR3_UID_LEN 34u
+static __xdata uint8_t flash_uid[8];
+static __xdata uint8_t flash_uid_valid;
+static __xdata uint8_t desc_str3_uid[DESC_STR3_UID_LEN];
 static __xdata uint32_t flash_write_addr = 0;
 static __xdata uint16_t flash_write_len = 0;
 static __xdata uint16_t flash_write_pos = 0;
@@ -176,6 +187,132 @@ static __xdata uint8_t ep5_start_pending = 0;
 static __xdata uint16_t ep5_pending_uframe = 0;
 static __xdata uint8_t setup_pkt[8];
 
+#define HID_STATUS_PROTO_VER    2u
+#define HID_STATUS_NUM_PAGES    10u
+
+static void put_le16(__xdata uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static void put_le24(__xdata uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+}
+
+static void put_le32(__xdata uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+/*
+ * Live signal telemetry, one 6-byte page per SET/GET_REPORT pair (all values LE):
+ *   0 signal : d0 flags (b0 HDMI locked, b1 +5V, b2 TMDS clk stable, b3 UVC streaming,
+ *              b4 NO SIGNAL screen active, b5 USB SuperSpeed, b6 UAC streaming,
+ *              b7 aspect pillarbox), d1..2 input width, d3..4 input height, d5 AVI colorspace
+ *   1 timing : d0..3 input frame period (24 MHz ticks, 0 = unknown), d4..5 raw CKM TMDS rate
+ *   2 audio  : d0..3 detected HDMI sample rate (Hz), d4 UAC mute, d5 UAC alt setting
+ *   3 output : d0 UVC format index (1 YUY2, 2 MJPEG), d1 frame index, d2..5 interval (100 ns)
+ *   4 info   : d0 protocol version, d1 page count, d2 flash UID valid
+ *   5 uid lo : d0..5 = UID bytes 0..5;  6 uid hi : d0..1 = UID bytes 6..7
+ *   7 mjpeg  : d0..2 last encoded frame size, d3..5 ~1 s average (bytes, 0 unless live MJPEG)
+ *   8 otiming: d0 0xF006 pixel clock divider, d1..2 htot, d3..4 vtot, d5 b0 hardware path live
+ *   9 mjpeg  : d0..2 largest encoded frame size in the last ~1 s
+ * Firmware without this op never writes 0xA1 into the response, so hosts detect support by
+ * checking resp[0] == 0xA1 && resp[1] == page.
+ */
+static void hid_fill_status(uint8_t page) {
+    __xdata uint8_t *d = &hid_resp_buf[2];
+    uint8_t i;
+    uint16_t w = 0u, h = 0u;
+
+    hid_resp_buf[0] = HID_OP_STATUS;
+    hid_resp_buf[1] = page;
+    for (i = 0; i < 6u; i++) d[i] = 0u;
+
+    switch (page) {
+        case 0u:
+            i = 0u;
+            if (hdmirx_is_locked())    i |= 0x01u;
+            if (hdmirx_has_5v())       i |= 0x02u;
+            if (hdmirx_clk_is_stable()) i |= 0x04u;
+            if (uvc_is_streaming())    i |= 0x08u;
+            if (nosig_is_active())     i |= 0x10u;
+            if (usb_is_ss)             i |= 0x20u;
+            if (audio_is_streaming())  i |= 0x40u;
+            if (uvc_get_pillarbox())   i |= 0x80u;
+            d[0] = i;
+            if (hdmirx_get_input_size(&w, &h)) {
+                put_le16(&d[1], w);
+                put_le16(&d[3], h);
+            }
+            d[5] = hdmirx_get_colorspace();
+            break;
+        case 1u:
+            put_le32(&d[0], hdmirx_get_frame_ticks());
+            put_le16(&d[4], hdmirx_get_clk_raw());
+            break;
+        case 2u:
+            put_le32(&d[0], audio_get_rate());
+            d[4] = audio_get_mute();
+            d[5] = audio_alt;
+            break;
+        case 3u:
+            d[0] = uvc_state.format_index;
+            d[1] = uvc_state.frame_index;
+            put_le32(&d[2], uvc_state.frame_interval);
+            break;
+        case 4u:
+            d[0] = HID_STATUS_PROTO_VER;
+            d[1] = HID_STATUS_NUM_PAGES;
+            d[2] = flash_uid_valid;
+            break;
+        case 5u:
+            for (i = 0; i < 6u; i++) d[i] = flash_uid[i];
+            break;
+        case 6u:
+            d[0] = flash_uid[6];
+            d[1] = flash_uid[7];
+            break;
+        case 7u:
+            put_le24(&d[0], video_get_jpeg_last());
+            put_le24(&d[3], video_get_jpeg_avg());
+            break;
+        case 8u:
+            d[0] = video_get_pclk_div();
+            put_le16(&d[1], video_get_htot());
+            put_le16(&d[3], video_get_vtot());
+            d[5] = video_is_live();
+            break;
+        case 9u:
+            put_le24(&d[0], video_get_jpeg_peak());
+            break;
+        default:
+            break;
+    }
+}
+
+static void build_serial_from_uid(void) {
+    static const __code char hex[] = "0123456789ABCDEF";
+    flash_uid_valid = spi_flash_read_uid(flash_uid);
+    if (!flash_uid_valid) {
+        for (uint8_t i = 0; i < 8u; i++) flash_uid[i] = 0u;
+        return;
+    }
+    desc_str3_uid[0] = DESC_STR3_UID_LEN;
+    desc_str3_uid[1] = USB_DT_STRING;
+    for (uint8_t i = 0; i < 8u; i++) {
+        uint8_t o = (uint8_t)(2u + i * 4u);
+        desc_str3_uid[o + 0u] = (uint8_t)hex[flash_uid[i] >> 4];
+        desc_str3_uid[o + 1u] = 0u;
+        desc_str3_uid[o + 2u] = (uint8_t)hex[flash_uid[i] & 0x0Fu];
+        desc_str3_uid[o + 3u] = 0u;
+    }
+}
+
 static uint8_t read_sfr_by_addr(uint8_t addr) {
     switch (addr) {
         case 0xA0: return P2;
@@ -205,6 +342,10 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
     uint16_t len;
 
     switch (op) {
+        case HID_OP_STATUS: /* Telemetry: A1 page -> resp[0..7] */
+            hid_fill_status(cmd[1]);
+            break;
+
         case HID_OP_READ_XDATA: /* Read XDATA: B5 hi lo -> resp[3] */
             addr16 = ((uint16_t)cmd[1] << 8) | cmd[2];
             hid_resp_buf[0] = HID_OP_READ_XDATA;
@@ -248,6 +389,14 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
             hid_resp_buf[2] = cmd[2];
             for (uint8_t i = 0; i < 5u; i++) {
                 hid_resp_buf[3u + i] = ((const __code uint8_t *)0)[(uint16_t)(addr16 + i)];
+            }
+            break;
+
+        case HID_OP_DBG_SPI: /* Read-only debug: raw SPI ID/status/SFDP transaction */
+            hid_resp_buf[0] = op;
+            if (!spi_flash_raw_read(&cmd[2], cmd[1] > 4u ? 0u : cmd[1], cmd[6], &hid_resp_buf[1], 7u)) {
+                for (uint8_t i = 1; i < 8u; i++) hid_resp_buf[i] = 0u;
+                hid_resp_buf[0] = 0u; /* rejected */
             }
             break;
 
@@ -361,7 +510,10 @@ static void ep0_handle_setup(void) {
                     if (didx == 0)      ep0_send_code(desc_str0, sizeof(desc_str0), wLen);
                     else if (didx == 1) ep0_send_code(desc_str1, sizeof(desc_str1), wLen);
                     else if (didx == 2) ep0_send_code(desc_str2, sizeof(desc_str2), wLen);
-                    else if (didx == 3) ep0_send_code(desc_str3, sizeof(desc_str3), wLen);
+                    else if (didx == 3) {
+                        if (flash_uid_valid) ep0_send_xdata(desc_str3_uid, DESC_STR3_UID_LEN, wLen);
+                        else                 ep0_send_code(desc_str3, sizeof(desc_str3), wLen);
+                    }
                     else goto stall;
                     return;
                 } else if (dtype == USB_DT_HID_REPORT) {
@@ -688,6 +840,7 @@ void usb_hid_init(void) {
     audio_alt = 0u;
     usb_is_ss = 0;
     usb_config_val = 0;
+    build_serial_from_uid(); /* before dwc3_core_init(): the host reads iSerial during enumeration */
     uvc_init();
     dwc3_core_init();
 }
