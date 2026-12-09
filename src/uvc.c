@@ -391,13 +391,13 @@ void uvc_stream_start(void) {
     is_mjpeg = (uvc_state.format_index == 2u) ? 1u : 0u;
     stream_active = 1u;
     switch_to_nosig = 0u;
-    /* MJPEG always uses the hardware pipeline (encodes built-in color bars when unlocked);
-     * YUY2 uses the pre-rendered DWC3 SRAM animated NO SIGNAL screen when unlocked. */
-    if (hdmirx_is_locked() || is_mjpeg) {
+    /* Live HDMI uses the hardware pipeline; when unlocked, both YUY2 and MJPEG stream the
+     * CPU-composed animated NO SIGNAL screen from DWC3 SRAM (see nosig.c). */
+    if (hdmirx_is_locked()) {
         nosig_invalidate_sram();
         video_stream_start(w, h, uvc_state.frame_interval, is_mjpeg);
     } else {
-        nosig_stream_start(w, h);
+        nosig_stream_start(w, h, is_mjpeg, uvc_state.frame_interval);
     }
 }
 
@@ -419,14 +419,14 @@ void uvc_stream_on_xfer_complete(void) {
         if (nosig_on_xfer_complete()) {
             /* Clean EOF handover from NO SIGNAL -> live HDMI hardware DMA */
             uvc_get_frame_dims(uvc_state.frame_index, &w, &h);
-            if (hdmirx_is_locked() || is_mjpeg) {
+            if (hdmirx_is_locked()) {
                 nosig_invalidate_sram();
                 video_stream_start(w, h, uvc_state.frame_interval, is_mjpeg);
             } else {
-                nosig_stream_start(w, h);
+                nosig_stream_start(w, h, is_mjpeg, uvc_state.frame_interval);
             }
         }
-    } else if (hdmirx_is_locked() || is_mjpeg) {
+    } else if (hdmirx_is_locked()) {
         /* Unexpected XFERCOMPLETE on infinite HW ring (e.g. ZLP race on live restart):
          * re-arm 0xF120 + EP 7 circular TRB ring immediately. */
         uvc_get_frame_dims(uvc_state.frame_index, &w, &h);
@@ -443,8 +443,6 @@ void uvc_on_hdmi_locked(void) {
 
 void uvc_on_hdmi_unlocked(void) {
     if (!stream_active) return;
-    /* In MJPEG mode, keep hardware encoder running (REG_PAT_EN shows color bars cleanly) */
-    if (uvc_state.format_index == 2u) return;
     if (!nosig_is_active()) {
         /* Stop hardware 0xF120 DMA & wait for DEPENDXFER EPCMDCMPLT, then launch NO SIGNAL */
         switch_to_nosig = 1u;
@@ -453,7 +451,7 @@ void uvc_on_hdmi_unlocked(void) {
             uint16_t w, h;
             uvc_get_frame_dims(uvc_state.frame_index, &w, &h);
             switch_to_nosig = 0u;
-            nosig_stream_start(w, h);
+            nosig_stream_start(w, h, (uvc_state.format_index == 2u) ? 1u : 0u, uvc_state.frame_interval);
         }
     }
 }
@@ -464,11 +462,11 @@ void uvc_on_ep7_cmd_complete(void) {
         uint8_t is_mjpeg = (uvc_state.format_index == 2u) ? 1u : 0u;
         uvc_get_frame_dims(uvc_state.frame_index, &w, &h);
         switch_to_nosig = 0u;
-        if (hdmirx_is_locked() || is_mjpeg) {
+        if (hdmirx_is_locked()) {
             nosig_invalidate_sram();
             video_stream_start(w, h, uvc_state.frame_interval, is_mjpeg);
         } else {
-            nosig_stream_start(w, h);
+            nosig_stream_start(w, h, is_mjpeg, uvc_state.frame_interval);
         }
     }
 }
@@ -485,6 +483,10 @@ void uvc_on_video_stall(void) {
         uint8_t is_mjpeg = (uvc_state.format_index == 2u) ? 1u : 0u;
         uvc_get_frame_dims(uvc_state.frame_index, &w, &h);
         switch_to_nosig = 0u;
-        video_stream_start(w, h, uvc_state.frame_interval, is_mjpeg);
+        if (hdmirx_is_locked()) {
+            video_stream_start(w, h, uvc_state.frame_interval, is_mjpeg);
+        } else {
+            nosig_stream_start(w, h, is_mjpeg, uvc_state.frame_interval);
+        }
     }
 }

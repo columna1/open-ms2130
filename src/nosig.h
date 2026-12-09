@@ -18,7 +18,8 @@
 
 void    nosig_init(void);
 void    nosig_invalidate_sram(void);
-void    nosig_stream_start(uint16_t width, uint16_t height);
+void    nosig_stream_start(uint16_t width, uint16_t height, uint8_t is_mjpeg, uint32_t frame_interval_100ns);
+void    nosig_poll(void);
 void    nosig_stream_stop(void);
 void    nosig_request_hdmi_handover(void);
 uint8_t nosig_is_active(void);

@@ -5,6 +5,7 @@
 #include "video.h"
 #include "audio.h"
 #include "hdmirx.h"
+#include "nosig.h"
 
 /*
  * open-ms2130 open-source MS2130 USB 3.0 HDMI capture firmware.
@@ -91,5 +92,6 @@ void main(void) {
     for (;;) {
         usb_hid_poll();
         hdmirx_poll();
+        nosig_poll();
     }
 }

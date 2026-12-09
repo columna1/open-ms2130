@@ -11,7 +11,7 @@ Open-source 8051 C firmware and hardware register reference for MacroSilicon / U
 - **USB UAC 1.0 HDMI Audio**: 48 kHz 16-bit stereo LPCM Isochronous IN streaming on EP `0x82` (IF 2 Audio Control with Master Mute + IF 3 Audio Streaming Alt 0/1) via the `0xF100`–`0xF109` hardware audio packetizer and automatic HDMI ACR (`N`/`CTS`) sample-rate detection + hardware ASRC (`0xF841`–`0xF847`), running simultaneously with 1080p60/720p120 video at **0% 8051 CPU usage**.
 - **Live HDMI RX Capture & Animated `NO SIGNAL` Screen**:
   - Open-source 256-byte EDID (`640×480`, `480p`, `576p`, `800×600`, `1024×768`, `720p60/120`, `1280×800`, `1280×1024`, `1440×900`, `1600×900`, `1080p24/30/50/60`, `2560×1440@60`, `3840×2160@30`), Synopsys DWC HDMI RX + multi-band Gen3 TMDS PHY lock, live HDMI AVI InfoFrame color-space auto-CSC (`RGB` / `YCbCr 4:4:4` / `4:2:2` / `4:2:0` + DVI fallback), and clean hot-unplug/replug recovery.
-  - Firmware-rendered **`NO SIGNAL`** screen with a subtle animated status indicator stored in DWC3 SRAM whenever HDMI is disconnected (switches seamlessly to/from live HDMI hardware DMA on exact frame boundaries).
+  - Firmware-rendered **`NO SIGNAL`** screen with a subtle animated status indicator streamed from DWC3 SRAM whenever HDMI is disconnected, in both YUY2 and MJPEG (the MJPEG frame is a CPU-composed DC-only baseline JPEG with one restart interval per MCU row, ~17 KB at 1080p, paced to the committed frame rate). Switches seamlessly to/from live HDMI hardware DMA on exact frame boundaries.
 - **Supported UVC Modes & Hardware Scaling**:
   - **YUY2**: `1920×1080` @ `60`/`50`/`30` fps (248 MB/s), `1280×720` @ `120`/`60`/`50`/`30` fps, `1024×768` @ `60`/`30` fps, and `640×480` @ `60`/`30` fps
   - **Hardware MJPEG**: `1920×1080` @ `60`/`50`/`30` fps (~12–15 MB/s — USB 2.0 High-Speed friendly), `1280×720` @ `60`/`50`/`30` fps, `1024×768` @ `60`/`30` fps, and `640×480` @ `60`/`30` fps
@@ -58,7 +58,8 @@ Unplug and replug the stick to boot the new firmware.
 - `src/usb_hid.c` / `.h` — USB 3.0/2.0 enumeration, EP0 control engine, HID flasher/register server
 - `src/uvc.c` / `.h` — UVC 1.10 / UAC 1.0 descriptors, `VS_PROBE`/`VS_COMMIT`, live ↔ no-signal switching
 - `src/video.c` / `.h` — PLL2/VPLL, SDRAM auto-calibration & single-buffer FRC, hardware scaler, timing generator, `0xF12x` packetizer
-- `src/nosig.c` / `.h` — Pre-rendered DWC3 SRAM **`NO SIGNAL`** screen with animated live indicator & clean EOF handover to hardware DMA
+- `src/nosig.c` / `.h` — Pre-rendered DWC3 SRAM **`NO SIGNAL`** screen (YUY2 rows and composed MJPEG) with animated live indicator & clean EOF handover to hardware DMA
+- `tools/nosig_jpeg.py` — Byte-exact reference model of the MJPEG `NO SIGNAL` encoder (`python3 tools/nosig_jpeg.py 1920 1080 0 out.jpg`)
 - `src/audio.c` / `.h` — HDMI RX audio extraction, ACR sample-rate detection, `0xF84x` hardware ASRC & `0xF10x` Isoch IN audio packetizer
 - `src/hdmirx.c` / `.h` — Open-source EDID, Synopsys DWC HDMI RX, Gen3 TMDS PHY I2C lock & hot-plug detection
 - `src/ms2130_regs.h` — MS2130 SFR & XDATA register definitions
