@@ -83,12 +83,20 @@ The header is programmed after the data, so a torn save leaves no valid header a
 ## Hardware Audio-to-USB Packetizer (`0xF100`–`0xF109`), I2S Bridge (`0xF0A0`–`0xF0B6`) & ASRC (`0xF841`–`0xF847`)
 Autonomously streams 48 kHz 16-bit stereo PCM (192 B / 1 ms) from HDMI RX to DWC3 Isoch IN EP `0x82` with **0% 8051 CPU usage**:
 * `0xF0B0`–`0xF0B6`: Audio FIFO / I2S bridge (`F0B1|=0xF3, F0B2=0x0F, F0B3=0x00, F0B4=0xFF, F0B5=0x1F, F0B6=0xDF, F0B1&=~0x02, F0B0|=0x01`)
-* `0xF0A0`–`0xF0A5`: Audio I2S receiver/formatter (`0x09, 0x80, 0x08, 0xFF, 0x08, 0x00`)
+* `0xF0A0`–`0xF0A5`: Audio I2S receiver/formatter (`0x09, 0x80, 0x08, 0xFF, 0x08, 0x00`). `0xF0A2` bit 3 must stay set (`0x04`/`0x10` = silent)
+* `0xF0A3`: **output gain**, linear: out = in × `val` / 256, `0xFF` ≈ unity, `0x00` = silent (measured: `0x80` → −6.02 dB, `0x01` → −48.2 dB). Attenuation only. UAC Volume (0 to −40 dB) and UAC Mute use it
 * `0xF00D |= 0x04`, `0xF061 |= 0x40`, `0xF098 |= 0x11`, `0xF084..0xF086 = 0x40, 0x71, 0x02`: Audio clocks & HDMI→USB routing
 * `0xE240` bit 0 & `0xFC3B` bit 0: HDMI RX audio FIFO reset pulse (`E240|=1, FC3B&=~1` → 2 ms → `E240&=~1, FC3B|=1`)
-* `0xE260` bits 10:1 (`0x07FE`): HDMI audio mute (`0` = unmuted, `0x07FE` = muted)
+* `0xE260` bits 10:1 (`0x07FE`): called "mute", but **does not silence the UAC path** (audio passes unchanged with `0xE260 = 0x7FF`). Still pulsed around the FIFO reset; UAC Mute is `0xF0A3 = 0`
+* `0xE25C` (16-bit): RX audio FIFO fill, `0x100` ±2 in steady state at 32/44.1/48 kHz; `>= 0x1F0` = overflowed (FIFO reset)
+* `0xE27C`: RX audio FIFO status: `0x06` healthy, `0x00` no audio, `0x1D` wedged (bits 4:3 = over/underflow latched, bit 0 empty)
+* `0xE364` (`PDEC_AUD_STS`): bit 7 = audio sample packets arriving (`0x81` while the source plays, `0x01` when it doesn't)
 * `0xE390` (`CTS`, 20-bit) & `0xE394` (`N`, 20-bit): HDMI Audio Clock Regeneration parameters (`fs = TMDS_Hz * N / (128 * CTS)`)
-* `0xF841`–`0xF847`: Hardware audio resampler (ASRC) — `0xF842..0xF844` = 24-bit input rate in Hz (e.g. `48000 = 0x00BB80`), `0xF845..0xF847` = `192000` (`0x02EE00`), `0xF841` bit 0 = enable / bit 3 = bypass
+* `0xF841`–`0xF847`: Hardware audio resampler (ASRC) — `0xF842..0xF844` = 24-bit input rate in Hz (e.g. `48000 = 0x00BB80`), `0xF845..0xF847` = `192000` (`0x02EE00`), `0xF841` bit 0 = enable / bit 3 = bypass (stock programs it the same way: in = nominal rate, out = `0x02EE00`, bypass only when in == out)
+  * It is not a plain ratio: scaling both fields ×4 breaks it (wrong pitch, garbage). At 48 kHz it tracks the source vs USB clock offset (~30 ppm with a Pi 5) by stepping the output phase by 0.25 sample (spurs at about −52 dBc, median SNR 76 dB for a −18 dBFS tone, no slips). Bypass at 48 kHz is clean (79.5 dB) but drops or repeats a sample every ~0.5 s instead.
+  * 32/44.1 kHz conversion is close to zero-order hold: a 1 kHz tone at 44.1 kHz gets an image at 48000 − 43100 = 4.9 kHz at −37 dBc (32 kHz: 17 kHz at −34 dBc), SNR ~31–34 dB. Pitch is exact. None of the spare bits of `0xF840`/`0xF841` and none of `0xF848`–`0xF84F` changed this.
+  * **88.2–192 kHz don't work**: the RX FIFO wedges (`0xE27C = 0x1D`, fill 0, samples still arriving) and stays wedged after the source goes back to ≤ 48 kHz. FIFO reset, DMI soft resets (`0xE800` bit 15, `0xE808` bits 0–9), mute, ASRC and `0xF0B0` toggles, the PHY PLL reset (`0xFC00`) and stock's `0xF063` bit 4 pulse don't clear it. Re-running the RX PHY CDR init (PHY I2C `0x08`/`0x31`/`0x51`/`0x71` writes) does, without disturbing a running 1080p60 stream. `audio_poll_rate()` does that automatically (≤ 48 kHz, wedged for 0.5 s, at most every 3 s). The EDIDs only offer 32/44.1/48 kHz, as stock does.
+  * Stock firmware also polls `0xFC16` and pulses `0xF063` bit 4 when it isn't `7` for 10 polls (code `0x1453` in `25ce_b559`). Under open-ms2130 `0xFC16` reads `3` when healthy, so this isn't mirrored.
 * `0xF100`: Audio packetizer control (`0x00` = stop/reset, `0x05` = enable Isoch IN packetizer)
 * `0xF102`–`0xF103`: Ping-pong base (`0xF000` LE), `0xF104`–`0xF105`: total size (`0x0400` LE), `0xF106`–`0xF107`: packet length (`0x00C0` = 192 B LE), `0xF108`–`0xF109`: TRB ring base (`0xF860` LE)
 
@@ -232,7 +240,7 @@ The interface is a standard HID interface (23-byte vendor report descriptor, one
 
 | `0xA3` | Set+Get | *open-ms2130 live EDID (protocol ≥ 6):* every answer starts `[A3, sub]`. `A3 00` info → `d2` live source (`0` built-in, `1` uploaded since boot, `2` saved one loaded at boot), `d3` saved EDID present (`0xFF` = no flash store), `d4` HPD pulse in progress, `d5` last result, `d6` applies since boot. `A3 01 <off> <b0..b4>` stages up to 5 bytes at `off` in a 256-byte XDATA buffer. `A3 04 <off>` reads 5 staged bytes, `A3 02 <off>` reads 5 bytes of the live EDID RAM (`[A3, sub, off, b0..b4]`). `A3 03 <flags>` applies the staged EDID (`flags` b0 = built-in instead, b1 = also save as the boot EDID, or with b0 clear the saved one): it checks the header and extension count (≤ 1), recomputes both checksums, rewrites `0xF900`, and pulses HPD low for ~600 ms without blocking → `d2` result (`0` ok, `1` no flash store, `2` flash write failed, `4` not a valid EDID), `d3` live source, `d4` saved. Saving erases a 4 KB sector, so allow a few hundred ms |
 
-`0xA1` status pages (read by `tools/open_ms2130_ctl.c`, protocol version 6):
+`0xA1` status pages (read by `tools/open_ms2130_ctl.c`, protocol version 8):
 
 | Page | Contents |
 | :--- | :--- |
@@ -243,6 +251,7 @@ The interface is a standard HID interface (23-byte vendor report descriptor, one
 | `4` info | `d0` protocol version, `d1` page count, `d2` SPI flash UID valid, `d3` settings (b0 = low-latency single-buffer FRC), `d4` build (b0 = git tree dirty at build time, b1 = git ID valid) — *`d3`/`d4` protocol ≥ 4*. `d5` EDID (*protocol ≥ 6*): b0..1 live source (as `A3 00` `d2`), b2 saved EDID present, b3 HPD pulse in progress |
 | `13` range | RGB quantization (*protocol ≥ 7*): `d0` AVI Q1:Q0 (`0` default, `1` limited, `2` full, `0xFF` = DVI, no AVI InfoFrame), `d1` AVI VIC, `d2` b0 = RGB input treated as full range (the CSC scales it to limited, `0xF039` bit 4) |
 | `12` store | Persistent settings store (*protocol ≥ 5*): `d0` state (`0` disabled: flash < 128 KB or JEDEC ID unreadable, `1` empty: built-in defaults, `2` a record was loaded), `d1..2` records used of 256 in the current sector, `d3` saved low-latency, `d4` saved pillarbox (`0xFF` = not saved), `d5` JEDEC capacity byte (log2 bytes, `0x14` = 1 MB) |
+| `14` audio2 | (*protocol ≥ 8*) `d0..1` UAC volume (int16, 1/256 dB, `0` to `-40*256`), `d2` live `0xF0A3` gain, `d3` health (b0 RX audio FIFO wedged, b1 HDMI rate > 48 kHz = unsupported), `d4` FIFO wedge recoveries, `d5` raw `0xE27C` |
 | `11` build | `d0..3` first 8 hex digits of the git commit as a LE u32 (`6bff1cea` → `EA 1C FF 6B`), `d4..5` git commit count. `tools/gen_version.py` writes the same values to `build/fw_version.h`, which `ms2130_reg vidstat <build>` compares against — *protocol ≥ 4* |
 | `7` mjpeg | `d0..2` last sampled encoded frame size, `d3..5` mean of the last ~1 s of 10 Hz samples (bytes, 24-bit; `0` unless the live hardware MJPEG path is streaming) — *protocol ≥ 2* |
 | `8` out timing | `d0` live `0xF006` divider, `d1..2` htot, `d3..4` vtot, `d5` b0 = hardware path live; output fps = 480 MHz / (div + 1) / (htot × vtot) — *protocol ≥ 2* |

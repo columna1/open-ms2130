@@ -23,7 +23,7 @@ Real captures through the stick (Raspberry Pi 5 source, test chart):
 
 ## Hardware-Verified Capabilities
 - **USB 3.0 SuperSpeed & USB 2.0 High-Speed UVC 1.10 (`345f:2130`)**: Both uncompressed **YUY2** and hardware-encoded **MJPEG** (`0xF800`–`0xF827`, baseline YUV 4:2:2, ITU-T T.81 Q=75) Bulk streaming on EP `0x83` via the MS2130 hardware video packetizer (`0xF120`–`0xF12F`) and Synopsys DWC3 circular 3-TRB DMA ring (**0% 8051 CPU usage** during live video streaming).
-- **USB UAC 1.0 HDMI Audio**: 48 kHz 16-bit stereo LPCM Isochronous IN streaming on EP `0x82` (IF 2 Audio Control with Master Mute + IF 3 Audio Streaming Alt 0/1) via the `0xF100`–`0xF109` hardware audio packetizer and automatic HDMI ACR (`N`/`CTS`) sample-rate detection + hardware ASRC (`0xF841`–`0xF847`), running simultaneously with 1080p60/720p120 video at **0% 8051 CPU usage**.
+- **USB UAC 1.0 HDMI Audio**: 48 kHz 16-bit stereo LPCM Isochronous IN streaming on EP `0x82` (IF 2 Audio Control with Master Mute and Volume, 0 to −40 dB on a hardware gain stage; IF 3 Audio Streaming Alt 0/1) via the `0xF100`–`0xF109` hardware audio packetizer and automatic HDMI ACR (`N`/`CTS`) sample-rate detection + hardware ASRC (`0xF841`–`0xF847`), running simultaneously with 1080p60/720p120 video at **0% 8051 CPU usage**.
 - **Live HDMI RX Capture & Animated `NO SIGNAL` Screen**:
   - Open-source 256-byte EDID (`640×480`, `480p`, `576p`, `800×600`, `1024×768`, `720p60/120`, `1280×800`, `1280×1024`, `1440×900`, `1600×900`, `1080p24/30/50/60`, `2560×1440@60`, `3840×2160@30`), Synopsys DWC HDMI RX + multi-band Gen3 TMDS PHY lock, live HDMI AVI InfoFrame color-space auto-CSC (`RGB` / `YCbCr 4:4:4` / `4:2:2` / `4:2:0` + DVI fallback), and clean hot-unplug/replug recovery.
   - Firmware-rendered **`NO SIGNAL`** screen with a subtle animated status indicator streamed from DWC3 SRAM whenever HDMI is disconnected, in both YUY2 and MJPEG (the MJPEG frame is a CPU-composed DC-only baseline JPEG with one restart interval per MCU row, ~17 KB at 1080p, paced to the committed frame rate). Switches seamlessly to/from live HDMI hardware DMA on exact frame boundaries.
@@ -44,7 +44,7 @@ Real captures through the stick (Raspberry Pi 5 source, test chart):
 ## Supported Hardware & Current Scope
 - **Tested on:** MS2130 USB 3.0 HDMI capture sticks (standard 25-series SPI NOR flash, USB 3.0 SuperSpeed & USB 2.0 High-Speed).
 - **Not yet tested on:** MS2130S / MS2131 / MS2131S variants (different loop-through/GPIO wiring — back up flash first before experimenting).
-- **Current scope:** Uncompressed YUY2 and hardware-encoded MJPEG output (`1920×1080`, `1280×720`, `1024×768`, `640×480`, scaling HDMI inputs from `640×480` up to `3840×2160@30`) and 48 kHz 16-bit stereo PCM audio (other HDMI sample rates are resampled to 48 kHz by the hardware ASRC). Idle power gating is in (132 → 100 mA idle); further improvements are planned — see [ROADMAP.md](ROADMAP.md).
+- **Current scope:** Uncompressed YUY2 and hardware-encoded MJPEG output (`1920×1080`, `1280×720`, `1024×768`, `640×480`, scaling HDMI inputs from `640×480` up to `3840×2160@30`) and 48 kHz 16-bit stereo PCM audio (32 and 44.1 kHz HDMI audio is resampled to 48 kHz by the hardware ASRC at the correct pitch, but with audible-quality limits (~−35 dBc images); 88.2–192 kHz is not supported, and the EDIDs only advertise 32/44.1/48 kHz). Idle power gating is in (132 → 100 mA idle); further improvements are planned — see [ROADMAP.md](ROADMAP.md).
 
 ## Toolchain
 Install **SDCC** (Small Device C Compiler) and Python 3:

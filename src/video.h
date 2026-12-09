@@ -53,6 +53,7 @@ uint32_t video_get_jpeg_peak(void);  /* largest sample in the last ~1 s window *
 uint8_t  video_get_pclk_div(void);   /* live 0xF006 (pixel clock = 480 MHz / (div + 1)) */
 uint16_t video_get_htot(void);       /* live output timing totals: fps = pclk / (htot * vtot) */
 uint16_t video_get_vtot(void);
-uint8_t  video_is_live(void);        /* 1 while the hardware 0xF120 path is streaming */
+uint8_t  video_is_live(void);
+uint8_t  video_is_gated(void);       /* 1 while the idle power gating has the pipeline off */        /* 1 while the hardware 0xF120 path is streaming */
 
 #endif /* VIDEO_H */

@@ -14,7 +14,9 @@
 void    audio_init(void);
 void    audio_on_hdmi_lock(void);
 void    audio_on_hdmi_unlock(void);
-void    audio_poll_rate(void);
+/* ~10 Hz while locked. Returns 1 when the HDMI RX audio FIFO is wedged and the caller
+ * should re-run the RX PHY CDR init followed by audio_on_hdmi_lock(). */
+uint8_t audio_poll_rate(void);
 void    audio_watchdog_poll(void);
 void    audio_stream_start(uint16_t cur_uframe);
 void    audio_stream_stop(void);
@@ -22,6 +24,15 @@ void    audio_on_xfer_complete(void);
 void    audio_on_xfer_not_ready(uint16_t cur_uframe);
 void    audio_set_mute(uint8_t muted);
 uint8_t audio_get_mute(void);
+/* UAC Feature Unit volume in 1/256 dB (UAC 1.0 format), AUDIO_VOL_MIN..0, 1 dB steps */
+#define AUDIO_VOL_MIN   (-40 * 256)
+#define AUDIO_VOL_RES   256
+void    audio_set_volume(int16_t vol);
+int16_t audio_get_volume(void);
+uint8_t audio_get_gain(void);      /* live 0xF0A3 hardware gain */
+uint8_t audio_get_health(void);    /* b0 RX FIFO wedged, b1 HDMI rate > 48 kHz (unsupported) */
+uint8_t audio_get_fifo_sts(void);  /* raw 0xE27C */
+extern __xdata uint8_t aud_dbg_recovers;
 uint32_t audio_get_rate(void);     /* detected HDMI ACR sample rate (Hz) fed to the ASRC */
 uint8_t audio_is_streaming(void);  /* 1 while the 0xF100 / EP 5 Isoch IN stream is armed */
 

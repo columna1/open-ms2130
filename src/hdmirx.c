@@ -221,6 +221,19 @@ static uint8_t hdmirx_clk_band(uint16_t clk_rate) {
     return 2u;
 }
 
+/* Synopsys Gen3 PHY MPLL + CH0/1/2 CDR & EQ init. Also the only known way to un-wedge the
+ * RX audio FIFO after an 88.2..192 kHz stream (see audio_poll_rate()). */
+static void hdmirx_phy_cdr_init(void) {
+    dwc_phy_i2c_write_rst(0x08u, 0x0020u);
+    dwc_phy_i2c_write_rst(0x31u, 0x001Fu);
+    dwc_phy_i2c_write_rst(0x51u, 0x001Fu);
+    dwc_phy_i2c_write_rst(0x71u, 0x001Fu);
+    dwc_phy_i2c_mod(0x32u, 0x0007u, 0x0004u);
+    dwc_phy_i2c_mod(0x52u, 0x0007u, 0x0004u);
+    dwc_phy_i2c_mod(0x72u, 0x0007u, 0x0004u);
+    delay_ms_approx(20u);
+}
+
 static void hdmirx_phy_tmds_lock(uint8_t band) {
     uint8_t fc05 = (band == 0u) ? 0x04u : ((band == 1u) ? 0x05u : 0x06u);
     uint8_t fc08 = (band == 0u) ? 0x40u : ((band == 1u) ? 0x80u : 0x00u);
@@ -246,14 +259,7 @@ static void hdmirx_phy_tmds_lock(uint8_t band) {
     XREG(0xFC10)  = 0x01;
 
     /* 2. Enable Synopsys Gen3 PHY MPLL + CH0/1/2 CDR & EQ */
-    dwc_phy_i2c_write_rst(0x08u, 0x0020u);
-    dwc_phy_i2c_write_rst(0x31u, 0x001Fu);
-    dwc_phy_i2c_write_rst(0x51u, 0x001Fu);
-    dwc_phy_i2c_write_rst(0x71u, 0x001Fu);
-    dwc_phy_i2c_mod(0x32u, 0x0007u, 0x0004u);
-    dwc_phy_i2c_mod(0x52u, 0x0007u, 0x0004u);
-    dwc_phy_i2c_mod(0x72u, 0x0007u, 0x0004u);
-    delay_ms_approx(20u);
+    hdmirx_phy_cdr_init();
 
     /* 3. Unmute HDMI/DVI live video, ensure HDMI_MISC_CTRL bit 31 is clear,
      *    & pulse DMI soft reset (HDMI_DMI_DISABLE_IF bit 15) */
@@ -503,15 +509,26 @@ void hdmirx_poll(void) {
                 hdmi_last_h = ih;
                 video_update_scaler();
                 audio_on_hdmi_lock();
-            } else if (XREG(REG_IN_ACTIVE_PX_H) < 0x02u) {
-                /* Video active pixel count (0xF618) not locked yet -> re-pulse DMI reset */
-                dwc_hdmi_write32(HDMI_DMI_DISABLE_IF, HDMI_DMI_RESET);
-                delay_ms_approx(2u);
-                dwc_hdmi_write32(HDMI_DMI_DISABLE_IF, HDMI_DMI_RUN);
             } else {
-                hdmirx_update_colorspace(0u);
-                hdmirx_poll_framerate(0u);
-                audio_poll_rate();
+                /* 0xF618 reads 0x0001 while the pipeline is gated if no stream has run since
+                 * boot, so only trust it ungated. Before, the gated-from-boot case re-pulsed
+                 * the DMI forever and never got to the polls below: no audio rate tracking
+                 * (44.1 kHz played at the 48 kHz ratio), no FIFO overflow recovery (silent
+                 * UAC) and no AVI updates until the first video stream. */
+                if (!video_is_gated() && XREG(REG_IN_ACTIVE_PX_H) < 0x02u) {
+                    /* Video active pixel count (0xF618) not locked yet -> re-pulse DMI reset */
+                    dwc_hdmi_write32(HDMI_DMI_DISABLE_IF, HDMI_DMI_RESET);
+                    delay_ms_approx(2u);
+                    dwc_hdmi_write32(HDMI_DMI_DISABLE_IF, HDMI_DMI_RUN);
+                } else {
+                    hdmirx_update_colorspace(0u);
+                    hdmirx_poll_framerate(0u);
+                }
+                /* Audio doesn't depend on the video DMI */
+                if (audio_poll_rate()) {
+                    hdmirx_phy_cdr_init();
+                    audio_on_hdmi_lock();
+                }
             }
         }
     } else {

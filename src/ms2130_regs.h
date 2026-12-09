@@ -117,7 +117,9 @@ __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
 #define HDMI_VM_CFG_CH2         0xE174u
 #define HDMI_AUD_FIFO_CTRL      0xE240u  /* bit 0 = audio FIFO soft reset */
 #define HDMI_AUD_SAO_CTRL       0xE258u
-#define HDMI_AUD_MUTE_CTRL      0xE260u  /* bits 10:1 (0x07FE) = audio mute */
+#define HDMI_AUD_FIFO_FILL      0xE25Cu  /* 16-bit fill level: ~0x100 while healthy, >= 0x1F0 = overflowed */
+#define HDMI_AUD_MUTE_CTRL      0xE260u  /* bits 10:1 (0x07FE) "mute": does NOT silence the UAC path */
+#define HDMI_AUD_FIFO_STS       0xE27Cu  /* 0x06 healthy, 0x00 no audio; bits 4:3 = under/overflow (0x1D wedged) */
 #define HDMI_PHY_I2C_CTRL       0xE2C0u
 #define HDMI_PHY_I2C_ADDR       0xE2C8u
 #define HDMI_PHY_I2C_DATAI      0xE2CCu
@@ -125,6 +127,7 @@ __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
 #define HDMI_PHY_I2C_OP         0xE2D4u  /* 1 = WR_OPERATION, 2 = RD_OPERATION */
 #define HDMI_MD_HCTRL1          0xE330u
 #define HDMI_MD_VCTRL           0xE33Cu
+#define HDMI_PDEC_AUD_STS       0xE364u  /* bit 7 = audio sample packets arriving */
 #define HDMI_PDEC_ACR_CTS       0xE390u  /* 20-bit ACR CTS */
 #define HDMI_PDEC_ACR_N         0xE394u  /* 20-bit ACR N */
 #define HDMI_PDEC_AVI_HB        0xE3A0u  /* AVI InfoFrame header (ver/len/csum) */
@@ -216,6 +219,7 @@ __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
 #define REG_JPEG_FRAME_SIZE     0xF829u  /* 24-bit LE byte size of the last encoded JPEG (read-only, = UVC bytesused) */
 
 /* MS2130 Hardware Audio Resampler (ASRC) & DDC EDID RAM */
+#define REG_AUD_GAIN            0xF0A3u  /* audio output gain: out = in * val / 256, 0xFF = unity, 0 = silent */
 #define REG_ASRC_CTRL           0xF841u  /* bit 0 = enable, bit 3 = bypass */
 #define REG_ASRC_IN_RATE        0xF842u  /* 24-bit LE input rate in Hz */
 #define REG_ASRC_OUT_RATE       0xF845u  /* 24-bit LE output rate (192000 = 48 kHz * 4 B) */

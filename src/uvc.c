@@ -143,8 +143,8 @@
     9, 0x24, 0x01, 0x00, 0x01, 0x26, 0x00, 1, 3, \
     /* CS_INTERFACE: AC_INPUT_TERMINAL (12 B; ID=1, Digital Audio 0x0602, 2ch L+R) */ \
     12, 0x24, 0x02, 1, 0x02, 0x06, 0, 2, 0x03, 0x00, 0, 0, \
-    /* CS_INTERFACE: AC_FEATURE_UNIT (8 B; ID=2, src=1, Master Mute) */ \
-    8, 0x24, 0x06, 2, 1, 1, 0x01, 0x00, \
+    /* CS_INTERFACE: AC_FEATURE_UNIT (8 B; ID=2, src=1, Master Mute + Volume) */ \
+    8, 0x24, 0x06, 2, 1, 1, 0x03, 0x00, \
     /* CS_INTERFACE: AC_OUTPUT_TERMINAL (9 B; ID=3, USB Streaming 0x0101, src=2) */ \
     9, 0x24, 0x03, 3, 0x01, 0x01, 0, 2, 0, \
     /* IF 3 Alt 0: Audio Streaming zero-bandwidth (9 B) */ \

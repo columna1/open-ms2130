@@ -135,7 +135,8 @@ static void video_apply_pixel_clock(uint8_t f006_val) {
  * capture must keep working without video), HDMI RX (input detection, telemetry and
  * instant stream start; the ~60 mA it costs is mostly the source's TMDS current into our
  * termination, which no 0xE2C0 / 0xFC0x / 0xF06x bit changed; only HPD low stops it).
- * The input measurement (0xF618, E160) and audio keep working while gated. SDRAM content
+ * The input measurement (E160; 0xF618 only once a stream has run since boot, it reads
+ * 0x0001 when gated from boot, see hdmirx_poll) and audio keep working while gated. SDRAM content
  * is lost (no refresh), which is fine: every stream start rewrites the FRC buffers.
  * Writing vid_dbg_pwr_save = 0 over HID disables gating (for A/B measurements).
  */
@@ -160,6 +161,10 @@ static void video_power_down(void) {
     XREG(0xF015) |= 0x01u;
     pwr_saved_f003 = XREG(0xF003);
     XREG(0xF003)  = 0x00u;
+}
+
+uint8_t video_is_gated(void) {
+    return vid_dbg_pwr_gated;
 }
 
 static void video_power_up(void) {

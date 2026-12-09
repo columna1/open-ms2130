@@ -9,6 +9,19 @@
 static __xdata uint8_t  audio_muted = 0;
 static __xdata uint8_t  audio_streaming = 0;
 static __xdata uint32_t audio_last_rate = 48000uL;
+static __xdata uint8_t  audio_vol_db = 0u;      /* attenuation in dB, 0..40 */
+static __xdata uint8_t  aud_wedge_ticks = 0u;
+static __xdata uint8_t  aud_recover_holdoff = 0u;
+static __xdata uint8_t  aud_health = 0u;
+__xdata uint8_t aud_dbg_recovers = 0u;          /* RX audio FIFO wedge recoveries */
+
+/* 0xF0A3 gain for 0..40 dB attenuation: round(256 * 10^(-dB/20)), 0 dB = 0xFF (unity) */
+static const __code uint8_t audio_vol_gain[41] = {
+    255, 228, 203, 181, 162, 144, 128, 114, 102, 91,
+    81, 72, 64, 57, 51, 46, 41, 36, 32, 29,
+    26, 23, 20, 18, 16, 14, 13, 11, 10, 9,
+    8, 7, 6, 6, 5, 5, 4, 4, 3, 3, 3
+};
 
 static uint32_t read_hdmi32(uint16_t addr) {
     return ((uint32_t)XREG(addr + 0u))
@@ -110,8 +123,8 @@ void audio_init(void) {
 
     XREG(0xF0A0)  = 0x09;
     XREG(0xF0A1)  = 0x80;
-    XREG(0xF0A2)  = 0x08;
-    XREG(0xF0A3)  = 0xFF;
+    XREG(0xF0A2)  = 0x08;  /* bit 3 must stay set (0 = silent) */
+    XREG(REG_AUD_GAIN) = audio_vol_gain[audio_vol_db]; /* 0xFF = unity, 0 = silent */
     XREG(0xF0A4)  = 0x08;
     XREG(0xF0A5)  = 0x00;
 
@@ -162,8 +175,8 @@ void audio_on_hdmi_lock(void) {
         audio_stream_stop();
     }
 
-    /* Apply current UAC mute state */
-    audio_set_mute(audio_muted);
+    /* Release the RX mute bits again (UAC mute is the 0xF0A3 gain, see audio_set_mute) */
+    mod_hdmi32(HDMI_AUD_MUTE_CTRL, HDMI_AUD_MUTE_MASK, 0x00000000uL);
 }
 
 void audio_on_hdmi_unlock(void) {
@@ -171,17 +184,49 @@ void audio_on_hdmi_unlock(void) {
     mod_hdmi32(HDMI_AUD_MUTE_CTRL, HDMI_AUD_MUTE_MASK, HDMI_AUD_MUTE_MASK);
 }
 
-void audio_poll_rate(void) {
+uint8_t audio_poll_rate(void) {
     uint32_t rate = audio_detect_hdmi_rate();
+    uint16_t fill;
+    uint8_t  sts;
+
     if (rate != audio_last_rate) {
         audio_last_rate = rate;
         audio_asrc_configure(rate);
     }
+    if (aud_recover_holdoff) aud_recover_holdoff--;
+    fill = (uint16_t)(read_hdmi32(HDMI_AUD_FIFO_FILL) & 0xFFFFuL);
+    sts  = XREG(HDMI_AUD_FIFO_STS);
+    aud_health = (rate > 48000uL) ? 0x02u : 0u;
+
     /* If HDMI RX audio FIFO latched full/overflowed (e.g. cold boot into 480p),
      * pulse FIFO reset cleanly so audio recovers automatically within ~100 ms. */
-    if ((read_hdmi32(0xE25Cu) & 0xFFFFuL) >= 0x01F0uL) {
+    if (fill >= 0x01F0u) {
+        aud_wedge_ticks = 0u;
         audio_on_hdmi_lock();
+        return 0u;
     }
+
+    /*
+     * Wedged RX audio FIFO: sample packets arrive (PDEC_AUD_STS bit 7) but the FIFO stays
+     * empty with its under/overflow flags latched (0xE27C = 0x1D instead of 0x06). An
+     * 88.2..192 kHz stream does this (the MS2130 audio path only handles <= 48 kHz; the
+     * EDIDs don't offer more) and it stays wedged after the source goes back to 48 kHz.
+     * FIFO reset, DMI resets, mute and ASRC toggles don't clear it; re-running the RX PHY
+     * CDR init does (it costs a video glitch), so only try at <= 48 kHz, after ~0.5 s,
+     * at most every ~3 s.
+     */
+    if ((XREG(HDMI_PDEC_AUD_STS) & 0x80u) && fill == 0u && (sts & 0x18u)) {
+        aud_health |= 0x01u;
+        if (rate <= 48000uL && !aud_recover_holdoff && ++aud_wedge_ticks >= 5u) {
+            aud_wedge_ticks = 0u;
+            aud_recover_holdoff = 30u;
+            aud_dbg_recovers++;
+            return 1u;
+        }
+    } else {
+        aud_wedge_ticks = 0u;
+    }
+    return 0u;
 }
 
 __xdata uint8_t aud_dbg_end_timeouts = 0u; /* EP 5 End Transfers that never completed */
@@ -268,14 +313,43 @@ void audio_on_xfer_not_ready(uint16_t cur_uframe) {
     }
 }
 
+static void audio_apply_gain(void) {
+    XREG(REG_AUD_GAIN) = audio_muted ? 0u : audio_vol_gain[audio_vol_db];
+}
+
 void audio_set_mute(uint8_t muted) {
+    /* The 0xE260 bits 10:1 "mute" doesn't silence the UAC path (audio passed unchanged
+     * with 0xE260 = 0x7FF), so UAC mute zeroes the 0xF0A3 gain instead. */
     audio_muted = muted ? 1u : 0u;
-    /* 0xE260 bits 10:1 (0x07FE): 0 = unmuted, 0x07FE = muted */
-    mod_hdmi32(HDMI_AUD_MUTE_CTRL, HDMI_AUD_MUTE_MASK, audio_muted ? HDMI_AUD_MUTE_MASK : 0x00000000uL);
+    audio_apply_gain();
 }
 
 uint8_t audio_get_mute(void) {
     return audio_muted;
+}
+
+void audio_set_volume(int16_t vol) {
+    /* round to whole dB (vol is <= 0 in 1/256 dB) and clamp to 0..40 dB attenuation */
+    int16_t db = (vol >= 0) ? 0 : (int16_t)((-(int32_t)vol + 128) >> 8);
+    if (db > 40) db = 40;
+    audio_vol_db = (uint8_t)db;
+    audio_apply_gain();
+}
+
+int16_t audio_get_volume(void) {
+    return (int16_t)(-(int16_t)audio_vol_db * 256);
+}
+
+uint8_t audio_get_gain(void) {
+    return XREG(REG_AUD_GAIN);
+}
+
+uint8_t audio_get_health(void) {
+    return aud_health;
+}
+
+uint8_t audio_get_fifo_sts(void) {
+    return XREG(HDMI_AUD_FIFO_STS);
 }
 
 uint32_t audio_get_rate(void) {

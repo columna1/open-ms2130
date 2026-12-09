@@ -78,6 +78,7 @@
 #define HID_OP_FLASH_ERASE      0xFEu
 
 #define UAC_FU_MUTE_CONTROL     0x01u
+#define UAC_FU_VOLUME_CONTROL   0x02u
 
 /* --- USB Descriptors (stored in 8051 CODE flash) --- */
 
@@ -177,7 +178,8 @@ enum {
     OUT_UVC_PROBE,
     OUT_UVC_COMMIT,
     OUT_UVC_PU,
-    OUT_UAC_MUTE
+    OUT_UAC_MUTE,
+    OUT_UAC_VOLUME
 };
 
 static __xdata uint8_t evt_pos = 0;
@@ -193,8 +195,8 @@ static __xdata uint8_t ep5_start_pending = 0;
 static __xdata uint16_t ep5_pending_uframe = 0;
 static __xdata uint8_t setup_pkt[8];
 
-#define HID_STATUS_PROTO_VER    7u
-#define HID_STATUS_NUM_PAGES    14u
+#define HID_STATUS_PROTO_VER    8u
+#define HID_STATUS_NUM_PAGES    15u
 
 /*
  * HID_OP_CONFIG keys. 0x01..0x7F act on the live setting (RAM only); key | 0x80 is the saved
@@ -244,6 +246,9 @@ static void put_le32(__xdata uint8_t *p, uint32_t v) {
  *              d3 saved low-latency, d4 saved pillarbox (0xFF = not saved), d5 flash JEDEC capacity byte
  *  13 range  : (protocol >= 7) d0 AVI RGB quantization Q1:Q0 (0 default, 1 limited, 2 full, 0xFF = DVI),
  *              d1 AVI VIC, d2 b0 = RGB input treated as full range (CSC scales it to limited)
+ *  14 audio2 : (protocol >= 8) d0..1 UAC volume (int16, 1/256 dB), d2 0xF0A3 hardware gain,
+ *              d3 health (b0 RX audio FIFO wedged, b1 HDMI rate > 48 kHz = unsupported),
+ *              d4 FIFO wedge recoveries, d5 raw 0xE27C RX audio FIFO status
  * Firmware without this op never writes 0xA1 into the response, so hosts detect support by
  * checking resp[0] == 0xA1 && resp[1] == page.
  */
@@ -334,6 +339,13 @@ static void hid_fill_status(uint8_t page) {
             d[0] = hdmi_dbg_avi_q;
             d[1] = hdmi_dbg_avi_vic;
             d[2] = hdmirx_get_rgb_full_range();
+            break;
+        case 14u:
+            put_le16(&d[0], (uint16_t)audio_get_volume());
+            d[2] = audio_get_gain();
+            d[3] = audio_get_health();
+            d[4] = aud_dbg_recovers;
+            d[5] = audio_get_fifo_sts();
             break;
         default:
             break;
@@ -791,7 +803,26 @@ static void ep0_handle_setup(void) {
                     return;
                 }
             }
-        } else if (iface == USB_IF_UAC_AC) { /* UAC 1.0 Audio Control (Feature Unit ID 2 Mute) */
+        } else if (iface == USB_IF_UAC_AC) { /* UAC 1.0 Audio Control (Feature Unit ID 2 Mute + Volume) */
+            if (cs == UAC_FU_VOLUME_CONTROL) {
+                int16_t v;
+                if (bReq == UVC_SET_CUR && !(bmReq & USB_RT_DIR_IN)) {
+                    ep0_pending_out = OUT_UAC_VOLUME;
+                    ep0_state = EP0_DATA_OUT;
+                    dwc3_ep0_start_trb(0, DWC3_DMA_EP0_DATA, out_mps, DWC3_TRBCTL_CONTROL_DATA);
+                    return;
+                }
+                if (bmReq & USB_RT_DIR_IN) {
+                    if (bReq == UVC_GET_CUR)      v = audio_get_volume();
+                    else if (bReq == UVC_GET_MIN) v = AUDIO_VOL_MIN;
+                    else if (bReq == UVC_GET_MAX) v = 0;
+                    else if (bReq == UVC_GET_RES) v = AUDIO_VOL_RES;
+                    else goto stall;
+                    put_le16(uvc_ctrl_buf, (uint16_t)v);
+                    ep0_send_xdata(uvc_ctrl_buf, 2u, wLen);
+                    return;
+                }
+            }
             if (cs == UAC_FU_MUTE_CONTROL) {
                 if (bReq == UVC_SET_CUR && !(bmReq & USB_RT_DIR_IN)) {
                     ep0_pending_out = OUT_UAC_MUTE;
@@ -959,6 +990,9 @@ static void handle_dwc3_event(uint32_t ev) {
                 } else if (ep0_pending_out == OUT_UAC_MUTE) {
                     dwc3_mem_read_bytes(DWC3_DMA_EP0_DATA, uvc_ctrl_buf, 1u);
                     audio_set_mute(uvc_ctrl_buf[0]);
+                } else if (ep0_pending_out == OUT_UAC_VOLUME) {
+                    dwc3_mem_read_bytes(DWC3_DMA_EP0_DATA, uvc_ctrl_buf, 2u);
+                    audio_set_volume((int16_t)((uint16_t)uvc_ctrl_buf[0] | ((uint16_t)uvc_ctrl_buf[1] << 8)));
                 }
                 ep0_pending_out = OUT_NONE;
                 ep0_state = EP0_STATUS3_IN_WAIT;

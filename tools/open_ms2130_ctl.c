@@ -56,6 +56,10 @@ typedef struct {
     uint8_t edid_flags;
     uint32_t git_hash;
     uint16_t git_count;
+    /* protocol >= 8: UAC volume (1/256 dB), 0xF0A3 gain, health (b0 RX FIFO wedged,
+     * b1 rate > 48 kHz unsupported), FIFO wedge recoveries, raw 0xE27C */
+    int16_t volume;
+    uint8_t aud_gain, aud_health, aud_recovers, aud_fifo_sts;
 } status_t;
 
 static libusb_device_handle *devh;
@@ -282,6 +286,11 @@ static int read_status(status_t *s) {
         if ((r = read_page(13, d)) != 0) return r;
         s->avi_q = d[0]; s->avi_vic = d[1]; s->rgb_full = d[2] & 1;
     }
+    if (s->proto >= 8) {
+        if ((r = read_page(14, d)) != 0) return r;
+        s->volume = (int16_t)le16(d); s->aud_gain = d[2]; s->aud_health = d[3];
+        s->aud_recovers = d[4]; s->aud_fifo_sts = d[5];
+    }
     return 0;
 }
 
@@ -368,7 +377,10 @@ static void print_status(const status_t *s) {
     if (s->flags & 0x01) {
         printf("HDMI input : %ux%u @ %.3f Hz, %s, TMDS %.2f MHz\n",
                s->in_w, s->in_h, in_fps(s), cs_desc(s), tmds_mhz(s));
-        printf("HDMI audio : %u Hz%s\n", s->audio_rate, s->audio_rate != 48000 ? " (ASRC -> 48000 Hz)" : "");
+        printf("HDMI audio : %u Hz%s%s\n", s->audio_rate,
+               s->audio_rate > 48000 ? " (unsupported: the MS2130 audio path only takes <= 48 kHz)"
+               : s->audio_rate != 48000 ? " (ASRC -> 48000 Hz)" : "",
+               (s->aud_health & 1) ? ", RX audio FIFO stuck" : "");
     } else {
         printf("HDMI input : NO SIGNAL (+5V %s, TMDS clock %s)\n",
                (s->flags & 0x02) ? "present" : "absent",
@@ -398,8 +410,13 @@ static void print_status(const status_t *s) {
         printf("EDID       : %s%s%s\n", edid_src_name(s->edid_flags & 3),
                (s->edid_flags & 4) ? ", custom saved for boot" : "",
                (s->edid_flags & 8) ? ", HPD low (source re-reading)" : "");
-    printf("UAC audio  : %s%s\n", (s->flags & 0x40) ? "streaming (0.19 MB/s)" : (s->audio_alt ? "armed" : "idle"),
+    printf("UAC audio  : %s%s", (s->flags & 0x40) ? "streaming (0.19 MB/s)" : (s->audio_alt ? "armed" : "idle"),
            s->audio_mute ? ", muted" : "");
+    if (s->proto >= 8) {
+        printf(", volume %.0f dB", s->volume / 256.0);
+        if (s->aud_recovers) printf(", %u RX FIFO recoveries", s->aud_recovers);
+    }
+    printf("\n");
     printf("USB link   : %s\n", (s->flags & 0x20) ? "SuperSpeed (5 Gbps)" : "High-Speed (480 Mbps)");
     printf("Flash UID  : ");
     if (s->uid_valid) {
@@ -418,7 +435,9 @@ static void print_json(const status_t *s) {
     printf("{\"proto\":%u,\"locked\":%s,\"plus5v\":%s,\"tmds_stable\":%s,"
            "\"input\":{\"width\":%u,\"height\":%u,\"fps\":%.4f,\"frame_ticks_24mhz\":%u,"
            "\"colorspace\":\"%s\",\"rgb_range\":\"%s\",\"avi_q\":%d,\"vic\":%u,\"tmds_mhz\":%.3f},"
-           "\"audio\":{\"hdmi_rate\":%u,\"uac_streaming\":%s,\"uac_alt\":%u,\"muted\":%s},"
+           "\"audio\":{\"hdmi_rate\":%u,\"uac_streaming\":%s,\"uac_alt\":%u,\"muted\":%s,"
+           "\"volume_db\":%.2f,\"gain\":%u,\"rate_unsupported\":%s,\"fifo_stuck\":%s,\"fifo_recoveries\":%u,"
+           "\"fifo_sts\":%u},"
            "\"output\":{\"format\":\"%s\",\"width\":%u,\"height\":%u,\"fps\":%.3f,"
            "\"streaming\":%s,\"nosignal_screen\":%s,\"pillarbox\":%s},"
            "\"usb_superspeed\":%s,",
@@ -427,6 +446,8 @@ static void print_json(const status_t *s) {
            cs_name(s->colorspace), s->proto < 7 ? "unknown" : s->rgb_full ? "full" : "limited",
            s->proto < 7 || s->avi_q == 0xFF ? -1 : (int)s->avi_q, s->avi_vic, tmds_mhz(s), s->audio_rate,
            (s->flags & 0x40) ? "true" : "false", s->audio_alt, s->audio_mute ? "true" : "false",
+           s->volume / 256.0, s->aud_gain, (s->aud_health & 2) ? "true" : "false",
+           (s->aud_health & 1) ? "true" : "false", s->aud_recovers, s->aud_fifo_sts,
            s->fmt_idx == 2 ? "MJPEG" : "YUY2", ow, oh,
            s->interval_100ns ? 1e7 / s->interval_100ns : 0.0,
            (s->flags & 0x08) ? "true" : "false", (s->flags & 0x10) ? "true" : "false",
