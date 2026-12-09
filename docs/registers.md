@@ -170,6 +170,9 @@ All `0xE000`–`0xEFFF` registers are 32-bit little-endian (writes commit on byt
 * `0xF900`–`0xF9FF`: 256-byte DDC EDID RAM (write while `0xF062` bit 7 = 1, then clear bit 7 to hand to DDC slave)
 * `0xFC00`–`0xFC10`: TMDS analog PHY PLL wrapper (`0xFC01` bit 6 = powerdown, must be cleared to 0; `0xFC00` bits 2:0 = PLL reset; VCO post-divider bands in `0xFC05`/`0xFC08`: `< 50 MHz` → `0x04`/`0x40`, `50–100 MHz` → `0x05`/`0x80`, `>= 100 MHz` → `0x06`/`0x00`)
 
+## SPI NOR Flash Unique ID
+* Read with `4B 00 00 00 <dummy>` then 16 bytes. The three bytes after `0x4B` must be `0x00`: the Zbit part on tested sticks (JEDEC `5E 60 14`, `90` → `5E 13`) treats them as an offset into its 128-bit UID area and returns all-`0x00` for `FF FF FF` (the "4 dummy bytes" form), while Winbond/GigaDevice ignore them. Example Zbit UID: `75D1421647616853 50504A3336334131` (the last 12 bytes are ASCII, apparently a lot code, so all 16 bytes are used for the serial).
+
 ## USB HID Vendor Protocol (Interface 4, Report ID 1, 8-byte feature reports)
 | Cmd | Direction | Meaning |
 | :--- | :--- | :--- |
@@ -186,7 +189,7 @@ All `0xE000`–`0xEFFF` registers are 32-bit little-endian (writes commit on byt
 
 | `0xDA` | Set+Get | *open-ms2130 debug, read-only:* raw SPI transaction `DA <nout 1..4> <o0..o3> <skip>` → response `[DA, 7 bytes read after skip dummy bytes]`; only ID/status/SFDP opcodes (`9F 4B 5A 90 05 35 15 AB FF`) are accepted, anything else answers `[00 …]` |
 
-`0xA1` status pages (read by `tools/open_ms2130_ctl.c`, protocol version 2):
+`0xA1` status pages (read by `tools/open_ms2130_ctl.c`, protocol version 3):
 
 | Page | Contents |
 | :--- | :--- |
@@ -198,4 +201,4 @@ All `0xE000`–`0xEFFF` registers are 32-bit little-endian (writes commit on byt
 | `7` mjpeg | `d0..2` last sampled encoded frame size, `d3..5` mean of the last ~1 s of 10 Hz samples (bytes, 24-bit; `0` unless the live hardware MJPEG path is streaming) — *protocol ≥ 2* |
 | `8` out timing | `d0` live `0xF006` divider, `d1..2` htot, `d3..4` vtot, `d5` b0 = hardware path live; output fps = 480 MHz / (div + 1) / (htot × vtot) — *protocol ≥ 2* |
 | `9` mjpeg peak | `d0..2` largest sampled frame size in the last ~1 s window — *protocol ≥ 2* |
-| `5`/`6` uid | SPI flash 64-bit Unique ID bytes `0..5` / `6..7` (also the USB iSerial, as 16 hex chars) |
+| `5`/`6`/`10` uid | SPI flash 128-bit Unique ID bytes `0..5` / `6..11` / `12..15` (`d0..3`); also the USB iSerial as 32 hex chars. Before protocol 3 the UID was 64-bit and page 6 carried only bytes `6..7` |

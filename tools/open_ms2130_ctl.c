@@ -33,7 +33,8 @@ typedef struct {
     uint8_t fmt_idx, frame_idx;
     uint32_t interval_100ns;
     uint8_t proto, pages, uid_valid;
-    uint8_t uid[8];
+    uint8_t uid[16];
+    int uid_len; /* 8 before protocol 3, then 16 */
     /* protocol >= 2 */
     uint32_t jpeg_last, jpeg_avg, jpeg_peak;
     uint8_t pclk_div, hw_live;
@@ -83,18 +84,19 @@ static int spi_raw(const uint8_t *out, uint8_t nout, uint8_t skip, uint8_t in[7]
 }
 
 static int print_flash(void) {
-    uint8_t in[7], uid[8];
+    uint8_t in[7], uid[21];
     uint8_t op = 0x9F;
+    /* 0x4B, address 00 00 00 (Zbit parts index their UID area with it), 1 dummy byte */
+    const uint8_t uid_cmd[4] = { 0x4B, 0x00, 0x00, 0x00 };
     int r = spi_raw(&op, 1, 0, in);
     if (r != 0) return r;
     printf("JEDEC ID   : %02X %02X %02X (manufacturer %02X)\n", in[0], in[1], in[2], in[0]);
-    op = 0x4B;
-    if ((r = spi_raw(&op, 1, 4, in)) != 0) return r;
-    memcpy(uid, in, 7);
-    if ((r = spi_raw(&op, 1, 5, in)) != 0) return r;
-    uid[7] = in[6];
+    for (int off = 0; off < 16; off += 7) {
+        if ((r = spi_raw(uid_cmd, 4, (uint8_t)(1 + off), in)) != 0) return r;
+        memcpy(uid + off, in, 7);
+    }
     printf("UID (0x4B) : ");
-    for (int i = 0; i < 8; i++) printf("%02X", uid[i]);
+    for (int i = 0; i < 16; i++) printf("%02X", uid[i]);
     printf("\n");
     return 0;
 }
@@ -116,7 +118,12 @@ static int read_status(status_t *s) {
     if ((r = read_page(5, d)) != 0) return r;
     memcpy(s->uid, d, 6);
     if ((r = read_page(6, d)) != 0) return r;
-    memcpy(s->uid + 6, d, 2);
+    s->uid_len = s->proto >= 3 ? 16 : 8;
+    memcpy(s->uid + 6, d, s->proto >= 3 ? 6 : 2);
+    if (s->proto >= 3) {
+        if ((r = read_page(10, d)) != 0) return r;
+        memcpy(s->uid + 12, d, 4);
+    }
     if (s->proto >= 2) {
         if ((r = read_page(7, d)) != 0) return r;
         s->jpeg_last = le24(d); s->jpeg_avg = le24(d + 3);
@@ -219,7 +226,7 @@ static void print_status(const status_t *s) {
     printf("USB link   : %s\n", (s->flags & 0x20) ? "SuperSpeed (5 Gbps)" : "High-Speed (480 Mbps)");
     printf("Flash UID  : ");
     if (s->uid_valid) {
-        for (int i = 0; i < 8; i++) printf("%02X", s->uid[i]);
+        for (int i = 0; i < s->uid_len; i++) printf("%02X", s->uid[i]);
         printf("\n");
     } else {
         printf("unavailable\n");
@@ -255,7 +262,7 @@ static void print_json(const status_t *s) {
     printf("\"uid\":");
     if (s->uid_valid) {
         printf("\"");
-        for (int i = 0; i < 8; i++) printf("%02X", s->uid[i]);
+        for (int i = 0; i < s->uid_len; i++) printf("%02X", s->uid[i]);
         printf("\"}\n");
     } else {
         printf("null}\n");

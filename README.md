@@ -21,7 +21,7 @@ Open-source 8051 C firmware and hardware register reference for MacroSilicon / U
   - Single-buffer SDRAM FRC mode (`0xF596=0x00, 0xF589=0x0F`, saving ~17 ms end-to-end latency)
   - Sharpening and luma/chroma range-lift bypassed (`0xF6B0=0x00, 0xF6BE=0x11, 0xF6BF=0x11` when neutral)
   - Dynamic input-to-output frame-rate matching using `HDMI_MD_FRAME_TICKS` (`0xE160`) and an incremental 2D `(htot, vtot, 0xF006)` solver — locks within ~3–20 ppm across 23.976/24/29.97/30/40/50/59.94/60/119.88/120 Hz to eliminate cadence judder and rolling tears (~34 ms end-to-end latency in low-latency viewers)
-- **Live Signal Telemetry & Unique Serials**: Read-only HID status op (`0xA1`) with the companion `open-ms2130-ctl` CLI (`make ctl`) reporting HDMI input mode, exact refresh rate, color space, TMDS clock, audio sample rate, and the committed UVC mode while streaming. The USB serial number is the SPI flash factory 64-bit Unique ID, so multiple sticks get distinct, stable IDs.
+- **Live Signal Telemetry & Unique Serials**: Read-only HID status op (`0xA1`) with the companion `open-ms2130-ctl` CLI (`make ctl`) reporting HDMI input mode, exact refresh rate, color space, TMDS clock, audio sample rate, and the committed UVC mode while streaming. The USB serial number is the SPI flash factory 128-bit Unique ID, so multiple sticks get distinct, stable IDs.
 - **Always USB-Reflashable**: Full [`ms213x_flash`](https://github.com/steve-m/ms213x_flash)-compatible HID vendor protocol on Interface 4 (`0xB5`/`0xB6`/`0xC5`/`0xC6`/`0xF7`/`0xF8`/`0xFE`), initialized before video/HDMI so firmware updates stay over USB 3.0.
 
 ## Supported Hardware & Current Scope

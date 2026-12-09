@@ -46,7 +46,7 @@ Planned features, compatibility work, and improvements over stock MS2130 firmwar
 - [x] **Live HDMI Signal Telemetry & Companion CLI (`open-ms2130-ctl`)**
   - Read-only HID status op `0xA1` exposes HDMI lock/+5V/TMDS clock, input resolution, exact refresh rate (`0xE160`), AVI color space, detected audio sample rate, committed UVC mode, USB link speed, and flash UID; `tools/open_ms2130_ctl.c` (`make ctl`) prints it as text, JSON, or a live `watch` view, including live USB bandwidth (exact YUY2 rate, measured MJPEG frame sizes from the encoder's `0xF829` counter, and link utilization). EDID switching and configuration commands will land in the same CLI with the items below.
 - [x] **Unique USB Serial Numbers from SPI Flash UID (Multi-Card Support)**
-  - Read the SPI NOR flash factory 64-bit Unique ID (`JEDEC 0x4B`) at boot to populate the USB serial string descriptor, so plugging in multiple MS2130 sticks gives each card a distinct persistent ID for OBS and Linux `udev` rules.
+  - Read the SPI NOR flash factory Unique ID (`0x4B 00 00 00`, 128-bit on the Zbit parts these sticks ship with) at boot to populate the USB serial string descriptor (32 hex chars; falls back to `00000001` if the part has no UID), so plugging in multiple MS2130 sticks gives each card a distinct persistent ID for OBS and Linux `udev` rules.
 - [ ] **Built-In Hardware Test-Pattern Generator Mode**
   - Expose the MS2130's hardware test patterns (`0xF6EA`: color bars, grayscale ramp, solid black) via HID to turn any stick into an instant 1080p60/720p120 calibration source.
 - [ ] **Integer Scaling & Center-Crop Presets**

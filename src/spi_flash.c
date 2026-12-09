@@ -144,21 +144,25 @@ uint8_t spi_flash_raw_read(const __xdata uint8_t *out, uint8_t nout, uint8_t ski
 }
 
 /*
- * Read the factory-programmed 64-bit Unique ID (0x4B + 4 dummy bytes; Winbond W25Q,
- * GigaDevice GD25Q, XMC, Puya and most 25-series parts return at least 8 UID bytes here).
+ * Read the factory-programmed Unique ID: 0x4B, three address bytes, one dummy byte, then
+ * SPI_UID_LEN bytes. The address bytes MUST be 0x00: Zbit parts (JEDEC 5E 60 14, seen on
+ * MS2130 sticks) treat them as an offset into a 128-bit UID area and return all-0x00 for
+ * 0xFFFFFF; Winbond/GigaDevice treat the same 4 bytes as don't-care dummies. 64-bit-UID
+ * parts return padding after byte 8, which is still stable per chip.
  * Returns 0 if the part answered all-0x00 or all-0xFF (no UID support / not wired).
  */
-static uint8_t spi_read_uid_once(__xdata uint8_t *uid8) {
+static uint8_t spi_read_uid_once(__xdata uint8_t *uid) {
     uint8_t and_v = 0xFFu;
     uint8_t or_v = 0x00u;
     SPI_CS = 0;
     spi_xfer(SPI_CMD_READ_UID);
-    for (uint8_t i = 0; i < 4u; i++) {
-        spi_xfer(0xFF);
-    }
-    for (uint8_t i = 0; i < 8u; i++) {
+    spi_xfer(0x00);
+    spi_xfer(0x00);
+    spi_xfer(0x00);
+    spi_xfer(0xFF); /* dummy */
+    for (uint8_t i = 0; i < SPI_UID_LEN; i++) {
         uint8_t v = spi_xfer(0xFF);
-        uid8[i] = v;
+        uid[i] = v;
         and_v &= v;
         or_v |= v;
     }
@@ -166,9 +170,9 @@ static uint8_t spi_read_uid_once(__xdata uint8_t *uid8) {
     return (and_v != 0xFFu && or_v != 0x00u) ? 1u : 0u;
 }
 
-uint8_t spi_flash_read_uid(__xdata uint8_t *uid8) {
+uint8_t spi_flash_read_uid(__xdata uint8_t *uid) {
     SPICFG &= 0x3F;
     spi_mode_reset();
-    if (spi_read_uid_once(uid8)) return 1u;
-    return spi_read_uid_once(uid8);
+    if (spi_read_uid_once(uid)) return 1u;
+    return spi_read_uid_once(uid);
 }

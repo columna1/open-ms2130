@@ -144,9 +144,9 @@ static __xdata uint8_t flash_page_buf[SPI_PAGE_SIZE];
 static __xdata uint8_t hid_resp_buf[8];
 static __xdata uint8_t hid_cmd_buf[8];
 static __xdata uint8_t uvc_ctrl_buf[UVC_PROBE_LEN];
-/* Serial string descriptor built at boot from the SPI flash 64-bit UID (16 hex chars) */
-#define DESC_STR3_UID_LEN 34u
-static __xdata uint8_t flash_uid[8];
+/* Serial string descriptor built at boot from the SPI flash 128-bit UID (32 hex chars) */
+#define DESC_STR3_UID_LEN (2u + SPI_UID_LEN * 4u)
+static __xdata uint8_t flash_uid[SPI_UID_LEN];
 static __xdata uint8_t flash_uid_valid;
 static __xdata uint8_t desc_str3_uid[DESC_STR3_UID_LEN];
 static __xdata uint32_t flash_write_addr = 0;
@@ -187,8 +187,8 @@ static __xdata uint8_t ep5_start_pending = 0;
 static __xdata uint16_t ep5_pending_uframe = 0;
 static __xdata uint8_t setup_pkt[8];
 
-#define HID_STATUS_PROTO_VER    2u
-#define HID_STATUS_NUM_PAGES    10u
+#define HID_STATUS_PROTO_VER    3u
+#define HID_STATUS_NUM_PAGES    11u
 
 static void put_le16(__xdata uint8_t *p, uint16_t v) {
     p[0] = (uint8_t)(v & 0xFFu);
@@ -217,7 +217,7 @@ static void put_le32(__xdata uint8_t *p, uint32_t v) {
  *   2 audio  : d0..3 detected HDMI sample rate (Hz), d4 UAC mute, d5 UAC alt setting
  *   3 output : d0 UVC format index (1 YUY2, 2 MJPEG), d1 frame index, d2..5 interval (100 ns)
  *   4 info   : d0 protocol version, d1 page count, d2 flash UID valid
- *   5 uid lo : d0..5 = UID bytes 0..5;  6 uid hi : d0..1 = UID bytes 6..7
+ *   5/6/10 uid: d0..5 = UID bytes 0..5 / 6..11, page 10 d0..3 = UID bytes 12..15
  *   7 mjpeg  : d0..2 last encoded frame size, d3..5 ~1 s average (bytes, 0 unless live MJPEG)
  *   8 otiming: d0 0xF006 pixel clock divider, d1..2 htot, d3..4 vtot, d5 b0 hardware path live
  *   9 mjpeg  : d0..2 largest encoded frame size in the last ~1 s
@@ -274,8 +274,10 @@ static void hid_fill_status(uint8_t page) {
             for (i = 0; i < 6u; i++) d[i] = flash_uid[i];
             break;
         case 6u:
-            d[0] = flash_uid[6];
-            d[1] = flash_uid[7];
+            for (i = 0; i < 6u; i++) d[i] = flash_uid[6u + i];
+            break;
+        case 10u:
+            for (i = 0; i < 4u; i++) d[i] = flash_uid[12u + i];
             break;
         case 7u:
             put_le24(&d[0], video_get_jpeg_last());
@@ -299,12 +301,12 @@ static void build_serial_from_uid(void) {
     static const __code char hex[] = "0123456789ABCDEF";
     flash_uid_valid = spi_flash_read_uid(flash_uid);
     if (!flash_uid_valid) {
-        for (uint8_t i = 0; i < 8u; i++) flash_uid[i] = 0u;
+        for (uint8_t i = 0; i < SPI_UID_LEN; i++) flash_uid[i] = 0u;
         return;
     }
     desc_str3_uid[0] = DESC_STR3_UID_LEN;
     desc_str3_uid[1] = USB_DT_STRING;
-    for (uint8_t i = 0; i < 8u; i++) {
+    for (uint8_t i = 0; i < SPI_UID_LEN; i++) {
         uint8_t o = (uint8_t)(2u + i * 4u);
         desc_str3_uid[o + 0u] = (uint8_t)hex[flash_uid[i] >> 4];
         desc_str3_uid[o + 1u] = 0u;
