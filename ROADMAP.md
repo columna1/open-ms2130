@@ -39,8 +39,9 @@ Planned features, compatibility work, and improvements over stock MS2130 firmwar
   - Extend the DWC3 SRAM status renderer beyond `NO SIGNAL` to detect and clearly display `OUT OF RANGE` or `HDCP BLOCKED` instead of a confusing black screen.
 - [ ] **Live EDID Upload & Preset Switching over HID (No Reflashing)**
   - Add a vendor HID command to write a custom 256-byte EDID into `0xF900`–`0xF9FF` and toggle HPD on the fly.
-- [ ] **Live Low-Latency vs Tear-Free Mode Toggle**
-  - Keep single-buffer low-latency (~34 ms) as the default, with a runtime toggle (HID / UVC Extension Unit) to switch to double-buffer FRC for guaranteed tear-free recording.
+- [x] **Live Low-Latency vs Tear-Free Mode Toggle**
+  - Keep single-buffer low-latency (~34 ms) as the default within llmon, with a runtime toggle (HID / UVC Extension Unit) to switch to double-buffer FRC for guaranteed tear-free recording, have the default as double-buffer elsewhere unless set long term with the below feature.
+  - Done: the firmware boots tear-free (stock Buffer 1 = `0x100000..0x1FFFFF`). HID op `0xA2` key 1 switches it live, and status page 4 `d3` reports the mode. `open-ms2130-ctl latency low|tearfree`. llmon selects low-latency on connect, toggles with `L` and restores the previous mode on exit, and its title bar shows `LOW LATENCY` / `TEAR-FREE`. Verified with 12 live switches during 1080p60 YUY2 (600/600 full frames, max frame delta 16.8 ms) and 10 during MJPEG with UAC recording (no frame or audio dropouts). Still to do: the UVC Extension Unit path (see below) and a persistent default (needs persistent settings).
 - [ ] **Persistent Settings in Unused SPI Flash**
   - Store user preferences (default latency mode, custom EDID, BCSH defaults) in a dedicated high SPI flash sector so settings persist across unplugs without recompiling.
 - [x] **Live HDMI Signal Telemetry & Companion CLI (`open-ms2130-ctl`)**
@@ -60,6 +61,8 @@ Planned features, compatibility work, and improvements over stock MS2130 firmwar
     - *BertoldVdb/ms-tools* documents no reset for MS2106/2107/2109/2130 (its MS2109 "reload" is an `LJMP` into ROM code, which the MS2130 doesn't keep mapped).
   - **Next steps if picked up again:** add a firmware op that writes arbitrary SFRs (the current `0xC6` whitelists only `A0 B0 C7 C8 CA`) and probe candidates with the user at the stick, expecting a replug per failed guess (avoid the SPI SFRs `C7–CA`/`P2.2` so flash can't be harmed): unexplained system registers `0xF001`, `0xF002`, `0xF009`, `0xF01D–0xF025`, `0xF029`, `0xF040–0xF04B`, `0xF0C0–0xF0C9`, unexplained SFRs `A1 A2 AA B1 B2 BA`, and `PCON` (`0x87`) bits. A fallback that needs no research: a warm restart (`DCTL.RS = 0`, reset SP, `LJMP 0000`) re-enumerates without a replug but re-runs the *old* code RAM image, so it helps recover a wedged stick but not the flash → test loop.
   - Tooling: `ms2130_reg codedump <addr> <len> <out.bin>` (llmon) saves live CODE memory; Ghidra headless works on the raw code image (`-loader BinaryLoader -processor 8051:BE:16:default`, strip the 0x30-byte header and seed functions at the `LCALL`/`LJMP` targets, since the `CCASE` jump tables hide most entry points).
+- [x] **Firmware Build ID in Telemetry**
+  - `tools/gen_version.py` embeds the git commit (8 hex digits), commit count and dirty flag (`build/fw_version.h`). Status page 11 and page 4 `d4` report them. `open-ms2130-ctl version` prints them, and `ms2130_reg vidstat <build>` warns when the build dir doesn't match the flashed image, so it no longer reads wrong symbol addresses without saying so.
 - [ ] **UVC Extension Unit Mirror of Telemetry & Settings**
   - Expose the `0xA1` status pages (and later the latency-mode / EDID preset switches) as a UVC Extension Unit, so `v4l2-ctl`/`uvcdynctrl`, OBS plugins, and Windows apps can read them through the video driver without claiming the HID interface.
 - [ ] **Viewer On-Screen Signal Info (llmon)**

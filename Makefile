@@ -3,7 +3,7 @@ SDCC ?= sdcc
 PYTHON ?= python3
 MS213X_FLASH ?= ms213x_flash
 
-CFLAGS = -mmcs51 --model-large --opt-code-size --nolospre --noinvariant --noinduction --nogcse --std-c99 -Isrc
+CFLAGS = -mmcs51 --model-large --opt-code-size --nolospre --noinvariant --noinduction --nogcse --std-c99 -Isrc -Ibuild
 LDFLAGS = -mmcs51 --model-large --code-loc 0x0000 --code-size 0xFC00 --xram-loc 0x1000 --xram-size 0x1000
 
 SRCS = src/main.c src/spi_flash.c src/dwc3.c src/uvc.c src/video.c src/audio.c src/nosig.c src/hdmirx.c src/usb_hid.c
@@ -13,6 +13,12 @@ all: build/open_ms2130.bin
 
 build:
 	mkdir -p build
+
+# Git build ID (HID status page 11); only rewritten when it changes
+build/fw_version.h: FORCE | build
+	$(PYTHON) tools/gen_version.py $@
+
+build/usb_hid.rel: build/fw_version.h
 
 build/%.rel: src/%.c src/ms2130_regs.h src/spi_flash.h src/dwc3.h src/uvc.h src/video.h src/audio.h src/nosig.h src/hdmirx.h src/usb_hid.h | build
 	$(SDCC) $(CFLAGS) -c $< -o $@
@@ -39,4 +45,5 @@ build/open-ms2130-ctl: tools/open_ms2130_ctl.c | build
 clean:
 	rm -rf build
 
-.PHONY: all verify flash ctl clean
+.PHONY: all verify flash ctl clean FORCE
+FORCE:

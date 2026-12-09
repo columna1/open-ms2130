@@ -637,9 +637,44 @@ static void video_bridge_enable(void) {
 }
 
 /*
- * SDRAM & Frame Rate Converter (FRC) initialization, configured natively in
- * single-buffer low-latency mode (Buffer 1 = Buffer 0 = 0x000000..0x0FFFFF,
- * saving ~17 ms end-to-end latency).
+ * FRC buffer mode. Tear-free (default) = stock double-buffer layout, Buffer 1 at
+ * 0x100000..0x1FFFFF: the FRC writes one buffer while the output reads the other, so
+ * every UVC frame is one whole HDMI frame (+1 frame / ~17 ms at 60 Hz). Low-latency =
+ * Buffer 1 aliased onto Buffer 0: the output chases the input write pointer in a single
+ * buffer (~34 ms end-to-end, but a tear can show where the read crosses the write).
+ *
+ * Switched live while streaming (llmon's stock-firmware tune has always written
+ * F596/F589 mid-stream). The two bytes are ordered so the transient state is always
+ * Buffer 1 = 0x000000..0x1FFFFF, never end < start.
+ */
+static __xdata uint8_t frc_low_latency = 0u;
+
+static void video_frc_apply_buffers(void) {
+    if (frc_low_latency) {
+        XREG(0xF594) = 0x00; XREG(0xF595) = 0x00;
+        XREG(0xF587) = 0xFF; XREG(0xF588) = 0xFF;
+        REG_SDRAM_BUF1_START_HI = 0x00; /* start first: 0x000000..0x1FFFFF */
+        REG_SDRAM_BUF1_END_HI   = 0x0F; /* then end:    0x000000..0x0FFFFF */
+    } else {
+        XREG(0xF594) = 0x00; XREG(0xF595) = 0x00;
+        XREG(0xF587) = 0xFF; XREG(0xF588) = 0xFF;
+        REG_SDRAM_BUF1_END_HI   = 0x1F; /* end first:   0x000000..0x1FFFFF */
+        REG_SDRAM_BUF1_START_HI = 0x10; /* then start:  0x100000..0x1FFFFF */
+    }
+}
+
+void video_set_low_latency(uint8_t enabled) {
+    frc_low_latency = enabled ? 1u : 0u;
+    video_frc_apply_buffers();
+}
+
+uint8_t video_get_low_latency(void) {
+    return frc_low_latency;
+}
+
+/*
+ * SDRAM & Frame Rate Converter (FRC) initialization. Buffer 1 placement (tear-free
+ * double-buffer vs low-latency single-buffer) comes from frc_low_latency.
  */
 static void video_sdram_frc_init(void) {
     /* 1. Set SDRAM clock divider before releasing SDRAM reset */
@@ -677,7 +712,7 @@ static void video_sdram_frc_init(void) {
     XREG(0xF5E0)  = 0x00;
     XREG(0xF5C0) |= 0x01; /* Clear BIST status bit (W1C) */
 
-    /* 5. FRC memory map (single-buffer low-latency) */
+    /* 5. FRC memory map */
     XREG(0xF583)  = 0x10;
     XREG(0xF58C)  = 0x25;
     XREG(0xF056) |= 0x01;
@@ -690,11 +725,10 @@ static void video_sdram_frc_init(void) {
     XREG(0xF591) = 0x00; XREG(0xF592) = 0x00; XREG(0xF593) = 0x00;
     XREG(0xF584) = 0xFF; XREG(0xF585) = 0xFF; XREG(0xF586) = 0x0F;
 
-    /* Buffer 1: 0x000000..0x0FFFFF (native single-buffer low-latency!) */
-    XREG(0xF594) = 0x00; XREG(0xF595) = 0x00; XREG(0xF596) = 0x00;
-    XREG(0xF587) = 0xFF; XREG(0xF588) = 0xFF; XREG(0xF589) = 0x0F;
+    /* Buffer 1: 0x100000..0x1FFFFF (tear-free) or aliased to Buffer 0 (low-latency) */
+    video_frc_apply_buffers();
 
-    /* Aux/audio buffer: 0x180000..0x1FFFFF */
+    /* Aux/audio buffer: 0x180000..0x1FFFFF (overlaps Buffer 1 exactly as stock does) */
     XREG(0xF5A5) = 0x00; XREG(0xF5A6) = 0x00; XREG(0xF5A7) = 0x18;
     XREG(0xF5A8) = 0xFF; XREG(0xF5A9) = 0xFF; XREG(0xF5AA) = 0x1F;
 
@@ -711,6 +745,7 @@ void video_init(void) {
     bcsh_saturation = 0x80u;
     bcsh_hue        = 0;
     aspect_pillarbox = 1u;
+    frc_low_latency = 0u;
 
     /* 1. Bring up PLL2 (video/SDRAM clock) and VPLL (320 MHz for default 1080p60) */
     video_pll2_init();
@@ -744,7 +779,7 @@ void video_init(void) {
     XREG(0xF012) = 0x04;
     XREG(0xF056) |= 0x01;
 
-    /* 3. Initialize SDRAM & FRC in native single-buffer low-latency mode */
+    /* 3. Initialize SDRAM & FRC (tear-free double-buffer until a host selects low-latency) */
     video_sdram_frc_init();
 
     /* 4. Pre-load JPEG Q-tables, enable video-to-USB bridge (YUY2 default) & pre-configure 1080p60 */

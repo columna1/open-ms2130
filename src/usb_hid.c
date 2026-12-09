@@ -8,6 +8,7 @@
 #include "hdmirx.h"
 #include "nosig.h"
 #include "video.h"
+#include "fw_version.h" /* generated into build/ by tools/gen_version.py */
 
 /*
  * USB 2.0/3.0 EP0 control engine, DWC3 event dispatcher, and HID flash/register server.
@@ -59,6 +60,7 @@
 #define HID_REQ_SET_PROTOCOL    0x0Bu
 
 #define HID_OP_STATUS           0xA1u  /* open-ms2130 telemetry: A1 page -> resp = A1 page d0..d5 (see docs) */
+#define HID_OP_CONFIG           0xA2u  /* open-ms2130 settings: A2 key set val -> resp = A2 key val known (see docs) */
 #define HID_OP_READ_XDATA       0xB5u
 #define HID_OP_WRITE_XDATA      0xB6u
 #define HID_OP_READ_SFR         0xC5u
@@ -187,8 +189,11 @@ static __xdata uint8_t ep5_start_pending = 0;
 static __xdata uint16_t ep5_pending_uframe = 0;
 static __xdata uint8_t setup_pkt[8];
 
-#define HID_STATUS_PROTO_VER    3u
-#define HID_STATUS_NUM_PAGES    11u
+#define HID_STATUS_PROTO_VER    4u
+#define HID_STATUS_NUM_PAGES    12u
+
+/* HID_OP_CONFIG keys */
+#define HID_CFG_LOW_LATENCY     0x01u  /* 1 = single-buffer FRC (low latency, can tear), 0 = double-buffer (tear-free) */
 
 static void put_le16(__xdata uint8_t *p, uint16_t v) {
     p[0] = (uint8_t)(v & 0xFFu);
@@ -216,11 +221,13 @@ static void put_le32(__xdata uint8_t *p, uint32_t v) {
  *   1 timing : d0..3 input frame period (24 MHz ticks, 0 = unknown), d4..5 raw CKM TMDS rate
  *   2 audio  : d0..3 detected HDMI sample rate (Hz), d4 UAC mute, d5 UAC alt setting
  *   3 output : d0 UVC format index (1 YUY2, 2 MJPEG), d1 frame index, d2..5 interval (100 ns)
- *   4 info   : d0 protocol version, d1 page count, d2 flash UID valid
+ *   4 info   : d0 protocol version, d1 page count, d2 flash UID valid,
+ *              d3 settings (b0 low-latency single-buffer FRC), d4 build (b0 git dirty, b1 git ID valid)
  *   5/6/10 uid: d0..5 = UID bytes 0..5 / 6..11, page 10 d0..3 = UID bytes 12..15
  *   7 mjpeg  : d0..2 last encoded frame size, d3..5 ~1 s average (bytes, 0 unless live MJPEG)
  *   8 otiming: d0 0xF006 pixel clock divider, d1..2 htot, d3..4 vtot, d5 b0 hardware path live
  *   9 mjpeg  : d0..2 largest encoded frame size in the last ~1 s
+ *  11 build  : d0..3 first 8 hex digits of the git commit (LE u32), d4..5 git commit count
  * Firmware without this op never writes 0xA1 into the response, so hosts detect support by
  * checking resp[0] == 0xA1 && resp[1] == page.
  */
@@ -269,6 +276,8 @@ static void hid_fill_status(uint8_t page) {
             d[0] = HID_STATUS_PROTO_VER;
             d[1] = HID_STATUS_NUM_PAGES;
             d[2] = flash_uid_valid;
+            d[3] = video_get_low_latency();
+            d[4] = (uint8_t)((FW_GIT_DIRTY ? 0x01u : 0u) | (FW_GIT_VALID ? 0x02u : 0u));
             break;
         case 5u:
             for (i = 0; i < 6u; i++) d[i] = flash_uid[i];
@@ -291,6 +300,10 @@ static void hid_fill_status(uint8_t page) {
             break;
         case 9u:
             put_le24(&d[0], video_get_jpeg_peak());
+            break;
+        case 11u:
+            put_le32(&d[0], FW_GIT_HASH);
+            put_le16(&d[4], FW_GIT_COUNT);
             break;
         default:
             break;
@@ -346,6 +359,18 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
     switch (op) {
         case HID_OP_STATUS: /* Telemetry: A1 page -> resp[0..7] */
             hid_fill_status(cmd[1]);
+            break;
+
+        case HID_OP_CONFIG: /* Settings: A2 key set val -> resp = A2 key value known */
+            hid_resp_buf[0] = HID_OP_CONFIG;
+            hid_resp_buf[1] = cmd[1];
+            hid_resp_buf[2] = 0u;
+            hid_resp_buf[3] = 0u;
+            if (cmd[1] == HID_CFG_LOW_LATENCY) {
+                if (cmd[2]) video_set_low_latency(cmd[3]);
+                hid_resp_buf[2] = video_get_low_latency();
+                hid_resp_buf[3] = 1u;
+            }
             break;
 
         case HID_OP_READ_XDATA: /* Read XDATA: B5 hi lo -> resp[3] */

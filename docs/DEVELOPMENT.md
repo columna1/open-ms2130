@@ -59,7 +59,12 @@ build/open-ms2130-ctl watch 500  # refresh every 500 ms (clamped to >= 100 ms; d
 build/open-ms2130-ctl json       # one JSON object, for scripts / viewers
 build/open-ms2130-ctl list       # all sticks with their serials;  -s <serial> selects one
 build/open-ms2130-ctl flash      # live JEDEC ID + 0x4B Unique ID over the read-only 0xDA SPI op
+build/open-ms2130-ctl version    # git build ID of the flashed firmware (status page 11)
+build/open-ms2130-ctl latency [low|tearfree]   # show/set the FRC buffer mode (HID op 0xA2, RAM-only)
 ```
+**Build ID:** `make` runs `tools/gen_version.py`, which writes `build/fw_version.h` (first 8 hex digits of the commit, commit count, and whether tracked files were modified). It only rewrites the file when those values change. `ms2130_reg vidstat <build>` compares this with the flashed firmware and prints `!! build ID MISMATCH` before reading symbol addresses from a build that isn't the one on the stick. Two dirty builds of the same commit share an ID, so use `codeverify` in that case.
+
+**FRC mode:** the firmware boots in tear-free double-buffer mode, which is right for OBS and recording. llmon switches to single-buffer low-latency while it runs, toggles with `L`, and restores the previous mode on exit. To measure the difference, compare `capture age` in llmon's title bar (about one frame, ~17 ms at 60 Hz). Look for a tear line in fast horizontal motion in low-latency mode, and check that tear-free mode has none.
 Bandwidth: output fps comes from the live timing generator (`480 MHz / (0xF006+1) / (htot × vtot)`, so it shows the real cadence even when a 30 fps mode was committed), YUY2 frames are `w × h × 2`, and MJPEG frame sizes come from the encoder's `0xF829` counter, sampled at 10 Hz (average/peak over ~1 s). Bytes include the 12-byte UVC header per 30 KB payload.
 Check it first when "llmon shows the wrong thing": it tells you whether the firmware thinks HDMI is locked, what it measured, and what the host committed.
 

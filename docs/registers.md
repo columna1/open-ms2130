@@ -124,7 +124,9 @@ Autonomously encodes baseline YUV 4:2:2 (16×8 MCU) JPEG frames with full `SOI`/
 * `0xF5C0`: bit 0 = BIST status (W1C)
 * `0xF581` (`|= 0x21`), `0xF583` (`0x10`), `0xF58B` (`|= 0x80`), `0xF58C` (`0x25`): FRC enable/config
 * `0xF591`–`0xF593` / `0xF584`–`0xF586`: Buffer 0 start (`0x000000`) / end (`0x0FFFFF`)
-* `0xF594`–`0xF596` / `0xF587`–`0xF589`: Buffer 1 start / end — set `F596=0x00, F589=0x0F` (aliasing Buffer 1 to Buffer 0) for **native single-buffer low-latency mode** (~17 ms latency reduction)
+* `0xF594`–`0xF596` / `0xF587`–`0xF589`: Buffer 1 start / end. Stock / **tear-free** double-buffer = `0x100000..0x1FFFFF` (`F596=0x10, F589=0x1F`). Aliasing Buffer 1 onto Buffer 0 (`F596=0x00, F589=0x0F`) gives **single-buffer low-latency mode** (~17 ms less latency at 60 Hz, but the output can tear where its read pointer crosses the input write pointer). It can be switched live while streaming. open-ms2130 boots tear-free and switches with HID op `0xA2` key 1. Write the bytes so the transient range is `0x000000..0x1FFFFF`: start first when aliasing, end first when splitting.
+* `0xF5A5`–`0xF5A7` / `0xF5A8`–`0xF5AA`: Aux buffer `0x180000..0x1FFFFF`, which overlaps double-buffer Buffer 1 in stock firmware too
+* `0xF582` bit 7 / `0xF58E` `0x22`: stock sets these when the output refresh rate is above the input rate and clears them otherwise (FRC drop/repeat direction?). open-ms2130 leaves them at reset defaults because it rate-matches the output to the input.
 * `0xF597`–`0xF598` & `0xF599`–`0xF59A`: Line stride in 32-bit words (`mem_w / 2`, LE)
 
 ## Video Scaler, Timing Generator & Post-Processing (`0xF600`–`0xF6EF`)
@@ -186,10 +188,11 @@ All `0xE000`–`0xEFFF` registers are 32-bit little-endian (writes commit on byt
 | `0xD5` | Set+Get | *open-ms2130 debug, read-only:* DWC3 core register `D5 <hi> <lo>` → response `[D5, hi, lo, b0, b1, b2, b3]` (32-bit LE) |
 | `0xD9` | Set+Get | *open-ms2130 debug, read-only:* DWC3 SRAM word `D9 <hi> <lo>` (e.g. TRB rings `0xF830`/`0xF860`, event buffer `0xFA00`) → same layout as `0xD5` |
 | `0xA1` | Set+Get | *open-ms2130 telemetry, read-only:* `A1 <page>` → response `[A1, page, d0..d5]` (LE). Older firmware never answers with `A1` in byte 0, which is how hosts detect support. Pages below. |
+| `0xA2` | Set+Get | *open-ms2130 settings (protocol ≥ 4):* `A2 <key> <set> <val>` sets `key` to `val` when `set` ≠ 0, then answers `[A2, key, value, known]`. `known` = 1 for supported keys (`value` = current setting), 0 otherwise. Key `0x01` = FRC buffer mode: `1` single-buffer low-latency, `0` double-buffer tear-free (boot default). Settings are RAM-only and reset on replug. |
 
 | `0xDA` | Set+Get | *open-ms2130 debug, read-only:* raw SPI transaction `DA <nout 1..4> <o0..o3> <skip>` → response `[DA, 7 bytes read after skip dummy bytes]`; only ID/status/SFDP opcodes (`9F 4B 5A 90 05 35 15 AB FF`) are accepted, anything else answers `[00 …]` |
 
-`0xA1` status pages (read by `tools/open_ms2130_ctl.c`, protocol version 3):
+`0xA1` status pages (read by `tools/open_ms2130_ctl.c`, protocol version 4):
 
 | Page | Contents |
 | :--- | :--- |
@@ -197,7 +200,8 @@ All `0xE000`–`0xEFFF` registers are 32-bit little-endian (writes commit on byt
 | `1` timing | `d0..3` input frame period in 24 MHz ticks (`0xE160`, `0` = unknown; fps = 24e6 / ticks), `d4..5` raw `0xE09C` TMDS rate (TMDS kHz = raw × 375 / 64) |
 | `2` audio | `d0..3` detected HDMI ACR sample rate (Hz), `d4` UAC mute, `d5` UAC alt setting |
 | `3` output | `d0` UVC format index (`1` YUY2, `2` MJPEG), `d1` frame index (`1` 1080p, `2` 720p, `3` 1024×768, `4` 640×480), `d2..5` frame interval (100 ns) |
-| `4` info | `d0` protocol version, `d1` page count, `d2` SPI flash UID valid |
+| `4` info | `d0` protocol version, `d1` page count, `d2` SPI flash UID valid, `d3` settings (b0 = low-latency single-buffer FRC), `d4` build (b0 = git tree dirty at build time, b1 = git ID valid) — *`d3`/`d4` protocol ≥ 4* |
+| `11` build | `d0..3` first 8 hex digits of the git commit as a LE u32 (`6bff1cea` → `EA 1C FF 6B`), `d4..5` git commit count. `tools/gen_version.py` writes the same values to `build/fw_version.h`, which `ms2130_reg vidstat <build>` compares against — *protocol ≥ 4* |
 | `7` mjpeg | `d0..2` last sampled encoded frame size, `d3..5` mean of the last ~1 s of 10 Hz samples (bytes, 24-bit; `0` unless the live hardware MJPEG path is streaming) — *protocol ≥ 2* |
 | `8` out timing | `d0` live `0xF006` divider, `d1..2` htot, `d3..4` vtot, `d5` b0 = hardware path live; output fps = 480 MHz / (div + 1) / (htot × vtot) — *protocol ≥ 2* |
 | `9` mjpeg peak | `d0..2` largest sampled frame size in the last ~1 s window — *protocol ≥ 2* |

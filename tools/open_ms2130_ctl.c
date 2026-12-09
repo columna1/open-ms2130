@@ -5,7 +5,7 @@
  * Talks to the HID vendor interface (IF 4) with the open-ms2130 0xA1 status op, so it
  * works while UVC video / UAC audio are streaming. Build: `make ctl`.
  *
- *   open-ms2130-ctl [-s SERIAL | -i INDEX] [status|watch [ms]|json|list]
+ *   open-ms2130-ctl [-s SERIAL | -i INDEX] [status|watch [ms]|json|list|flash|version|latency [low|tearfree]]
  */
 #include <libusb.h>
 #include <stdint.h>
@@ -21,6 +21,8 @@
 #define HID_SET_REPORT 0x09
 #define CTRL_TIMEOUT_MS 300
 #define OP_STATUS 0xA1
+#define OP_CONFIG 0xA2
+#define CFG_LOW_LATENCY 0x01
 
 typedef struct {
     uint8_t flags;
@@ -39,6 +41,10 @@ typedef struct {
     uint32_t jpeg_last, jpeg_avg, jpeg_peak;
     uint8_t pclk_div, hw_live;
     uint16_t htot, vtot;
+    /* protocol >= 4 */
+    uint8_t low_latency, build_flags; /* build_flags: b0 git dirty, b1 git ID valid */
+    uint32_t git_hash;
+    uint16_t git_count;
 } status_t;
 
 static libusb_device_handle *devh;
@@ -62,6 +68,23 @@ static int read_page(uint8_t page, uint8_t out[6]) {
     if (r < 0) return r;
     if (resp[0] != OP_STATUS || resp[1] != page) return 1; /* firmware lacks the status op */
     memcpy(out, resp + 2, 6);
+    return 0;
+}
+
+/* Settings op 0xA2: set (if do_set) and read back one key. Returns 1 if unsupported. */
+static int config_op(uint8_t key, int do_set, uint8_t val, uint8_t *out) {
+    uint8_t cmd[8] = { OP_CONFIG, key, (uint8_t)(do_set ? 1 : 0), val };
+    uint8_t resp[8] = { 0 };
+    int r = libusb_control_transfer(devh,
+        LIBUSB_REQUEST_TYPE_CLASS | LIBUSB_RECIPIENT_INTERFACE | LIBUSB_ENDPOINT_OUT,
+        HID_SET_REPORT, (3 << 8) | 0x01, HID_IF, cmd, sizeof(cmd), CTRL_TIMEOUT_MS);
+    if (r < 0) return r;
+    r = libusb_control_transfer(devh,
+        LIBUSB_REQUEST_TYPE_CLASS | LIBUSB_RECIPIENT_INTERFACE | LIBUSB_ENDPOINT_IN,
+        HID_GET_REPORT, (3 << 8) | 0x01, HID_IF, resp, sizeof(resp), CTRL_TIMEOUT_MS);
+    if (r < 0) return r;
+    if (resp[0] != OP_CONFIG || resp[1] != key || resp[3] != 1) return 1;
+    *out = resp[2];
     return 0;
 }
 
@@ -107,6 +130,7 @@ static int read_status(status_t *s) {
     memset(s, 0, sizeof(*s));
     if ((r = read_page(4, d)) != 0) return r;
     s->proto = d[0]; s->pages = d[1]; s->uid_valid = d[2];
+    if (s->proto >= 4) { s->low_latency = d[3] & 1; s->build_flags = d[4]; }
     if ((r = read_page(0, d)) != 0) return r;
     s->flags = d[0]; s->in_w = le16(d + 1); s->in_h = le16(d + 3); s->colorspace = d[5];
     if ((r = read_page(1, d)) != 0) return r;
@@ -131,6 +155,10 @@ static int read_status(status_t *s) {
         s->pclk_div = d[0]; s->htot = le16(d + 1); s->vtot = le16(d + 3); s->hw_live = d[5] & 1;
         if ((r = read_page(9, d)) != 0) return r;
         s->jpeg_peak = le24(d);
+    }
+    if (s->proto >= 4) {
+        if ((r = read_page(11, d)) != 0) return r;
+        s->git_hash = le32(d); s->git_count = le16(d + 4);
     }
     return 0;
 }
@@ -190,6 +218,18 @@ static bw_t bandwidth(const status_t *s) {
     return b;
 }
 
+static void print_build(const status_t *s) {
+    if (s->proto < 4) printf("unknown (status protocol %u < 4)\n", s->proto);
+    else if (!(s->build_flags & 2)) printf("unknown (built outside git)\n");
+    else printf("git %08x, commit #%u%s\n", s->git_hash, s->git_count,
+                (s->build_flags & 1) ? ", dirty (uncommitted changes)" : "");
+}
+
+static const char *latency_name(const status_t *s) {
+    if (s->proto < 4) return "low-latency single-buffer (fixed, firmware predates the toggle)";
+    return s->low_latency ? "low-latency single-buffer (can tear)" : "tear-free double-buffer (+1 frame)";
+}
+
 static void print_status(const status_t *s) {
     unsigned ow, oh;
     frame_dims(s->frame_idx, &ow, &oh);
@@ -221,6 +261,7 @@ static void print_status(const status_t *s) {
     } else if (s->proto < 2) {
         printf("Bandwidth  : needs firmware with status protocol >= 2\n");
     }
+    printf("FRC mode   : %s\n", latency_name(s));
     printf("UAC audio  : %s%s\n", (s->flags & 0x40) ? "streaming (0.19 MB/s)" : (s->audio_alt ? "armed" : "idle"),
            s->audio_mute ? ", muted" : "");
     printf("USB link   : %s\n", (s->flags & 0x20) ? "SuperSpeed (5 Gbps)" : "High-Speed (480 Mbps)");
@@ -231,6 +272,8 @@ static void print_status(const status_t *s) {
     } else {
         printf("unavailable\n");
     }
+    printf("Firmware   : ");
+    print_build(s);
 }
 
 static void print_json(const status_t *s) {
@@ -259,6 +302,10 @@ static void print_json(const status_t *s) {
                b.mbps, b.peak_mbps, b.link_mbps, b.out_fps, b.frame, b.peak, s->jpeg_last);
     else
         printf("\"bandwidth\":null,");
+    if (s->proto >= 4)
+        printf("\"low_latency\":%s,\"build\":{\"git\":\"%08x\",\"count\":%u,\"dirty\":%s,\"valid\":%s},",
+               s->low_latency ? "true" : "false", s->git_hash, s->git_count,
+               (s->build_flags & 1) ? "true" : "false", (s->build_flags & 2) ? "true" : "false");
     printf("\"uid\":");
     if (s->uid_valid) {
         printf("\"");
@@ -323,7 +370,11 @@ static void usage(const char *p) {
         "  json          Same as status, as one JSON object\n"
         "  watch [ms]    Re-print status every ms milliseconds (default 1000, min 100)\n"
         "  list          List connected sticks with their serial numbers\n"
-        "  flash         Read the SPI flash JEDEC ID and Unique ID live (debug op 0xDA)\n", p);
+        "  flash         Read the SPI flash JEDEC ID and Unique ID live (debug op 0xDA)\n"
+        "  version       Print the firmware git build ID\n"
+        "  latency [low|tearfree]\n"
+        "                Show or set the FRC buffer mode: low = single-buffer (~1 frame less\n"
+        "                latency, can tear), tearfree = double-buffer (default after replug)\n", p);
 }
 
 int main(int argc, char **argv) {
@@ -337,7 +388,7 @@ int main(int argc, char **argv) {
     }
     const char *cmd = argi < argc ? argv[argi] : "status";
     if (strcmp(cmd, "status") && strcmp(cmd, "json") && strcmp(cmd, "watch") && strcmp(cmd, "list")
-        && strcmp(cmd, "flash")) {
+        && strcmp(cmd, "flash") && strcmp(cmd, "version") && strcmp(cmd, "latency")) {
         usage(argv[0]);
         return 1;
     }
@@ -356,12 +407,33 @@ int main(int argc, char **argv) {
     int r;
     if (strcmp(cmd, "flash") == 0) {
         r = print_flash();
+    } else if (strcmp(cmd, "version") == 0) {
+        if ((r = read_status(&s)) == 0) print_build(&s);
+    } else if (strcmp(cmd, "latency") == 0) {
+        const char *arg = argi + 1 < argc ? argv[argi + 1] : NULL;
+        uint8_t v = 0;
+        if (arg && strcmp(arg, "low") && strcmp(arg, "tearfree")) {
+            usage(argv[0]);
+            r = 2;
+        } else {
+            r = config_op(CFG_LOW_LATENCY, arg != NULL, (uint8_t)(arg && strcmp(arg, "low") == 0), &v);
+            if (r == 0) printf("%s\n", v ? "low (single-buffer, can tear)" : "tearfree (double-buffer)");
+        }
     } else if (strcmp(cmd, "watch") == 0) {
         long ms = argi + 1 < argc ? atol(argv[argi + 1]) : 1000;
         if (ms < 100) ms = 100; /* never hammer EP0/HID */
         struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };
+        /* Hold IF 4 only while reading, so llmon / ms2130_reg / a second ctl can use it in between */
+        libusb_release_interface(devh, HID_IF);
         for (;;) {
-            if ((r = read_status(&s)) != 0) break;
+            if ((r = libusb_claim_interface(devh, HID_IF)) < 0) {
+                if (r == LIBUSB_ERROR_NO_DEVICE) break;
+                nanosleep(&ts, NULL); /* someone else is mid-transaction; try next tick */
+                continue;
+            }
+            r = read_status(&s);
+            libusb_release_interface(devh, HID_IF);
+            if (r != 0) break;
             printf("\033[H\033[2J");
             print_status(&s);
             fflush(stdout);
@@ -374,9 +446,11 @@ int main(int argc, char **argv) {
             else print_status(&s);
         }
     }
-    if (r > 0) {
+    if (r == 1) {
         fprintf(stderr, "Device does not answer this open-ms2130 HID op (stock or older firmware?)\n");
         ret = 1;
+    } else if (r == 2) {
+        ret = 1; /* bad argument, usage already printed */
     } else if (r < 0) {
         fprintf(stderr, "HID transfer failed: %s\n", libusb_strerror(r));
         ret = 1;
