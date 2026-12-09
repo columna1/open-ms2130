@@ -13,15 +13,19 @@ Commands (one per line on the FIFO /tmp/kmsctl, created by root: chmod 666 it):
                             set an arbitrary mode (not limited to the EDID; out-of-range tests)
   bpc N                     connector "max bpc" (8 / 10 / 12: deep colour if the EDID allows it)
   range auto|full|limited   connector "Broadcast RGB" (AVI Q follows only if the EDID sets QS)
+  colorspace NAME           connector "Colorspace" (AVI colorimetry), e.g. Default, BT2020_RGB
+  hdr pq|hlg|sdr|off        HDR_OUTPUT_METADATA (DRM InfoFrame, BT.2020 primaries, 1000 nit);
+                            pixel values are sent unchanged, only the InfoFrames change
   pat patches               6x4 exact RGB patches (colour / quantization-range tests)
   pat geom                  1-px white border + 3x3 fiducial squares (scaling / placement)
   pat counter               16-bit frame counter in a top and a bottom row, page-flipped every
                             vblank, plus a moving bar (drops / repeats / tearing)
   pat solid R G B | pat ramp
+  pat steps gray|r|g|b      16 x 16 grid of all 256 codes on that channel (value = row * 16 + col)
   off | on [HZ]             disable / re-enable the CRTC (NO SIGNAL transitions)
   quit
 """
-import os, sys, time, select
+import os, sys, time, select, struct
 import numpy as np
 import pykms
 
@@ -68,6 +72,12 @@ def draw(a, pat, args, w, h):
         for i, rgb in enumerate(PATCHES):
             cx, cy = i % 6, i // 6
             fill(a, cx * cw, cy * ch, (cx + 1) * cw, (cy + 1) * ch, rgb)
+    elif pat == "steps":
+        mask = {"gray": (1, 1, 1), "r": (1, 0, 0), "g": (0, 1, 0), "b": (0, 0, 1)}[args[0]]
+        for v in range(256):
+            cx, cy = v % 16, v // 16
+            fill(a, cx * w // 16, cy * h // 16, (cx + 1) * w // 16, (cy + 1) * h // 16,
+                 tuple(v * m for m in mask))
     elif pat == "solid":
         fill(a, 0, 0, w, h, tuple(int(v) for v in args[:3]))
     elif pat == "ramp":
@@ -204,6 +214,27 @@ while True:
                     req.add(conn, "max bpc", int(p[1]))
                     r = req.commit_sync(allow_modeset=True)
                     ack(f"OK bpc {p[1]} r={r}")
+                elif p[0] == "colorspace":
+                    req = pykms.AtomicReq(card)
+                    req.add(conn, "Colorspace", {v: k for k, v in conn.get_prop("Colorspace").enums.items()}[p[1]])
+                    r = req.commit_sync(allow_modeset=True)
+                    ack(f"OK colorspace {p[1]} r={r}")
+                elif p[0] == "hdr":
+                    blob_id = 0
+                    if p[1] != "off":
+                        eotf = {"sdr": 0, "pq": 2, "hlg": 3}[p[1]]
+                        # struct hdr_output_metadata: u32 type, then hdr_metadata_infoframe
+                        # (eotf, type, 3 primaries + white point in 0.00002 units, luminances)
+                        prim = [(35400, 14600), (8500, 39850), (6550, 2300)]  # BT.2020 G, B, R
+                        data = struct.pack("<IBB8H4H", 0, eotf, 0,
+                                           *[c for xy in prim for c in xy], 15635, 16450,
+                                           1000, 50, 1000, 400)
+                        state["hdrblob"] = pykms.Blob(card, data + bytes(32 - len(data)))
+                        blob_id = state["hdrblob"].id
+                    req = pykms.AtomicReq(card)
+                    req.add(conn, "HDR_OUTPUT_METADATA", blob_id)
+                    r = req.commit_sync(allow_modeset=True)
+                    ack(f"OK hdr {p[1]} r={r}")
                 elif p[0] == "range":
                     set_range({"auto": 0, "full": 1, "limited": 2}[p[1]])
                 elif p[0] == "pat":

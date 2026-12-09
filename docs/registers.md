@@ -211,11 +211,14 @@ All `0xE000`–`0xEFFF` registers are 32-bit little-endian (writes commit on byt
 * `0xE088`: `HDMI_VIDEO_STS` (`0x07` = H/V/DE locked)
 * `0xE090`: bits 29:28 = AVMUTE / video enable (`0x10000000` = live video unmuted; `0x20000000` = force black)
 * `0xE09C`: `HDMI_CKM_RESULT` — bit 17 = `CLK_RATE_STABLE`, bits 15:0 = TMDS clock rate (`0x6300` ≈ 148.5 MHz)
+* `0xE0BC`: `HDMI_STS` — bits 31:28 = current deep-colour mode from the GCP (`4` = 24-bit, `6` = 36-bit measured; presumably `5` = 30-bit), low byte follows it (`0x41` / `0x62`). Deep colour isn't unpacked yet: see ROADMAP *Deep Colour Input*
 * `0xE14E`–`0xE151`: Detected `Htotal` (`0x0898` = 2200) & `Hactive` (`0x0780` = 1920). `Htotal` is the upper half of the 32-bit word at `0xE14C`: byte reads of `0xE14E`/`0xE14F` return 0, read the word (`dwc_hdmi_read32(0xE14C) >> 16`). `Hactive` (low half of `0xE150`) reads fine bytewise.
 * `0xE160`–`0xE163`: `HDMI_MD_FRAME_TICKS` — Measured VSYNC-to-VSYNC HDMI input frame period in 24 MHz crystal ticks (32-bit LE; e.g. `400,000` @ 60.000 Hz, `400,400` @ 59.940 Hz, `480,000` @ 50.000 Hz)
 * `0xE168`–`0xE171`: Detected `Vactive` (`0x0438` = 1080) & `Vtotal` (`0x0465` = 1125)
-* `0xE2C0`–`0xE2D4`: Synopsys Gen3 PHY I2C master (`0xE2C8` reg, `0xE2CC` wr data, `0xE2D0` rd data, `0xE2D4` `1`=WR/`2`=RD; **must use RMW** on regs `0x0D`, `0x32`, `0x52`, `0x72`)
-* `0xE3A0` (`HDMI_PDEC_AVI_HB`) & `0xE3A4` (`HDMI_PDEC_AVI_PB`): Live CEA-861 AVI InfoFrame header & PB1..PB4 (`(PB >> 5) & 3` = color space `Y1:Y0`: `0`=RGB, `1`=YCbCr422, `2`=YCbCr444, `3`=YCbCr420; `(PB >> 18) & 3` = RGB quantization range; `(PB >> 24) & 0x7F` = VIC)
+* `0xE150`: `Hactive` is counted in TMDS clocks: 2400 / 2880 for 1080p at 10 / 12-bit deep colour
+* `0xE2C0`–`0xE2D4`: Synopsys Gen3 PHY I2C master (`0xE2C8` reg, `0xE2CC` wr data, `0xE2D0` rd data, `0xE2D4` `1`=WR/`2`=RD; **must use RMW** on regs `0x0D`, `0x32`, `0x52`, `0x72`). PHY reg `0x02` = `0x2260` (8-bit): bits 6:5 change the clock the controller measures (`0x2220` → ×0.8, the 10-bit ratio; `0x2200` → wrong). At 12-bit input, `0x2240` gives a structured but ×1.5-stretched picture instead of noise. Probably the PHY's deep-colour pixel-clock ratio, not yet working end to end
+* `0xE380`: `HDMI_PDEC_GCP_AVMUTE` — byte 1 changed `0x01` → `0x02` at 12-bit deep colour (byte 0 `0x61` in both)
+* `0xE3A0` (`HDMI_PDEC_AVI_HB`) & `0xE3A4` (`HDMI_PDEC_AVI_PB`): Live CEA-861 AVI InfoFrame header & PB1..PB4 (`(PB >> 5) & 3` = color space `Y1:Y0`: `0`=RGB, `1`=YCbCr422, `2`=YCbCr444, `3`=YCbCr420; `(PB >> 18) & 3` = RGB quantization range; `(PB >> 24) & 0x7F` = VIC; `(PB >> 14) & 3` = colorimetry C, `(PB >> 20) & 7` = extended colorimetry EC: BT.2020 RGB from a Pi 5 = C 3 / EC 6, read but not acted on)
 * `0xE400`: bit 31 must remain `0` for live video output
 * `0xE800`: `HDMI_DMI_DISABLE_IF` — low bits `0..4` are active-high **disable** bits (`VID_DISABLE` etc.)! Must be `0x00005F00` (not `0x401F`!); pulse bit 15 (`0x0000DF00 -> 0x00005F00`) after PHY CDR settles (~20 ms)
 * `0xF900`–`0xF9FF`: 256-byte DDC EDID RAM (write while `0xF062` bit 7 = 1, then clear bit 7 to hand to DDC slave). CPU reads return `0xFF` unless bit 7 is set. Changing it live only takes effect once the source re-reads it, which it does after an HPD low pulse (≥ 100 ms; open-ms2130 holds HPD low ~600 ms)

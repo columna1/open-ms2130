@@ -52,7 +52,7 @@ def layout(w, h):
     """Returns dict with geometry in MCU-row / pixel units (all block aligned)."""
     gp = 16 if w >= 1600 else 8                 # glyph pixel size (px), multiple of 8
     text_w = (6 * len(MSG) - 1) * gp
-    text_x0 = ((w - text_w) // 2) & ~7
+    text_x0 = ((w - text_w) // 2) & ~7 if text_w <= w else 1 << 30  # too narrow: no text
     rows_per_font_row = gp // 8                 # MCU rows (8 px tall) per glyph row
     seg_w, gap = (48, 32) if w >= 1600 else (32, 16)
     ind_w = 4 * seg_w + 3 * gap

@@ -13,9 +13,10 @@
  *
  * Exposes:
  *   IF 0:    UVC Video Control (Input Terminal 1 -> Processing Unit 3 -> Output Terminal 2)
- *   IF 1:    UVC Video Streaming (Bulk EP 0x83), format 1 = YUY2, format 2 = MJPEG, 11 sizes
- *              (stock's list, 640x480 .. 1920x1080). SuperSpeed: 60/50/30/20/10 fps (720p YUY2
- *              also 120). High-Speed: MJPEG the same, YUY2 at the rates 480 Mbps carries.
+ *   IF 1:    UVC Video Streaming (Bulk EP 0x83), format 1 = YUY2, format 2 = MJPEG, 14 sizes
+ *              (stock's 11, 640x480 .. 1920x1080, then 640x360 / 384x216 / 320x240 for
+ *              low-resolution grabbers such as HyperHDR). SuperSpeed: 60/50/30/20/10 fps (720p
+ *              YUY2 also 120). High-Speed: MJPEG the same, YUY2 at the rates 480 Mbps carries.
  *   IF 2..3: UAC 1.0 Audio Control + Streaming (48 kHz 16-bit stereo, Isoch EP 0x82)
  *   IF 4:    HID Vendor interface (ms213x_flash / register access)
  */
@@ -43,6 +44,10 @@
  * bFrameIndex, same at both speeds and in both formats, in stock's order:
  *   1 1920x1080  2 1600x1200  3 1360x768  4 1280x1024  5 1280x960  6 1280x720
  *   7 1024x768   8 800x600    9 720x576  10 720x480   11 640x480
+ * then the small sizes stock lacks (ambilight grabbers want a small picture at full rate,
+ * and Pi 3 / Zero 2 W hosts are USB 2.0 only; all fit High-Speed YUY2 at 60 fps):
+ *  12 640x360   13 384x216   14 320x240
+ * Every size is a whole number of 16x8 MJPEG MCUs (480x270 isn't: 270 / 8 = 33.75).
  * The rate lists are the only per-speed difference. Any listed interval is honoured (see
  * video_compute_matched_timing), so the first (fastest) rate is the default.
  */
@@ -73,9 +78,16 @@
     UVC_FRAME_5R(sub,  8,  800u,  600u), \
     UVC_FRAME_5R(sub,  9,  720u,  576u), \
     UVC_FRAME_5R(sub, 10,  720u,  480u), \
-    UVC_FRAME_5R(sub, 11,  640u,  480u)
+    UVC_FRAME_5R(sub, 11,  640u,  480u), \
+    UVC_SMALL_SIZES_5R(sub)
 
-#define UVC_FRAMES_NUM 11u
+/* 640x360 / 384x216 / 320x240 @ 60/50/30/20/10, every format and speed (3 x 46 B) */
+#define UVC_SMALL_SIZES_5R(sub) \
+    UVC_FRAME_5R(sub, 12,  640u,  360u), \
+    UVC_FRAME_5R(sub, 13,  384u,  216u), \
+    UVC_FRAME_5R(sub, 14,  320u,  240u)
+
+#define UVC_FRAMES_NUM 14u
 
 /* VS_COLORFORMAT (6 B; BT.709 primaries/transfer, BT.601 matrix = the CSC's output) */
 #define UVC_VS_COLORFORMAT 6, 0x24, 0x0D, 1, 1, 4
@@ -90,7 +102,7 @@
     'Y','U','Y','2', 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71, \
     16, 1, 0, 0, 0, 0
 
-/* SuperSpeed YUY2: 60/50/30/20/10 everywhere, 720p also 120 (27 + 510 + 6 B) */
+/* SuperSpeed YUY2: 60/50/30/20/10 everywhere, 720p also 120 (27 + 648 + 6 B) */
 #define UVC_VS_YUY2_SS \
     UVC_VS_FORMAT_YUY2, \
     UVC_FRAME_5R(0x05,  1, 1920u, 1080u), \
@@ -105,9 +117,11 @@
     UVC_FRAME_5R(0x05,  9,  720u,  576u), \
     UVC_FRAME_5R(0x05, 10,  720u,  480u), \
     UVC_FRAME_5R(0x05, 11,  640u,  480u), \
+    UVC_SMALL_SIZES_5R(0x05), \
     UVC_VS_COLORFORMAT
 
-/* High-Speed YUY2: stock's list, every rate within ~42 MB/s of 480 Mbps bulk (27 + 402 + 6 B) */
+/* High-Speed YUY2: stock's list, every rate within ~42 MB/s of 480 Mbps bulk, + the small
+ * sizes at up to 60 fps (640x360@60 = 27.6 MB/s) (27 + 540 + 6 B) */
 #define UVC_VS_YUY2_HS \
     UVC_VS_FORMAT_YUY2, \
     UVC_FRAME(0x05,  1, 1920u, 1080u, 10uL,  5uL, 2, IVB(10uL), IVB(5uL)), \
@@ -121,17 +135,18 @@
     UVC_FRAME(0x05,  9,  720u,  576u, 50uL, 10uL, 4, IVB(50uL), IVB(25uL), IVB(20uL), IVB(10uL)), \
     UVC_FRAME(0x05, 10,  720u,  480u, 60uL, 10uL, 4, IVB(60uL), IVB(30uL), IVB(20uL), IVB(10uL)), \
     UVC_FRAME(0x05, 11,  640u,  480u, 60uL, 10uL, 4, IVB(60uL), IVB(30uL), IVB(20uL), IVB(10uL)), \
+    UVC_SMALL_SIZES_5R(0x05), \
     UVC_VS_COLORFORMAT
 
-/* MJPEG format #2 + 11 frames @ 60/50/30/20/10 + COLORFORMAT (11 + 506 + 6 B), same at both speeds */
+/* MJPEG format #2 + 14 frames @ 60/50/30/20/10 + COLORFORMAT (11 + 644 + 6 B), same at both speeds */
 #define UVC_VS_MJPEG \
     11, 0x24, 0x06, 2, UVC_FRAMES_NUM, 0x01, 1, 0, 0, 0, 0, \
     UVC_ALL_SIZES_5R(0x07), \
     UVC_VS_COLORFORMAT
 
 /* VS class-specific totals (wTotalLength of VS_INPUT_HEADER) */
-#define UVC_VS_SS_TOTAL (15u + 27u + 510u + 6u + 11u + 506u + 6u)  /* 1081 */
-#define UVC_VS_HS_TOTAL (15u + 27u + 402u + 6u + 11u + 506u + 6u)  /* 973 */
+#define UVC_VS_SS_TOTAL (15u + 27u + 648u + 6u + 11u + 644u + 6u)  /* 1357 */
+#define UVC_VS_HS_TOTAL (15u + 27u + 540u + 6u + 11u + 644u + 6u)  /* 1249 */
 
 #define UAC_COMMON_AC_AND_AS_HEAD \
     /* IAD: Audio Interface Collection (IF 2..3) (8 B) */ \

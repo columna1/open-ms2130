@@ -394,7 +394,11 @@ static void nsj_render_sram(void) {
     /* Geometry (block aligned; mirrors tools/nosig_jpeg.py layout()) */
     nsj_gp_shift      = (ns_width >= 1600u) ? 4u : 3u;
     nsj_rows_per_font = (uint8_t)(gp >> 3);
-    nsj_text_x0       = (uint16_t)(((ns_width - (uint16_t)(6u * msg_len[ns_msg] - 1u) * gp) >> 1) & 0xFFF8u);
+    ind_w             = (uint16_t)(6u * msg_len[ns_msg] - 1u) * gp;  /* text width */
+    /* Too narrow for the text (MJPEG glyph pixels are whole 8x8 blocks: "NO SIGNAL" is 424 px,
+     * wider than 384x216 / 320x240): show only the indicator, which is amber for OUT OF RANGE */
+    nsj_text_x0       = (ind_w > ns_width) ? 0xFFFFu
+                      : (uint16_t)(((ns_width - ind_w) >> 1) & 0xFFF8u);
     nsj_seg_w         = (ns_width >= 1600u) ? 48u : 32u;
     nsj_seg_pitch     = (uint16_t)(nsj_seg_w + ((ns_width >= 1600u) ? 32u : 16u));
     ind_w             = (uint16_t)(4u * nsj_seg_w + 3u * (nsj_seg_pitch - nsj_seg_w));

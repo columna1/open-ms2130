@@ -201,8 +201,9 @@ static __xdata uint8_t setup_pkt[8];
 
 /* 9: page 3 bFrameIndex numbers the 11-size list (1 = 1920x1080 .. 11 = 640x480, uvc.c)
  * 10: HPD policy (HID_CFG_HPD_ON_STREAM; page 4 d5 b4/b5)
- * 11: input fit / OUT OF RANGE (HID_CFG_FIT, pages 15/16, page 0 b4 also = OUT OF RANGE screen) */
-#define HID_STATUS_PROTO_VER    11u
+ * 11: input fit / OUT OF RANGE (HID_CFG_FIT, pages 15/16, page 0 b4 also = OUT OF RANGE screen)
+ * 12: page 3 bFrameIndex 12..14 = 640x360, 384x216, 320x240 (small sizes after stock's 11) */
+#define HID_STATUS_PROTO_VER    12u
 #define HID_STATUS_NUM_PAGES    17u
 
 /*

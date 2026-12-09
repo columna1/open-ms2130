@@ -363,13 +363,15 @@ static const char *cs_desc(const status_t *s) {
 }
 
 static void frame_dims(const status_t *s, unsigned *w, unsigned *h) {
-    /* protocol >= 9: stock's 11 sizes; before: 1080p, 720p, 1024x768, 640x480 */
-    static const unsigned short sz9[11][2] = {
+    /* protocol >= 9: stock's 11 sizes (>= 12: then 640x360, 384x216, 320x240);
+     * before: 1080p, 720p, 1024x768, 640x480 */
+    static const unsigned short sz9[14][2] = {
         {1920, 1080}, {1600, 1200}, {1360, 768}, {1280, 1024}, {1280, 960}, {1280, 720},
-        {1024, 768}, {800, 600}, {720, 576}, {720, 480}, {640, 480}};
+        {1024, 768}, {800, 600}, {720, 576}, {720, 480}, {640, 480},
+        {640, 360}, {384, 216}, {320, 240}};
     static const unsigned short sz8[4][2] = {{1920, 1080}, {1280, 720}, {1024, 768}, {640, 480}};
     unsigned i = s->frame_idx ? s->frame_idx - 1u : 0u;
-    if (s->proto >= 9) { if (i >= 11) i = 0; *w = sz9[i][0]; *h = sz9[i][1]; }
+    if (s->proto >= 9) { if (i >= (s->proto >= 12 ? 14u : 11u)) i = 0; *w = sz9[i][0]; *h = sz9[i][1]; }
     else               { if (i >= 4) i = 0;  *w = sz8[i][0]; *h = sz8[i][1]; }
 }
 
@@ -606,6 +608,7 @@ typedef struct {
     uint8_t vics[8], nvics;        /* CEA Video Data Block, first marked native if native_vic */
     uint8_t native_vic;
     uint8_t max_tmds_5mhz;         /* HDMI VSDB max TMDS clock */
+    uint8_t hdr;                   /* add BT.2020 Colorimetry + HDR Static Metadata (PQ, HLG) */
 } preset_t;
 
 #define STD_UNUSED 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01
@@ -615,19 +618,25 @@ static const preset_t presets[] = {
       "OMS 1080p", 2, 600, 340, 0x21, 0x08,
       { 0x81, 0xC0, 0x81, 0x80, 0x95, 0x00, 0x81, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01 },
       { &T_1080P60, &T_720P60 }, 24, 75, 15, 90, 15,
-      { 16, 31, 34, 32, 4, 19, 2, 1 }, 8, 1, 33 },
+      { 16, 31, 34, 32, 4, 19, 2, 1 }, 8, 1, 33, 0 },
     { "1080p60", "1080p60 only (plus the mandatory 640x480): sources can't pick anything else",
       "OMS 1080p60", 3, 600, 340, 0x20, 0x00, { STD_UNUSED },
       { &T_1080P60, NULL }, 48, 62, 30, 70, 15,
-      { 16, 1 }, 2, 1, 33 },
+      { 16, 1 }, 2, 1, 33, 0 },
     { "720p120", "720p120 preferred (high-frame-rate capture), 720p60 fallback, nothing larger",
       "OMS 720p120", 4, 600, 340, 0x20, 0x00, { STD_UNUSED },
       { &T_720P120, &T_720P60 }, 48, 121, 30, 95, 15,
-      { 47, 4, 1 }, 3, 1, 33 },
+      { 47, 4, 1 }, 3, 1, 33, 0 },
     { "4x3", "4:3 only: 1024x768 preferred, 800x600, 640x480 (retro / BIOS sources, pillarbox tests)",
       "OMS 4x3", 5, 400, 300, 0x21, 0x08, { STD_UNUSED },
       { &T_1024X768, &T_800X600 }, 50, 61, 30, 50, 7,
-      { 1, 2 }, 2, 0, 15 },
+      { 1, 2 }, 2, 0, 15, 0 },
+    { "hdr", "1080p60 preferred, 4K30, 720p, + HDR (PQ/HLG) and BT.2020 for HDR sources and splitters; "
+             "8-bit only (the RX can't take 10/12-bit deep colour)",
+      "OMS HDR", 6, 600, 340, 0x21, 0x08,
+      { 0x81, 0xC0, 0x81, 0x80, 0x95, 0x00, 0x81, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01 },
+      { &T_1080P60, &T_720P60 }, 24, 75, 15, 90, 30,
+      { 16, 31, 34, 32, 4, 19, 95, 1 }, 8, 1, 60, 1 },
 };
 #define NUM_PRESETS (sizeof(presets) / sizeof(presets[0]))
 
@@ -698,6 +707,12 @@ static void build_preset(const preset_t *pr, uint8_t e[256]) {
     *p++ = 0x23; *p++ = 0x09; *p++ = 0x07; *p++ = 0x01;       /* Audio: 2ch LPCM 32/44.1/48 kHz 16-bit */
     *p++ = 0x83; *p++ = 0x01; *p++ = 0x00; *p++ = 0x00;       /* Speakers: FL/FR */
     *p++ = 0xE2; *p++ = 0x00; *p++ = 0x4A;                    /* VCDB: QS = 1 (RGB range via AVI Q), IT + CE underscanned */
+    if (pr->hdr) {
+        /* No deep colour bits in the VSDB: 10/12-bit RGB/4:4:4 arrives garbled (DCM unpacking
+         * is not set up). HDR then comes as 8-bit RGB/4:4:4 or 12-bit 4:2:2, which needs no DC. */
+        *p++ = 0xE3; *p++ = 0x05; *p++ = 0xC0; *p++ = 0x00;   /* Colorimetry: BT2020 RGB + YCC */
+        *p++ = 0xE3; *p++ = 0x06; *p++ = 0x0D; *p++ = 0x01;   /* HDR static metadata: SDR, PQ, HLG; type 1 */
+    }
     *p++ = 0x67; *p++ = 0x03; *p++ = 0x0C; *p++ = 0x00;       /* HDMI VSDB, OUI 00-0C-03 */
     *p++ = 0x10; *p++ = 0x00;                                 /* physical address 1.0.0.0 */
     *p++ = 0x00; *p++ = pr->max_tmds_5mhz;
