@@ -13,7 +13,8 @@
  * Clean open-source 256-byte EDID 1.3 + CEA-861 Extension:
  *   - Preferred DTD: 1920x1080 @ 60 Hz (148.50 MHz)
  *   - Second DTD:    2560x1440 @ 60 Hz CVT-RB (241.50 MHz)
- *   - Extension DTDs: 1280x720 @ 120 Hz (148.50 MHz), 3840x2160 @ 30 Hz (297.00 MHz)
+ *   - Extension DTDs: 1280x720 @ 120 Hz (148.50 MHz), 3840x2160 @ 30 Hz (297.00 MHz),
+ *                     2560x1440 @ 30 Hz CVT-RB (120.75 MHz)
  *   - Standard/Est:  640x480, 800x600, 1024x768, 1280x720, 1280x800, 1280x1024, 1440x900, 1600x900
  *   - CEA-861 VICs:  16* (1080p60), 4 (720p60), 47 (720p120), 31 (1080p50), 19 (720p50),
  *                    34 (1080p30), 32 (1080p24), 2/3 (480p60), 17 (576p50), 1 (640x480p60),
@@ -66,10 +67,12 @@ static const __code uint8_t open_ms2130_edid[256] = {
     /* DTD #4: 3840x2160 @ 30 Hz (297.00 MHz, 4400x2250) */
     0x04, 0x74, 0x00, 0x30, 0xF2, 0x70, 0x5A, 0x80,
     0xB0, 0x58, 0x8A, 0x00, 0x58, 0x54, 0x21, 0x00, 0x00, 0x1E,
-    /* Padding to 127 bytes (47 bytes) + checksum */
+    /* DTD #5: 2560x1440 @ 30 Hz CVT-RB (120.75 MHz, 2720x1481: DTD #2 at half the clock) */
+    0x2B, 0x2F, 0x00, 0xA0, 0xA0, 0xA0, 0x29, 0x50,
+    0x30, 0x20, 0x35, 0x00, 0x58, 0x54, 0x21, 0x00, 0x00, 0x1A,
+    /* Padding to 127 bytes (29 bytes) + checksum */
     0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,
     0x00  /* Checksum placeholder (computed on upload) */
 };
 

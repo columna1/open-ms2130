@@ -848,7 +848,9 @@ void video_update_framerate(void) {
  *     then gl_dbg_settle frames without corrections while it takes effect. With only the
  *     proportional step the tear swept the picture for ~20 frames after every start.
  * Measured with the Pi 5 (1440p59.95 -> 1440p29.97, tools/check_counter.py): targets
- * 252..20 are tear-free once locked, 248 tears at the top, 24 at the bottom. Input events
+ * 252..20 are tear-free once locked, 248 tears at the top, 24 at the bottom. An input that
+ * writes the frame slower than the output reads it (1440p30 1:1) adds twice the difference to the
+ * target (gl_dbg_slow), so the read still ends behind the write. Input events
  * older than 32 periods are not used (nominal vtot until the next one).
  */
 __xdata uint8_t  gl_dbg_on = 1u;          /* 0 = off: the output free-runs at nominal vtot */
@@ -858,6 +860,7 @@ __xdata uint8_t  gl_dbg_big = 8u;         /* larger errors (lines) are corrected
 __xdata uint8_t  gl_dbg_settle = 2u;      /* frames without corrections after that */
 __xdata uint8_t  gl_dbg_jumps = 0u;       /* one-frame corrections (wrap-around) */
 __xdata uint8_t  gl_dbg_outliers = 0u;    /* big errors ignored as single readings (wrap-around) */
+__xdata uint16_t gl_dbg_slow = 0u;        /* extra target: 2 x (input write - output read time), 1/64 uframe */
 __xdata uint8_t  gl_dbg_state = 0u;       /* 0 off, 1 waiting for an input event, 2 locked */
 __xdata int16_t  gl_dbg_err = 0;          /* last phase error, 1/64 uframe (+ = output late) */
 __xdata int8_t   gl_dbg_corr = 0;         /* last vtot correction (lines, + = shorter frame) */
@@ -894,13 +897,28 @@ static void gl_on_output(void) {
     gl_p = (match_tin << 3) / 375uL;
     gl_line = (uint16_t)(((uint32_t)cur_htot * ((uint32_t)cur_f006 + 1uL) * 2uL) / 1875uL);
     if (gl_line == 0u) gl_line = 1u;
+    /* An input slower to write the frame than the output reads it (1440p30: 32.6 vs 31.6 ms)
+     * needs the read to start later, else it overtakes the write. Twice the difference: with
+     * 1x (0.81 ms at 1440p30 CVT-RB) the tear edge was only ~0.5 ms below the target, while
+     * targets up to half a period later were all clean (300 frames each).
+     * Write: h x htot / pixel clock (raw x 375/64 kHz); 32768/375 ~ 437/5 */
+    gl_dbg_slow = 0u;
+    {
+        uint16_t iw, ih;
+        uint16_t raw = hdmirx_get_pixclk_raw();
+        if (raw && hdmirx_get_input_size(&iw, &ih)) {
+            gl_e = (int32_t)((uint32_t)ih * hdmirx_get_input_htot() * 437uL / raw / 5uL)
+                 - (int32_t)((uint32_t)cur_out_h * cur_htot * ((uint32_t)cur_f006 + 1uL) * 2uL / 1875uL);
+            if (gl_e > 0 && gl_e < (int32_t)(gl_p >> 2)) gl_dbg_slow = (uint16_t)(gl_e << 1);
+        }
+    }
     if (gl_dbg_state == 2u) {
         gl_e = (int32_t)(gl_now - gl_t_in);
         if (gl_p == 0uL || (uint32_t)gl_e > (gl_p << 5)) {
             gl_dbg_state = 1u;               /* input event too old: wait for a new one */
         } else {
             while ((uint32_t)gl_e >= gl_p) gl_e -= (int32_t)gl_p;
-            gl_e -= (int32_t)((gl_p * gl_dbg_target) >> 8);
+            gl_e -= (int32_t)((gl_p * gl_dbg_target) >> 8) + (int32_t)gl_dbg_slow;
             if (gl_e > (int32_t)(gl_p >> 1)) gl_e -= (int32_t)gl_p;
             else if (gl_e < -(int32_t)(gl_p >> 1)) gl_e += (int32_t)gl_p;
             gl_dbg_err = (int16_t)gl_e;
