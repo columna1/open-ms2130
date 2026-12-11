@@ -28,6 +28,9 @@ void video_update_scaler(void);
 /* Recompute output htot/vtot/divider to match live HDMI input frame period */
 void video_update_framerate(void);
 
+/* Main loop, every pass: keeps the one-buffer (> 1080p) modes phase-locked to the input */
+void video_genlock_poll(void);
+
 /* Apply hardware BCSH (Brightness, Contrast, Saturation, Hue) registers */
 void video_set_bcsh(int8_t brightness, uint8_t contrast, uint8_t saturation, int8_t hue);
 

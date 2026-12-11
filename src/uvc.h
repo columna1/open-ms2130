@@ -43,8 +43,8 @@
 
 /* USB 3.0 & USB 2.0 Config Descriptor total lengths (UVC IF 0..1 + UAC IF 2..3 + HID IF 4).
  * Both exceed the 1 KB EP0 buffer: usb_hid.c sends them with a chained second TRB. */
-#define UVC_CFG_SS_LEN 1591u
-#define UVC_CFG_HS_LEN 1465u
+#define UVC_CFG_SS_LEN 1675u
+#define UVC_CFG_HS_LEN 1507u
 #define HID_REPORT_DESC_LEN 23u
 
 extern const __code uint8_t uvc_desc_config_ss[];

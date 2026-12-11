@@ -18,8 +18,9 @@ Commands (one per line on the FIFO /tmp/kmsctl, created by root: chmod 666 it):
                             pixel values are sent unchanged, only the InfoFrames change
   pat patches               6x4 exact RGB patches (colour / quantization-range tests)
   pat geom                  1-px white border + 3x3 fiducial squares (scaling / placement)
-  pat counter               16-bit frame counter in a top and a bottom row, page-flipped every
-                            vblank, plus a moving bar (drops / repeats / tearing)
+  pat counter               16-bit frame counter in 16 strips from the top line to the bottom
+                            line, page-flipped every vblank (drops / repeats / tearing and
+                            where it tears: tools/check_counter.py)
   pat solid R G B | pat ramp
   pat steps gray|r|g|b      16 x 16 grid of all 256 codes on that channel (value = row * 16 + col)
   off | on [HZ]             disable / re-enable the CRTC (NO SIGNAL transitions)
@@ -96,25 +97,37 @@ def draw(a, pat, args, w, h):
             for fy in (0.1, 0.5, 0.9):
                 cx, cy = int(w * fx), int(h * fy)
                 fill(a, cx - s // 2, cy - s // 2, cx - s // 2 + s, cy - s // 2 + s, (255, 255, 255))
+    elif pat == "hash":
+        # Gray, every pixel a function of its position: v = (x * 37 + y * 101 + (x ^ y)) & 255.
+        # A capture can be checked pixel by pixel (lost or interpolated columns, misplaced
+        # lines): see tools/check_hash.py. Gray keeps the chroma at 128 for 4:2:2.
+        x = np.arange(w, dtype=np.uint32)[None, :]
+        y = np.arange(h, dtype=np.uint32)[:, None]
+        v = ((x * 37 + y * 101 + (x ^ y)) & 255).astype(np.uint8)
+        a[:, :, 0] = v
+        a[:, :, 1] = v
+        a[:, :, 2] = v
     elif pat == "counter":
         fill(a, 0, 0, w, h, (60, 60, 60))
         # moving vertical bar (tear visibility)
     return a
 
 
+COUNTER_STRIPS = 16
+
+
 def draw_counter(a, n, w, h):
-    # 16 bits as blocks in a top row and a bottom row; plus a sync bar position
+    # The 16-bit counter as blocks in 16 strips spread over the frame (first at line 0, last
+    # ending at the last line): a capture whose strips disagree holds two source frames, and
+    # the first strip that differs locates the tear to h / 16 lines (tools/check_counter.py)
     bw = w // 18
-    bh = h // 10
-    for row_y in (h // 20, h - h // 20 - bh):
+    sh = max(4, h // 48)
+    for k in range(COUNTER_STRIPS):
+        y0 = min(k * h // (COUNTER_STRIPS - 1), h - sh)
         for b in range(16):
             v = 255 if (n >> (15 - b)) & 1 else 0
             x0 = bw + b * bw
-            fill(a, x0 + 2, row_y, x0 + bw - 2, row_y + bh, (v, v, v))
-    # moving bar in middle area
-    a[h // 5: h - h // 5, :, :3] = 60
-    x = (n * 16) % w
-    a[h // 5: h - h // 5, x:x + 16, :3] = 255
+            fill(a, x0 + 2, y0, x0 + bw - 2, y0 + sh, (v, v, v))
 
 
 MODE_FLAGS = {"+hsync": 0x1, "-hsync": 0x2, "+vsync": 0x4, "-vsync": 0x8, "interlace": 0x10}

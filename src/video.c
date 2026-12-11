@@ -58,6 +58,31 @@ static void video_pll2_init(void) {
 }
 
 /*
+ * PLL2 rate. Fout = 24 MHz / M * N / P with 0xD121 = M - 1 (M = 4), 0xD122 = (N - 1) & 1,
+ * 0xD123 = (N - 1) >> 1, 0xD124 bits 2:0 = P - 1; lock = 0xD12B bit 0. Stock: N = 150, P = 5
+ * = 180 MHz. Fast: N = 140, P = 4 = 210 MHz (VCO 840 MHz), as the MS2131 1440p patches use.
+ * A 2560-wide store of a 1440p60 input needs it: 2560x1440@59.95 in, read 1:1 at 96 MHz,
+ * corrupted 97 % of the pixels at 180 MHz and none at 210 MHz (Pi 5 hash pattern). Only
+ * changed while the SDRAM is powered down (video_stream_start, video_sdram_calibrate_fast).
+ */
+__xdata uint8_t vid_dbg_pll2_fast = 0u;   /* 1 = PLL2 (SDRAM clock) at 210 MHz now */
+__xdata uint8_t vid_dbg_pll2_mode = 0u;   /* 0 = fast only for outputs > 1920 wide, 1 = never, 2 = always */
+
+static void video_pll2_rate(uint8_t fast) {
+    XREG(0xD123) = fast ? 0x45u : 0x4Au;
+    XREG(0xD124) = (uint8_t)((XREG(0xD124) & 0xF8u) | (fast ? 0x03u : 0x04u));
+    for (uint16_t t = 0; t < 50000u; t++) {
+        if (XREG(0xD12B) & 0x01) break;
+    }
+    vid_dbg_pll2_fast = fast;
+}
+
+static uint8_t video_want_fast(uint16_t out_w) {
+    if (vid_dbg_pll2_mode == 1u) return 0u;
+    return (vid_dbg_pll2_mode == 2u || out_w > 1920u) ? 1u : 0u;
+}
+
+/*
  * PLL #3 / VPLL (0xD140..0xD156): Fractional Video Clock PLL (24 MHz reference).
  */
 static __xdata uint8_t current_vpll_div = 0xFF;
@@ -149,8 +174,7 @@ __xdata uint8_t vid_dbg_pwr_downs = 0u;   /* gate events (wrap-around) */
 static __xdata uint8_t pwr_saved_f003 = 0xFFu;
 static __xdata uint8_t pkt_flush_ticks = 0u;   /* post-stop packetizer flush, see video_pkt_flush_begin */
 
-static void video_power_down(void) {
-    if (vid_dbg_pwr_gated || !vid_dbg_pwr_save) return;
+static void video_power_down_now(void) {
     vid_dbg_pwr_gated = 1u;
     vid_dbg_pwr_downs++;
     XREG(0xF006) = 0x00u;                     /* output pixel clock off */
@@ -168,6 +192,11 @@ static void video_power_down(void) {
     XREG(0xF00B) &= (uint8_t)~0x40;           /* SDRAM controller reset */
     pwr_saved_f003 = XREG(0xF003);
     XREG(0xF003)  = 0x00u;
+}
+
+static void video_power_down(void) {
+    if (vid_dbg_pwr_gated || !vid_dbg_pwr_save) return;
+    video_power_down_now();
 }
 
 uint8_t video_is_gated(void) {
@@ -298,7 +327,7 @@ static __xdata uint32_t sc_rhs;
 
 static void video_write_active_windows(uint16_t out_w, uint16_t out_h,
                                        uint16_t disp_w, uint16_t disp_h, uint8_t comp) {
-    uint16_t hde_start = 96u;
+    uint16_t hde_start = (out_w > 1920u) ? 60u : 96u;  /* > 1080p: short lines, see vid_dbg_big_htot */
     uint16_t vde_start = 20u;
     uint16_t pad_x = ((out_w - disp_w) >> 1) & (uint16_t)~1u;
     uint16_t pad_y = (out_h - disp_h) >> 1;
@@ -355,6 +384,12 @@ static __xdata uint32_t match_treq;
 static __xdata uint32_t match_tout;      /* chosen output frame period, 24 MHz ticks */
 
 static __xdata uint8_t  match_frc_drop;  /* input faster than output */
+static __xdata uint8_t  match_n;         /* output period = n input periods (0 = not locked) */
+/* > 1080p outputs: output pixel clock divider (3 = 120 MHz) and htot (>= width + 76). 2636
+ * leaves 1.2 ms per frame for the read to start after the write (MS2131 tests: 2593 gave
+ * wrong pixels, an odd htot shifted the image by a pixel). */
+__xdata uint8_t  vid_dbg_big_div = 3u;
+__xdata uint16_t vid_dbg_big_htot = 2636u;
 
 static __xdata uint16_t match_cache_w = 0;
 static __xdata uint16_t match_cache_h = 0;
@@ -383,6 +418,7 @@ __xdata uint8_t  vid_dbg_fit = 1u;           /* 1 = narrow mem_w to fit, 0 = OUT
 __xdata uint16_t vid_dbg_bw_budget = 250u;   /* Mpx/s, output free-running / dropping frames */
 __xdata uint16_t vid_dbg_bw_1to1 = 290u;     /* Mpx/s, output frame-locked 1:1 to the input */
 __xdata uint16_t vid_dbg_wide_mhz = 250u;    /* fitting above this pixel clock (MHz) sets 0xF038 bit 5 */
+__xdata uint16_t vid_dbg_bw_fast = 360u;     /* Mpx/s with the SDRAM at 210 MHz (> 1920-wide outputs) */
 __xdata uint8_t  vid_dbg_in_state = VID_IN_NO_SIGNAL; /* last video_calc_geometry() result */
 __xdata uint16_t vid_dbg_mem_w = 0u;         /* stored (SDRAM) width of that result */
 __xdata uint16_t vid_dbg_load = 0u;          /* unfitted SDRAM load, Mpx/s (0 = unknown) */
@@ -392,6 +428,12 @@ static __xdata uint16_t g_in_w, g_in_h, g_disp_w, g_disp_h, g_mem_w, g_mem_h;
 static __xdata uint8_t  g_fit_wide;
 static __xdata uint8_t  applied_state = 0xFFu;   /* what video_configure_scaler() last programmed */
 static __xdata uint16_t applied_mem_w = 0u;
+/* Stored image over one FRC buffer (2^20 words = 2,097,152 px, e.g. 2560x1440): one buffer
+ * 0x000000..0x1FFFFF that the output reads while the input writes it, kept tear-free by
+ * the genlock (video_genlock_poll) */
+__xdata uint8_t vid_dbg_frc_big = 0u;
+static __xdata uint32_t frc_words;
+static void video_frc_apply_buffers(void);
 
 static uint8_t video_calc_geometry(uint16_t out_w, uint16_t out_h) {
     uint8_t st = VID_IN_LIVE;
@@ -434,8 +476,10 @@ static uint8_t video_calc_geometry(uint16_t out_w, uint16_t out_h) {
     g_mem_h = (g_in_h < g_disp_h) ? g_in_h : g_disp_h;
     /* Wide-input (> 1920 px, 0xF038 bit 5): cap SDRAM line width to in_w / 2
      * (pre_h >= 2.0x) to stay within the MS2130 pre-scaler/SDRAM write rate
-     * (e.g. 2560x1440@60 -> 1280x1080 in SDRAM -> 1920x1080 out; 4K30 -> 1920x1080). */
-    if (g_in_w > 1920u && g_mem_w > (g_in_w >> 1)) g_mem_w = g_in_w >> 1;
+     * (e.g. 2560x1440@60 -> 1280x1080 in SDRAM -> 1920x1080 out; 4K30 -> 1920x1080).
+     * Outputs wider than 1920 run the SDRAM at 210 MHz and store the full width
+     * (2560x1440@60 -> 2560x1440, pixel-exact), limited only by the budget below. */
+    if (g_in_w > 1920u && out_w <= 1920u && g_mem_w > (g_in_w >> 1)) g_mem_w = g_in_w >> 1;
 
     /* SDRAM load (needs the output timing: video_compute_matched_timing() ran first) */
     in_htot = hdmirx_get_input_htot();
@@ -449,6 +493,7 @@ static uint8_t video_calc_geometry(uint16_t out_w, uint16_t out_h) {
     vid_dbg_load = (uint16_t)g_tmp;
     budget = (match_tin != 0uL && match_tout == match_tin && !match_frc_drop)
            ? vid_dbg_bw_1to1 : vid_dbg_bw_budget;
+    if (video_want_fast(out_w)) budget = vid_dbg_bw_fast;
     if (g_tmp <= budget) goto done;
     if (!vid_dbg_fit) {
         st = VID_IN_OOR_BW;
@@ -467,6 +512,10 @@ static uint8_t video_calc_geometry(uint16_t out_w, uint16_t out_h) {
     if (g_mem_w > (uint16_t)g_tmp) g_mem_w = (uint16_t)g_tmp & (uint16_t)~1u;
     st = VID_IN_FITTED;
 done:
+    /* Shrinking horizontally, the pre-scaler writes at most 2048 px per line: 4K30 into
+     * 2560x1440 stored 2560 wide lost everything right of x = 2048 (any 0xF601 filter);
+     * stored 2048 wide and stretched by the post-scaler it is whole. 1:1 is not limited. */
+    if (g_mem_w < g_in_w && g_mem_w > 2048u) g_mem_w = 2048u;
     vid_dbg_in_state = st;
     vid_dbg_mem_w = g_mem_w;
     return st;
@@ -550,6 +599,12 @@ static void video_configure_scaler(uint16_t out_w, uint16_t out_h) {
     if (comp & SC_H_PRE) mem_w += 2u;
     write_u16le(0xF597, mem_w >> 1);
     write_u16le(0xF599, mem_w >> 1);
+    frc_words = (uint32_t)(mem_w >> 1) * (uint32_t)(mem_h + 1u);
+    comp = (frc_words > 0x100000uL) ? 1u : 0u;
+    if (comp != vid_dbg_frc_big) {
+        vid_dbg_frc_big = comp;
+        video_frc_apply_buffers();
+    }
 }
 
 void video_update_scaler(void) {
@@ -604,20 +659,57 @@ static void video_compute_matched_timing(uint16_t width, uint16_t height, uint8_
     match_cache_treq = match_treq;
 
     match_frc_drop = 0u;
+    match_n = 0u;
     if (match_tin == 0uL) {
         match_tmp = match_treq;
     } else if (is_120hz) {
         match_tmp = (match_tin >= 350000uL) ? (match_tin >> 1) : match_tin;
     } else if (match_tin + match_tin / 10uL >= match_treq) {
         match_tmp = match_tin;
+        match_n = 1u;
     } else {
         match_num = (match_treq + (match_tin >> 1)) / match_tin;   /* nearest n >= 1 */
         match_tmp = match_num * match_tin;
+        match_n = (uint8_t)match_num;
         match_num = (match_tmp > match_treq) ? match_tmp - match_treq : match_treq - match_tmp;
-        if (match_num > match_treq / 20uL) match_tmp = match_treq;
+        if (match_num > match_treq / 20uL) {
+            match_tmp = match_treq;
+            match_n = 0u;
+        }
         match_frc_drop = 1u;
     }
     match_tout = match_tmp;
+
+    if (width > 1920u) {
+        /* Over 1080p: fixed 120 MHz read (160 MHz corrupted the 2560-wide store in the MS2131
+         * tests) and short lines, so a frame is read out in ~31.6 ms: one 4M-px buffer is
+         * written while it is read, and the genlock keeps the read just behind the write.
+         * vtot sets the rate (up to 4095: 15 fps at 2636). */
+        match_f006 = vid_dbg_big_div;
+        match_htot = vid_dbg_big_htot;
+        if (match_htot < width + 76u) match_htot = width + 76u;
+        if (match_tin != 0uL) {
+            /* Always n whole input periods (unlocked, 47 % of the frames tore: 30 fps from
+             * 50 Hz), the nearest to the request but at least the read-out time: 30 fps
+             * from 50 or 75 Hz runs at 25 */
+            match_num = (uint32_t)(height + 24u) * match_htot;
+            match_num = match_num * ((uint32_t)match_f006 + 1uL) / 20uL;     /* read-out time */
+            if (!match_n) {
+                match_tmp = match_tin;                  /* nearest whole number of periods */
+                while (match_tmp + (match_tin >> 1) < match_treq) match_tmp += match_tin;
+            }
+            while (match_tmp < match_num) match_tmp += match_tin;
+            match_n = (uint8_t)(match_tmp / match_tin);
+            match_tout = match_tmp;
+            match_frc_drop = (match_n > 1u) ? 1u : 0u;
+        }
+        match_num = match_tmp * 20uL / ((uint32_t)match_f006 + 1uL);    /* pixels per frame */
+        match_tmp = (match_num + (match_htot >> 1)) / match_htot;
+        if (match_tmp < (uint32_t)height + 24uL) match_tmp = (uint32_t)height + 24uL;
+        if (match_tmp > 4095uL) match_tmp = 4095uL;
+        match_vtot = (uint16_t)match_tmp;
+        return;
+    }
 
     /* Divider: the slowest clock that still fits ~standard blanking, then fit htot <= cap */
     match_num = match_tmp * 20uL;                    /* pixels per frame x divider */
@@ -731,6 +823,157 @@ void video_update_framerate(void) {
      * video_update_scaler() may switch the stream to OUT OF RANGE) */
     if (video_calc_geometry(cur_out_w, cur_out_h) != applied_state || g_mem_w != applied_mem_w) {
         video_update_scaler();
+    }
+}
+
+/*
+ * Genlock for the one-buffer (> 1080p) modes. The input writes the buffer at the input rate
+ * (2560 px in 16.2 ms at 1440p60) while the output reads it 1:1 at 120 MHz (31.6 ms). A
+ * frame is whole only if the read of line 0 starts after the write of line 0 and less than
+ * ~1.2 ms later (then the next input frame never overtakes the read). The output timing is
+ * locked to n input periods (video_compute_matched_timing), and this keeps the phase:
+ *   - input event: 0xE160..0xE161 (input period in 24 MHz ticks, rewritten at every input
+ *     VSYNC) changes value. It alternates by a tick every 1..3 frames, so the change marks
+ *     the VSYNC that just happened (no input VSYNC flag or line counter is readable);
+ *   - output event: 0xF620 bit 0 (timing latch) clears at the output VSYNC; it is re-armed
+ *     at every event. (0xF1AC, the MS2131 patches' output event, is USB-side: it moves
+ *     once per frame but 24..37 ms apart at 30 fps.)
+ *   - time: DSTS.SOFFN, 125 us USB microframes, kept as 1/64 uframe (1.95 us) units.
+ * Per output VSYNC, d = time since the last input event modulo the input period P is
+ * compared with gl_dbg_target / 256 * P. vtot is written with the re-arm right after VSYNC
+ * (a vtot below the current line count would run the counter to 65535: ~1.5 s frozen frame):
+ *   - error within gl_dbg_big lines: changed by error / (2 lines), at most gl_dbg_max;
+ *   - larger (lock-in, a source hiccup): one frame changed by the whole error, shorter if
+ *     the blanking allows (vtot >= height + 24), else longer up to the next input frame;
+ *     then gl_dbg_settle frames without corrections while it takes effect. With only the
+ *     proportional step the tear swept the picture for ~20 frames after every start.
+ * Measured with the Pi 5 (1440p59.95 -> 1440p29.97, tools/check_counter.py): targets
+ * 252..20 are tear-free once locked, 248 tears at the top, 24 at the bottom. Input events
+ * older than 32 periods are not used (nominal vtot until the next one).
+ */
+__xdata uint8_t  gl_dbg_on = 1u;          /* 0 = off: the output free-runs at nominal vtot */
+__xdata uint8_t  gl_dbg_target = 8u;      /* output VSYNC phase target, 1/256 input period */
+__xdata uint8_t  gl_dbg_max = 16u;        /* largest proportional vtot correction (lines) */
+__xdata uint8_t  gl_dbg_big = 8u;         /* larger errors (lines) are corrected in one frame */
+__xdata uint8_t  gl_dbg_settle = 2u;      /* frames without corrections after that */
+__xdata uint8_t  gl_dbg_jumps = 0u;       /* one-frame corrections (wrap-around) */
+__xdata uint8_t  gl_dbg_outliers = 0u;    /* big errors ignored as single readings (wrap-around) */
+__xdata uint8_t  gl_dbg_state = 0u;       /* 0 off, 1 waiting for an input event, 2 locked */
+__xdata int16_t  gl_dbg_err = 0;          /* last phase error, 1/64 uframe (+ = output late) */
+__xdata int8_t   gl_dbg_corr = 0;         /* last vtot correction (lines, + = shorter frame) */
+__xdata uint8_t  gl_dbg_in_ev = 0u;       /* input events (wrap-around) */
+__xdata uint8_t  gl_dbg_out_ev = 0u;      /* output events (wrap-around) */
+__xdata uint8_t  gl_dbg_log_i = 0u;       /* next slot of gl_dbg_log */
+__xdata int8_t   gl_dbg_log[32];          /* phase errors, 1/8 uframe (15.6 us) units, clamped */
+/* The genlock armed 0xF620 since the watchdog did: a set bit at the next watchdog check is
+ * then that arm waiting for VSYNC, not a stall (it reset the bridge: short frame, phase jump) */
+static __xdata uint8_t  gl_latched = 0u;
+static __xdata uint32_t gl_now;           /* time, 1/64 uframe */
+static __xdata uint32_t gl_t_in;          /* time of the last input event */
+static __xdata uint32_t gl_p;             /* input period, 1/64 uframe */
+static __xdata int32_t  gl_e;
+static __xdata uint16_t gl_uf;            /* last DSTS.SOFFN */
+static __xdata uint16_t gl_line;          /* output line time, 1/64 uframe */
+static __xdata uint8_t  gl_e0, gl_e1, gl_settle, gl_big, gl_big_ok;
+
+static void gl_time(void) {
+    uint16_t uf = (uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3) & 0x3FFFu;
+    gl_now += (uint32_t)((uf - gl_uf) & 0x3FFFu) << 6;
+    gl_uf = uf;
+}
+
+static void gl_arm(uint16_t vtot) {
+    write_u16le(REG_TG_VTOT, vtot);
+    XREG(REG_TG_LATCH_ADDR) = 0x01;
+    gl_latched = 1u;
+}
+
+static void gl_on_output(void) {
+    int16_t corr = 0;
+    /* P: 24 MHz ticks / 3000 = uframes, x 64. Line: htot x (div + 1) / 480 MHz, same units */
+    gl_p = (match_tin << 3) / 375uL;
+    gl_line = (uint16_t)(((uint32_t)cur_htot * ((uint32_t)cur_f006 + 1uL) * 2uL) / 1875uL);
+    if (gl_line == 0u) gl_line = 1u;
+    if (gl_dbg_state == 2u) {
+        gl_e = (int32_t)(gl_now - gl_t_in);
+        if (gl_p == 0uL || (uint32_t)gl_e > (gl_p << 5)) {
+            gl_dbg_state = 1u;               /* input event too old: wait for a new one */
+        } else {
+            while ((uint32_t)gl_e >= gl_p) gl_e -= (int32_t)gl_p;
+            gl_e -= (int32_t)((gl_p * gl_dbg_target) >> 8);
+            if (gl_e > (int32_t)(gl_p >> 1)) gl_e -= (int32_t)gl_p;
+            else if (gl_e < -(int32_t)(gl_p >> 1)) gl_e += (int32_t)gl_p;
+            gl_dbg_err = (int16_t)gl_e;
+            corr = (int16_t)(gl_e / (int32_t)gl_line);              /* error in lines */
+            if (gl_settle) {
+                gl_settle--;
+                corr = 0;
+            } else if (corr > (int16_t)gl_dbg_big || corr < -(int16_t)gl_dbg_big) {
+                if (!gl_big && !gl_big_ok) {
+                    /* Only act on a second big error in a row (but on the first reading after
+                     * a start): one late reading (a long main loop pass) made a whole-error
+                     * jump and 2 torn frames in 1800 */
+                    gl_big = 1u;
+                    gl_dbg_outliers++;
+                    corr = 0;
+                } else {
+                    gl_big = 0u;
+                    gl_big_ok = 0u;
+                    /* late by more than the blanking can absorb: wait for the next input frame */
+                    if (corr > (int16_t)(cur_vtot - cur_out_h - 24u))
+                        corr = (int16_t)(((int32_t)gl_e - (int32_t)gl_p) / (int32_t)gl_line);
+                    gl_settle = gl_dbg_settle;
+                    gl_dbg_jumps++;
+                }
+            } else {
+                gl_big = 0u;
+                gl_big_ok = 0u;
+                corr >>= 1;
+                if (corr > (int16_t)gl_dbg_max) corr = (int16_t)gl_dbg_max;
+                if (corr < -(int16_t)gl_dbg_max) corr = -(int16_t)gl_dbg_max;
+            }
+            gl_e >>= 3;
+            gl_dbg_log[gl_dbg_log_i] = (gl_e > 127) ? 127 : (gl_e < -127) ? -127 : (int8_t)gl_e;
+            gl_dbg_log_i = (gl_dbg_log_i + 1u) & 31u;
+        }
+    }
+    gl_dbg_corr = (int8_t)corr;
+    gl_arm((uint16_t)((int16_t)cur_vtot - corr));
+}
+
+/* Main loop, every pass */
+void video_genlock_poll(void) {
+    uint8_t a, b;
+    if (!video_streaming || !vid_dbg_frc_big || !gl_dbg_on || !match_n) {
+        if (gl_dbg_state) {
+            gl_dbg_state = 0u;
+            if (video_streaming) gl_arm(cur_vtot);   /* back to the nominal frame length */
+        }
+        return;
+    }
+    if (!gl_dbg_state) {
+        gl_dbg_state = 1u;
+        gl_settle = 0u;
+        gl_big = 0u;
+        gl_big_ok = 1u;
+        gl_e0 = XREG(0xE160); gl_e1 = XREG(0xE161);
+        gl_uf = (uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3) & 0x3FFFu;
+        gl_arm(cur_vtot);
+        return;
+    }
+    a = XREG(0xE160);
+    b = XREG(0xE161);
+    if (a != gl_e0 || b != gl_e1) {
+        gl_e0 = a; gl_e1 = b;
+        gl_time();
+        gl_t_in = gl_now;
+        gl_dbg_in_ev++;
+        gl_dbg_state = 2u;
+    }
+    if (!(XREG(REG_TG_LATCH_ADDR) & 0x01u)) {
+        gl_time();
+        gl_dbg_out_ev++;
+        gl_on_output();
     }
 }
 
@@ -899,14 +1142,20 @@ static void video_bridge_enable(void) {
 static __xdata uint8_t frc_low_latency = 0u;
 
 static void video_frc_apply_buffers(void) {
+    XREG(0xF594) = 0x00; XREG(0xF595) = 0x00;
+    XREG(0xF587) = 0xFF; XREG(0xF588) = 0xFF;
+    if (vid_dbg_frc_big) {
+        /* Both buffers 0x000000..0x1FFFFF (4,194,304 px) */
+        REG_SDRAM_BUF1_END_HI   = 0x1F;
+        REG_SDRAM_BUF1_START_HI = 0x00;
+        XREG(0xF586) = 0x1F;
+        return;
+    }
+    XREG(0xF586) = 0x0F;                /* Buffer 0: 0x000000..0x0FFFFF */
     if (frc_low_latency) {
-        XREG(0xF594) = 0x00; XREG(0xF595) = 0x00;
-        XREG(0xF587) = 0xFF; XREG(0xF588) = 0xFF;
         REG_SDRAM_BUF1_START_HI = 0x00; /* start first: 0x000000..0x1FFFFF */
         REG_SDRAM_BUF1_END_HI   = 0x0F; /* then end:    0x000000..0x0FFFFF */
     } else {
-        XREG(0xF594) = 0x00; XREG(0xF595) = 0x00;
-        XREG(0xF587) = 0xFF; XREG(0xF588) = 0xFF;
         REG_SDRAM_BUF1_END_HI   = 0x1F; /* end first:   0x000000..0x1FFFFF */
         REG_SDRAM_BUF1_START_HI = 0x10; /* then start:  0x100000..0x1FFFFF */
     }
@@ -937,6 +1186,11 @@ uint8_t video_get_low_latency(void) {
 __xdata uint8_t sdram_dbg_tap = 0xFFu;   /* chosen tap; 0xFF = no tap passed (defaults) */
 __xdata uint8_t sdram_dbg_win = 0u;      /* length of the passing run it was centred in */
 __xdata uint8_t sdram_dbg_pass[4];       /* test result per tap: tap n = bit (n & 7) of [n >> 3] */
+/* The same at the fast SDRAM clock (210 MHz), measured at boot after video_init */
+__xdata uint8_t sdram_dbg_tap2 = 0xFFu;
+__xdata uint8_t sdram_dbg_win2 = 0u;
+__xdata uint8_t sdram_dbg_pass2[4];
+static __xdata uint8_t sdram_cal_fast = 0u;   /* calibrating at 210 MHz: no stock fallback */
 
 static void sdram_tap_load(uint8_t tap) {
     XREG(0xF5C1) = (XREG(0xF5C1) & 0xE0u) | (tap & 0x1Fu);
@@ -973,7 +1227,9 @@ static void video_sdram_calibrate(void) {
     }
     if (best_len > 32u) best_len = 32u;            /* every tap passed */
 
-    if (best_len == 0u) {
+    if (best_len == 0u && sdram_cal_fast) {
+        sdram_dbg_tap = 0xFFu;
+    } else if (best_len == 0u) {
         /* Stock's fallback: defaults, tap 0 */
         XREG(0xF5E0) &= (uint8_t)~0x70u;
         XREG(0xF5C2)  = 0x20u;
@@ -988,6 +1244,37 @@ static void video_sdram_calibrate(void) {
         sdram_dbg_tap = tap;
     }
     sdram_dbg_win = best_len;
+}
+
+/*
+ * Tap map at 210 MHz, in the state every stream runs in (gated pipeline brought back by
+ * video_power_up, VPLL running, FRC set up but no HDMI input yet, so no FRC traffic). The
+ * 180 MHz results stay in sdram_dbg_tap/win/pass. Blocks ~0.5 s at boot.
+ */
+static void video_sdram_calibrate_fast(void) {
+    uint8_t i, tap = sdram_dbg_tap, win = sdram_dbg_win;
+    uint8_t p0 = sdram_dbg_pass[0], p1 = sdram_dbg_pass[1], p2 = sdram_dbg_pass[2], p3 = sdram_dbg_pass[3];
+
+    video_pll2_rate(1u);
+    video_power_up(0x02u);
+    sdram_cal_fast = 1u;
+    video_sdram_calibrate();
+    sdram_cal_fast = 0u;
+    sdram_dbg_tap2 = sdram_dbg_tap;
+    sdram_dbg_win2 = sdram_dbg_win;
+    for (i = 0u; i < 4u; i++) sdram_dbg_pass2[i] = sdram_dbg_pass[i];
+    sdram_dbg_tap = tap;
+    sdram_dbg_win = win;
+    sdram_dbg_pass[0] = p0; sdram_dbg_pass[1] = p1; sdram_dbg_pass[2] = p2; sdram_dbg_pass[3] = p3;
+    video_power_down_now();
+    video_pll2_rate(0u);
+}
+
+/* After a PLL2 rate change: the read tap calibrated for that clock (the 180 MHz one if no
+ * tap passed at 210 MHz) */
+static void video_sdram_tap_for_clock(void) {
+    uint8_t tap = (vid_dbg_pll2_fast && sdram_dbg_tap2 != 0xFFu) ? sdram_dbg_tap2 : sdram_dbg_tap;
+    sdram_tap_load((tap == 0xFFu) ? 0u : tap);   /* 0xFF: stock's fallback tap 0 */
 }
 
 /*
@@ -1101,7 +1388,11 @@ void video_init(void) {
 
     /* Nothing streams until a host starts it */
     vid_dbg_pwr_gated = 0u;
-    video_power_down();
+    video_power_down_now();
+
+    /* Read tap for the 210 MHz SDRAM clock of the > 1080p modes (leaves the pipeline gated) */
+    video_sdram_calibrate_fast();
+    if (!vid_dbg_pwr_save) video_power_up(cur_f006);
 }
 
 /* NO SIGNAL / idle: gate the pipeline unless a post-stop packetizer flush still needs it */
@@ -1231,7 +1522,7 @@ void video_watchdog_poll(void) {
      * rates only check once per output frame period (wd_frame_ticks: 1 at >= 30 fps, 5 at 5) */
     if (++wd_vs_div < wd_frame_ticks) goto progress;
     wd_vs_div = 0u;
-    if (XREG(REG_TG_LATCH_ADDR) & 0x01u) {
+    if ((XREG(REG_TG_LATCH_ADDR) & 0x01u) && !gl_latched) {
         wd_dbg_vsync_cnt++;
         if (!wd_dbg_snap_n) {
             uint8_t i;
@@ -1263,6 +1554,7 @@ void video_watchdog_poll(void) {
         XREG(0xF007) |= 0x03;
         XREG(0xF04D) |= 0x60;
     }
+    gl_latched = 0u;
     XREG(REG_TG_LATCH_ADDR) = 0x01;
 
 progress:
@@ -1300,6 +1592,7 @@ __xdata uint8_t vid_dbg_start_cnt[2] = {0u, 0u}; /* starts at TRB0 / TRB1 (wrap-
 void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval_100ns, uint8_t is_mjpeg) {
     uint8_t is_120hz = (!is_mjpeg && width == 1280u && height == 720u
                         && frame_interval_100ns <= 100000uL) ? 1u : 0u;
+    uint8_t fast, gated;
     cur_ival = frame_interval_100ns ? frame_interval_100ns : 166666uL;
     video_pkt_flush_end();
     video_aborted = 0u;
@@ -1311,7 +1604,16 @@ void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval
     /* 0. Pre-compute frame-rate matched timing (pure computation; gives cur_f006 for
      *    video_power_up, which also relocks the VPLL), halt packetizer & JPEG, hold bridge in reset */
     video_compute_matched_timing(width, height, is_120hz);
-    video_power_up(cur_f006);
+    fast = video_want_fast(width);
+    gated = vid_dbg_pwr_gated;
+    if (fast != vid_dbg_pll2_fast) {
+        /* SDRAM clock change: only with the SDRAM powered down (as boot calibrated it) */
+        if (!gated) video_power_down_now();
+        video_pll2_rate(fast);
+        gated = 1u;
+    }
+    video_power_up(match_f006);
+    if (gated) video_sdram_tap_for_clock();
     XREG(REG_VID_PKT_CTRL)   = VID_PKT_STOP;
     XREG(REG_VID_PKT_MODE)   = 0x00u;
     XREG(REG_JPEG_CTRL + 3u) = 0x00u;

@@ -364,15 +364,16 @@ static const char *cs_desc(const status_t *s) {
 }
 
 static void frame_dims(const status_t *s, unsigned *w, unsigned *h) {
-    /* protocol >= 9: stock's 11 sizes (>= 12: then 640x360, 384x216, 320x240);
+    /* protocol >= 9: stock's 11 sizes (>= 12: then 640x360, 384x216, 320x240; >= 14: 2560x1440);
      * before: 1080p, 720p, 1024x768, 640x480 */
-    static const unsigned short sz9[14][2] = {
+    static const unsigned short sz9[15][2] = {
         {1920, 1080}, {1600, 1200}, {1360, 768}, {1280, 1024}, {1280, 960}, {1280, 720},
         {1024, 768}, {800, 600}, {720, 576}, {720, 480}, {640, 480},
-        {640, 360}, {384, 216}, {320, 240}};
+        {640, 360}, {384, 216}, {320, 240}, {2560, 1440}};
     static const unsigned short sz8[4][2] = {{1920, 1080}, {1280, 720}, {1024, 768}, {640, 480}};
     unsigned i = s->frame_idx ? s->frame_idx - 1u : 0u;
-    if (s->proto >= 9) { if (i >= (s->proto >= 12 ? 14u : 11u)) i = 0; *w = sz9[i][0]; *h = sz9[i][1]; }
+    unsigned n = s->proto >= 14 ? 15u : s->proto >= 12 ? 14u : 11u;
+    if (s->proto >= 9) { if (i >= n) i = 0; *w = sz9[i][0]; *h = sz9[i][1]; }
     else               { if (i >= 4) i = 0;  *w = sz8[i][0]; *h = sz8[i][1]; }
 }
 

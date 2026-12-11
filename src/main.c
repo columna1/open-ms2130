@@ -102,5 +102,6 @@ void main(void) {
         hdmirx_poll();
         uvc_poll();
         nosig_poll();
+        video_genlock_poll();
     }
 }
