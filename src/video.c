@@ -131,7 +131,7 @@ static void video_apply_pixel_clock(uint8_t f006_val) {
  * NO SIGNAL screen), the scaler/FRC/output pipeline has nothing to do, but it kept running
  * at full rate: 132 mA from VBUS idle vs 180 mA streaming 1080p60, with HDMI locked.
  * Measured on a KM003C with a locked 1080p60 source, one block at a time:
- *   SDRAM clock idle (0xF014 = 0x32, 0xF015 bit 0)  -22 mA
+ *   SDRAM clock idle (0xF014 = 0x32, 0xF015 bit 0)  -22 mA   (+ power-down/reset, see video_power_up)
  *   output pixel clock 0xF006 = 0 + VPLL power-down  -8 mA
  *   0xF003 = 0x00 (video/SDRAM clock enables)         -2 mA   (0xF004 bit 0: ~0)
  * -> ~100 mA idle. Left on: PLL2 (-1 mA, its init blocks), 0xF00D (audio clocks: UAC
@@ -162,6 +162,10 @@ static void video_power_down(void) {
     XREG(0xF004) &= (uint8_t)~0x01;
     XREG(0xF014)  = 0x32u;                    /* SDRAM clock idle */
     XREG(0xF015) |= 0x01u;
+    /* Full SDRAM power-down + controller reset, as stock does (see video_power_up) */
+    XREG(0xF5CF) |= 0x20u;                    /* refresh/write inhibit */
+    XREG(0xF5ED) &= (uint8_t)~0x01;           /* SDRAM power down */
+    XREG(0xF00B) &= (uint8_t)~0x40;           /* SDRAM controller reset */
     pwr_saved_f003 = XREG(0xF003);
     XREG(0xF003)  = 0x00u;
 }
@@ -170,14 +174,32 @@ uint8_t video_is_gated(void) {
     return vid_dbg_pwr_gated;
 }
 
-static void video_power_up(void) {
+/*
+ * Un-gating must bring the SDRAM back the way boot does: VPLL and output clock already
+ * running, then power up, controller out of reset, init trigger (as stock's stream start
+ * does). Otherwise the read capture comes up in a different timing state and the map of
+ * working 0xF5C1 taps changes completely (UltraSemi stick: boot fails taps 12-20; restarting
+ * only the clock (0xF014/0xF015, what this did before), or the full cycle with the VPLL off,
+ * fails 4-6, 14-17 and 26-28), so the tap calibrated at boot can be a bad one for every
+ * stream (~1.5% corrupted pixels). The VPLL rate doesn't matter, and relocking it later (a
+ * different output mode) keeps the map; the FRC/timing registers and 0xF5C1 survive the
+ * controller reset. f006_val = the new stream's 0xF006. Blocks ~40 ms (+ ~50 ms VPLL lock).
+ */
+static void video_power_up(uint8_t f006_val) {
     if (!vid_dbg_pwr_gated) return;
     vid_dbg_pwr_gated = 0u;
+    XREG(0xF003)  = pwr_saved_f003;           /* includes bit 6, SDRAM clock enable */
+    XREG(0xF004) |= 0x01u;
+    video_apply_pixel_clock(f006_val);        /* VPLL + output clock before the SDRAM */
+    XREG(0xF00B) |= 0x40u;                    /* SDRAM controller out of reset */
+    XREG(0xF5ED) |= 0x01u;                    /* SDRAM power up */
+    for (uint8_t d = 0; d < 20u; d++) {
+        delay_loops(2000);
+    }
+    XREG(0xF5CF) &= (uint8_t)~0x20u;          /* release refresh/write inhibit */
     XREG(0xF014)  = 0x23u;                    /* SDRAM clock active */
     XREG(0xF015) &= (uint8_t)~0x01;
-    XREG(0xF003)  = pwr_saved_f003;
-    XREG(0xF004) |= 0x01u;
-    /* 0xF006 + VPLL come back in video_timing_configure() -> video_apply_pixel_clock() */
+    XREG(0xF500) |= 0x01u;                    /* SDRAM init trigger */
 }
 
 static __xdata uint16_t cur_out_w = 1920u;
@@ -900,6 +922,75 @@ uint8_t video_get_low_latency(void) {
 }
 
 /*
+ * SDRAM read-capture delay (0xF5C1 bits 4:0, 32 taps). Which taps work differs per chip:
+ * on the UltraSemi stick taps 12-20 corrupt ~1.5% of the stored pixels (2-pixel words read
+ * back with data from other lines: "noisy, fuzzy" video at any input rate), the others are
+ * clean. The map only holds for the SDRAM state after a full power-up (see video_power_up).
+ * Stock (both the MACROSILICON and UltraSemi builds, config byte 0x06) never runs the
+ * 0xF5E0 BIST we used before; it does this sweep: per tap, load it (0xF5CF bit 7 pulse),
+ * start the hardware test (0xF5C0 bit 0 = 1), wait, read bit 0 (1 = pass), then take the
+ * centre of the longest passing run, wrapping from tap 31 to tap 0. If no tap passes it
+ * restores the defaults below. The test agrees with the image errors tap for tap, but only
+ * without FRC traffic (it is noise while streaming), so it runs at boot before the FRC
+ * starts. Blocks ~0.4 s at boot.
+ */
+__xdata uint8_t sdram_dbg_tap = 0xFFu;   /* chosen tap; 0xFF = no tap passed (defaults) */
+__xdata uint8_t sdram_dbg_win = 0u;      /* length of the passing run it was centred in */
+__xdata uint8_t sdram_dbg_pass[4];       /* test result per tap: tap n = bit (n & 7) of [n >> 3] */
+
+static void sdram_tap_load(uint8_t tap) {
+    XREG(0xF5C1) = (XREG(0xF5C1) & 0xE0u) | (tap & 0x1Fu);
+    XREG(0xF5CF) |= 0x80u;
+    delay_loops(200);
+    XREG(0xF5CF) &= (uint8_t)~0x80u;
+}
+
+static void video_sdram_calibrate(void) {
+    uint8_t tap, pass, lead = 0u, cur_start = 0u, cur_len = 0u, best_start = 0u, best_len = 0u;
+
+    for (tap = 0u; tap < 32u; tap++) {
+        sdram_tap_load(tap);
+        XREG(0xF5C0) |= 0x01u;
+        for (uint8_t d = 0; d < 6u; d++) {
+            delay_loops(2000);
+        }
+        pass = XREG(0xF5C0) & 0x01u;
+        if (pass) {
+            sdram_dbg_pass[tap >> 3] |= (uint8_t)(1u << (tap & 7u));
+            if (cur_start == 0u) lead++;           /* run that starts at tap 0 */
+            cur_len++;
+        } else {
+            sdram_dbg_pass[tap >> 3] &= (uint8_t)~(1u << (tap & 7u));
+            if (cur_len > best_len) { best_start = cur_start; best_len = cur_len; }
+            cur_start = tap + 1u;
+            cur_len = 0u;
+        }
+    }
+    /* A run that reaches tap 31 continues at tap 0 */
+    if (cur_len != 0u && (uint8_t)(cur_len + lead) > best_len) {
+        best_start = cur_start;
+        best_len = cur_len + lead;
+    }
+    if (best_len > 32u) best_len = 32u;            /* every tap passed */
+
+    if (best_len == 0u) {
+        /* Stock's fallback: defaults, tap 0 */
+        XREG(0xF5E0) &= (uint8_t)~0x70u;
+        XREG(0xF5C2)  = 0x20u;
+        XREG(0xF5C3) &= 0xF0u;
+        XREG(0xF5D6)  = 0x03u;
+        XREG(0xF5CF)  = (XREG(0xF5CF) & 0xF0u) | 0x02u;
+        sdram_tap_load(0u);
+        sdram_dbg_tap = 0xFFu;
+    } else {
+        tap = (best_start + (best_len >> 1)) & 0x1Fu;
+        sdram_tap_load(tap);
+        sdram_dbg_tap = tap;
+    }
+    sdram_dbg_win = best_len;
+}
+
+/*
  * SDRAM & Frame Rate Converter (FRC) initialization. Buffer 1 placement (tear-free
  * double-buffer vs low-latency single-buffer) comes from frc_low_latency.
  */
@@ -928,16 +1019,9 @@ static void video_sdram_frc_init(void) {
         delay_loops(2000);
     }
     XREG(0xF5CF) &= (uint8_t)~0x20;
-    XREG(0xF5C1)  = 0x00;
 
-    /* 4. Run SDRAM auto-calibration BIST */
-    XREG(0xF5E0)  = 0x80;
-    XREG(0xF5E0)  = 0x81;
-    for (uint8_t d = 0; d < 25u; d++) {
-        delay_loops(2000);
-    }
-    XREG(0xF5E0)  = 0x00;
-    XREG(0xF5C0) |= 0x01; /* Clear BIST status bit (W1C) */
+    /* 4. Pick the SDRAM read-capture delay tap (stock's sweep, not the 0xF5E0 BIST) */
+    video_sdram_calibrate();
 
     /* 5. FRC memory map */
     XREG(0xF583)  = 0x10;
@@ -1218,15 +1302,16 @@ void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval
                         && frame_interval_100ns <= 100000uL) ? 1u : 0u;
     cur_ival = frame_interval_100ns ? frame_interval_100ns : 166666uL;
     video_pkt_flush_end();
-    video_power_up();
     video_aborted = 0u;
     wd_stall_cnt = 0u;
     wd_f12a_pulse = 0u;
     wd_recover_phase = 0u;
     cur_is_mjpeg = is_mjpeg;
 
-    /* 0. Pre-compute frame-rate matched timing, halt packetizer & JPEG, hold bridge in reset */
+    /* 0. Pre-compute frame-rate matched timing (pure computation; gives cur_f006 for
+     *    video_power_up, which also relocks the VPLL), halt packetizer & JPEG, hold bridge in reset */
     video_compute_matched_timing(width, height, is_120hz);
+    video_power_up(cur_f006);
     XREG(REG_VID_PKT_CTRL)   = VID_PKT_STOP;
     XREG(REG_VID_PKT_MODE)   = 0x00u;
     XREG(REG_JPEG_CTRL + 3u) = 0x00u;
