@@ -837,7 +837,8 @@ void video_update_framerate(void) {
  *     the VSYNC that just happened (no input VSYNC flag or line counter is readable);
  *   - output event: 0xF620 bit 0 (timing latch) clears at the output VSYNC; it is re-armed
  *     at every event. (0xF1AC, the MS2131 patches' output event, is USB-side: it moves
- *     once per frame but 24..37 ms apart at 30 fps.)
+ *     once per USB frame, not at the output VSYNC. Timed over HID it
+ *     looked 24..54 ms apart, but HID polling itself delays frames here, see below.)
  *   - time: DSTS.SOFFN, 125 us USB microframes, kept as 1/64 uframe (1.95 us) units.
  * Per output VSYNC, d = time since the last input event modulo the input period P is
  * compared with gl_dbg_target / 256 * P. vtot is written with the re-arm right after VSYNC
@@ -868,10 +869,15 @@ __xdata uint8_t  gl_dbg_in_ev = 0u;       /* input events (wrap-around) */
 __xdata uint8_t  gl_dbg_out_ev = 0u;      /* output events (wrap-around) */
 __xdata uint8_t  gl_dbg_log_i = 0u;       /* next slot of gl_dbg_log */
 __xdata int8_t   gl_dbg_log[32];          /* phase errors, 1/8 uframe (15.6 us) units, clamped */
+__xdata uint8_t  gl_dbg_late = 2u;        /* events after a longer pass gap (uframes) don't correct */
+__xdata uint8_t  gl_dbg_late_in = 0u;     /* input events seen late (wrap-around) */
+__xdata uint8_t  gl_dbg_late_out = 0u;    /* output events seen late (wrap-around) */
+__xdata uint8_t  gl_dbg_gap_max = 0u;     /* longest pass gap while the genlock ran (uframes, write 0) */
 /* The genlock armed 0xF620 since the watchdog did: a set bit at the next watchdog check is
  * then that arm waiting for VSYNC, not a stall (it reset the bridge: short frame, phase jump) */
 static __xdata uint8_t  gl_latched = 0u;
 static __xdata uint32_t gl_now;           /* time, 1/64 uframe */
+static __xdata uint32_t gl_prev;          /* time of the previous pass */
 static __xdata uint32_t gl_t_in;          /* time of the last input event */
 static __xdata uint32_t gl_p;             /* input period, 1/64 uframe */
 static __xdata int32_t  gl_e;
@@ -961,7 +967,8 @@ static void gl_on_output(void) {
 
 /* Main loop, every pass */
 void video_genlock_poll(void) {
-    uint8_t a, b;
+    uint8_t a, b, late;
+    uint16_t gap;
     if (!video_streaming || !vid_dbg_frc_big || !gl_dbg_on || !match_n) {
         if (gl_dbg_state) {
             gl_dbg_state = 0u;
@@ -979,19 +986,37 @@ void video_genlock_poll(void) {
         gl_arm(cur_vtot);
         return;
     }
+    /* Both events are seen only when this pass runs, so each one happened somewhere between
+     * the previous pass and now. A long gap (an EP0/HID request, a 10 Hz HDMI poll) makes its
+     * time unknown: a host polling HID registers at 1440p30 gave readings late by ms, which
+     * the genlock took as phase errors and "corrected" with one-frame jumps (45 frames of
+     * 50 ms in 300). Such events only re-arm; they don't move the phase. */
+    gl_prev = gl_now;
+    gl_time();
+    gap = (uint16_t)((gl_now - gl_prev) >> 6);              /* uframes */
+    if (gap > gl_dbg_gap_max) gl_dbg_gap_max = (gap > 255u) ? 255u : (uint8_t)gap;
+    late = (gap > gl_dbg_late);
     a = XREG(0xE160);
     b = XREG(0xE161);
     if (a != gl_e0 || b != gl_e1) {
         gl_e0 = a; gl_e1 = b;
-        gl_time();
-        gl_t_in = gl_now;
         gl_dbg_in_ev++;
-        gl_dbg_state = 2u;
+        if (late) {
+            gl_dbg_late_in++;                /* keep the older event: the phase is mod P */
+        } else {
+            gl_t_in = gl_now;
+            gl_dbg_state = 2u;
+        }
     }
     if (!(XREG(REG_TG_LATCH_ADDR) & 0x01u)) {
-        gl_time();
         gl_dbg_out_ev++;
-        gl_on_output();
+        if (late) {
+            gl_dbg_late_out++;
+            gl_dbg_corr = 0;
+            gl_arm(cur_vtot);                /* nominal frame, no correction from this one */
+        } else {
+            gl_on_output();
+        }
     }
 }
 
