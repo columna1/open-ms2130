@@ -76,14 +76,18 @@ LUCC generates the application entry point, video/audio initialization
 sequence, polling loop, EDID, settings (including CRC-16), SPI, HDMI colour
 decoding, the HDMI receiver driver (hdmirx.c: PHY and CDR bring-up,
 EDID RAM, hot-plug policy, lock and frame-rate tracking), the NO SIGNAL
-and OUT OF RANGE screens (nosig.c) and audio (audio.c: rate detection,
-ASRC, FIFO recovery and the clock servo). SDCC supplies
+and OUT OF RANGE screens (nosig.c), audio (audio.c: rate detection,
+ASRC, FIFO recovery and the clock servo) and UVC probe/commit, processing
+unit controls and stream switching (uvc.c). SDCC supplies
 startup, interrupt vectors, the XINIT fixup, libraries (including the
 multiply and divide helpers that LUCC calls), linking and a separate SPI
 driver for early boot and the HID reflasher. SDCC also compiles audio.c's
 Timer0 interrupt handler and tick counter alone (-DLUCC_AUDIO_ISR), since
-LUCC has no inline assembly or interrupt handlers. LUCC preprocesses the
-remaining four drivers with SDCC headers and passes their pragmas to SDCC for code
+LUCC has no inline assembly or interrupt handlers, and the part of uvc.c
+the recovery loop runs (-DLUCC_UVC_BOOT: configuration descriptor,
+uvc_init, uvc_stream_stop and two status getters); state shared by the two
+uvc.c parts is global in the LUCC build. LUCC preprocesses the remaining
+three drivers with SDCC headers and passes their pragmas to SDCC for code
 generation. tools/outline.py shares repeated code in both kinds of module,
 keeping OUTLINE_KEEP functions inline; LUCC's helpers stay in the LUCC area. The recovery loop runs without
 executing LUCC-generated instructions. Both paths share USB code and RAM.
@@ -253,3 +257,22 @@ delivered exactly 48,000 frames. The first audio after the launch fades in
 over about 0.3 s and steps twice in phase at 0.57 s, also with the
 previous image's SDCC audio. Video capture at 1080p60 and MJPEG NO SIGNAL
 (byte-exact) were unchanged.
+
+## Hardware test of the native UVC driver
+
+The first image (5aea78ec) stored committed frame intervals two bytes off:
+LUCC aligned uint32_t struct members to four bytes while SDCC packs them,
+and uvc_state is shared with SDCC code. LUCC now caps alignment at the data
+model's max_align (1 here). The fixed image (0966ea30, 61,154 bytes of
+CODE, 23,673 from LUCC, 3,358 free) enumerates in recovery with the same
+1,675-byte configuration descriptor. After the launch the committed format,
+size and rate matched the host's request for 1080p30 MJPEG, 720p120 YUY2,
+1440p25 MJPEG, 480p20 MJPEG and 1080p60 YUY2, and streams of those modes
+delivered every frame. In 32 runs of 1080p60 MJPEG (9,300 frames) one
+frame, in the first stream after the launch, did not decode. Brightness
++40 raised mean luma by 40, saturation 0 removed chroma, ranges and
+defaults read back as listed, and backlight compensation switched
+pillarbox and stretch. NO SIGNAL (two sizes) and OUT OF RANGE matched the
+reference byte for byte; turning fit on during an OUT OF RANGE stream went
+live. Three MJPEG HDMI off/on handovers had no damaged frames and a
+900-frame YUY2 stream delivered every frame.

@@ -10,7 +10,7 @@ ifeq ($(USE_LUCC),1)
 ifneq ($(BOARD),ms2130)
 $(error The lucc port currently targets BOARD=ms2130)
 endif
-RELS := $(B)/startup.rel $(B)/rescue_spi.rel $(B)/rescue_settings.rel $(B)/audio_isr.rel $(RELS)
+RELS := $(B)/startup.rel $(B)/rescue_spi.rel $(B)/rescue_settings.rel $(B)/audio_isr.rel $(B)/uvc_boot.rel $(RELS)
 # The boot settings reader and HID reflasher must use SDCC SPI.
 RESCUE_FLAGS = -DLUCC_RESCUE -DRESCUE_SPI
 $(B)/rescue_spi.rel: src/spi_flash.c $(wildcard src/*.h) tools/lucc.mk Makefile | $(B)
@@ -21,7 +21,7 @@ $(B)/rescue_settings.rel: src/settings.c $(wildcard src/*.h) tools/lucc.mk Makef
 
 SDCC_INCLUDE ?= $(shell $(SDCC) -mmcs51 --print-search-dirs | grep -m1 "/sdcc/include$$")
 LUCC_DEPS := tools/lucc.mk $(wildcard $(LUCC)/targets/mcs51/*.lua $(LUCC)/frontend/*.lua $(LUCC)/ir/*.lua) $(LUCC)/lucc.lua
-LUCC_NATIVE_RELS := $(addprefix $(B)/,main.rel spi_flash.rel edid.rel settings.rel hdmi_info.rel hdmirx.rel nosig.rel audio.rel)
+LUCC_NATIVE_RELS := $(addprefix $(B)/,main.rel spi_flash.rel edid.rel settings.rel hdmi_info.rel hdmirx.rel nosig.rel audio.rel uvc.rel)
 $(LUCC_NATIVE_RELS): $(B)/%.rel: src/%.c $(wildcard src/*.h) $(LUCC_DEPS) Makefile tools/outline.py | $(B)
 	$(LUCC_CC) -DLUCC_NATIVE=1 -Dmain=firmware_main $< -o $(B)/$*.asm
 	$(SDAS) -plosgffw $@ $(B)/$*.asm
@@ -33,15 +33,22 @@ $(LUCC_NATIVE_RELS): $(B)/%.rel: src/%.c $(wildcard src/*.h) $(LUCC_DEPS) Makefi
 $(B)/audio_isr.rel: src/audio.c $(wildcard src/*.h) tools/lucc.mk Makefile | $(B)
 	$(SDCC) $(CFLAGS) -DLUCC_AUDIO_ISR -c $< -o $@
 
+# The recovery loop enumerates with uvc.c's descriptors and stops streams on USB reset:
+# SDCC builds that part (LUCC_UVC_BOOT), LUCC the probe, control and streaming code.
+$(B)/uvc_boot.rel: src/uvc.c $(wildcard src/*.h) tools/lucc.mk Makefile tools/outline.py | $(B)
+	$(SDCC) $(CFLAGS) $(NOOPT_uvc) -DLUCC_RESCUE -DLUCC_UVC_BOOT -S $< -o $(B)/uvc_boot.asm
+	$(SDAS) -plosgffw $@ $(B)/uvc_boot.asm
+	$(PYTHON) tools/outline.py $(B)/uvc_boot.asm --keep "$(OUTLINE_KEEP)"
+	$(SDAS) -plosgffw $@ $(B)/uvc_boot.asm
+
 $(B)/startup.rel: src/main.c $(wildcard src/*.h) tools/lucc.mk Makefile | $(B)
 	$(SDCC) $(CFLAGS) $(RESCUE_FLAGS) -DLUCC_STARTUP -c $< -o $@
 
 LUCC_CPP_usb_hid = $(RESCUE_FLAGS)
 LUCC_CPP_dwc3 = -DLUCC_RESCUE
-LUCC_CPP_uvc = -DLUCC_RESCUE
 
 # Retain the SDCC optimizer and outliner for the remaining drivers.
-$(filter-out $(B)/rescue_settings.rel $(B)/rescue_spi.rel $(B)/startup.rel $(B)/audio_isr.rel $(LUCC_NATIVE_RELS),$(RELS)): $(B)/%.rel: src/%.c $(wildcard src/*.h) $(LUCC_DEPS) Makefile tools/outline.py | $(B)
+$(filter-out $(B)/rescue_settings.rel $(B)/rescue_spi.rel $(B)/startup.rel $(B)/audio_isr.rel $(B)/uvc_boot.rel $(LUCC_NATIVE_RELS),$(RELS)): $(B)/%.rel: src/%.c $(wildcard src/*.h) $(LUCC_DEPS) Makefile tools/outline.py | $(B)
 	$(LUCC_CC) $(LUCC_CPP_$*) -I$(SDCC_INCLUDE) -E $< > $(B)/$*.c
 	$(SDCC) $(CFLAGS) $(NOOPT_$*) -S $(B)/$*.c -o $(B)/$*.asm
 	$(SDAS) -plosgffw $@ $(B)/$*.asm
