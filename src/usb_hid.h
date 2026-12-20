@@ -6,6 +6,9 @@
 
 void usb_hid_init(void);
 void usb_hid_poll(void);
+#ifdef LUCC_RESCUE
+void usb_hid_wait_for_trial(void);
+#endif
 uint8_t usb_hid_audio_alt(void);
 uint8_t usb_hid_is_superspeed(void); /* 1 = SuperSpeed link, 0 = High-Speed */
 

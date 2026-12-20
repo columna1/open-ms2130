@@ -10,7 +10,7 @@
  *                   usb2 [on|off]|hpd [always|on-stream] [--save]|fit [on|off] [--save]|
  *                   first-copy [on|off] [--save]|
  *                   edid [info|get [FILE]|set PRESET|FILE [--save]|default [--save]|presets|
- *                   export PRESET FILE]|flashread ADDR LEN]
+ *                   export PRESET FILE]|flashread ADDR LEN|backup FILE|trial [start]]
  */
 #include <libusb.h>
 #include <stdint.h>
@@ -93,11 +93,60 @@ static int hid_xfer(const uint8_t cmd[8], uint8_t resp[8], unsigned timeout_ms) 
     int r = libusb_control_transfer(devh,
         LIBUSB_REQUEST_TYPE_CLASS | LIBUSB_RECIPIENT_INTERFACE | LIBUSB_ENDPOINT_OUT,
         HID_SET_REPORT, (3 << 8) | 0x01, HID_IF, c, 8, timeout_ms);
-    if (r < 0) return r;
+    if (r != 8) return r < 0 ? r : LIBUSB_ERROR_IO;
     r = libusb_control_transfer(devh,
         LIBUSB_REQUEST_TYPE_CLASS | LIBUSB_RECIPIENT_INTERFACE | LIBUSB_ENDPOINT_IN,
         HID_GET_REPORT, (3 << 8) | 0x01, HID_IF, resp, 8, timeout_ms);
-    return r < 0 ? r : 0;
+    return r == 8 ? 0 : (r < 0 ? r : LIBUSB_ERROR_IO);
+}
+
+/* Linux can abandon the UVC probe while recovery stalls streaming controls.
+ * Ask the kernel to retry only on this handle, leaving active drivers alone. */
+static int trial_attach_video(void) {
+#ifdef __linux__
+    if (libusb_kernel_driver_active(devh, 0) == 0) {
+        int r = libusb_attach_kernel_driver(devh, 0);
+        if (r < 0 && libusb_kernel_driver_active(devh, 0) != 1) {
+            fprintf(stderr, "Trial running, UVC driver attach failed: %s\n", libusb_strerror(r));
+            return 3;
+        }
+    }
+#endif
+    return 0;
+}
+
+/* Query first so an ordinary firmware never gets the launch sequence. */
+static int trial_cmd(int start) {
+    static const char *states[] = {"waiting", "launch pending", "update locked", "running"};
+    uint8_t query[8] = {0xa4}, launch[8] = {0xa4,'L','U','C','C','R','U','N'}, resp[8];
+    int r = hid_xfer(query, resp, CTRL_TIMEOUT_MS);
+    if (r) return r;
+    if (resp[0] != 0xa4 || resp[1] > 3 || memcmp(resp+2, "LUCC", 4)) return 1;
+    printf("LUCC trial: %s\n", states[resp[1]]);
+    if (!start) return 0;
+    if (resp[1] == 3) return trial_attach_video();
+    if (resp[1] != 0) {
+        fprintf(stderr, "Trial requires recovery mode with no update in progress\n");
+        return 3;
+    }
+    /* The status stage releases the application. Do not assume a subsequent
+       GET_REPORT can complete while HDMI initialization is in progress. */
+    r = libusb_control_transfer(devh,
+        LIBUSB_REQUEST_TYPE_CLASS | LIBUSB_RECIPIENT_INTERFACE | LIBUSB_ENDPOINT_OUT,
+        HID_SET_REPORT, (3 << 8) | 0x01, HID_IF, launch, 8, CTRL_TIMEOUT_MS);
+    if (r != 8) return r < 0 ? r : LIBUSB_ERROR_IO;
+    const struct timespec delay = {0, 250000000};
+    for (int i = 0; i < 20; i++) {
+        nanosleep(&delay, NULL);
+        r = hid_xfer(query, resp, CTRL_TIMEOUT_MS);
+        if (r == LIBUSB_ERROR_NO_DEVICE) return r;
+        if (!r && resp[0] == 0xa4 && resp[1] == 3 && !memcmp(resp+2, "LUCC", 4)) {
+            puts("LUCC trial: running");
+            return trial_attach_video();
+        }
+    }
+    fprintf(stderr, "Launch sent but application did not confirm. Check trial status.\n");
+    return 3;
 }
 
 static int read_page(uint8_t page, uint8_t out[6]) {
@@ -255,6 +304,42 @@ static int flash_read(uint32_t addr, uint8_t *buf, uint32_t len) {
         addr += n; buf += n; len -= n;
     }
     return 0;
+}
+
+/* Capture the entire NOR, including settings and EDID. Never overwrite an existing backup. */
+static int backup_flash(const char *path) {
+    uint8_t op = 0x9f, id[7], page[256];
+    int r = spi_raw(&op, 1, 0, id);
+    if (r) return r;
+    if (!id[0] || id[0] == 0xff || id[2] < 16 || id[2] > 24) {
+        fprintf(stderr, "Unsupported JEDEC ID %02x%02x%02x\n", id[0], id[1], id[2]);
+        return 3;
+    }
+    uint32_t size = 1u << id[2];
+    uint8_t *data = malloc(size);
+    if (!data) return LIBUSB_ERROR_NO_MEM;
+    fprintf(stderr, "Reading %u bytes twice for verification\n", size);
+    r = flash_read(0, data, size);
+    for (uint32_t off = 0; !r && off < size; off += sizeof page) {
+        r = flash_read(off, page, sizeof page);
+        if (!r && memcmp(data + off, page, sizeof page)) {
+            fprintf(stderr, "Flash reads disagree at page 0x%06x\n", off);
+            r = 3;
+        }
+    }
+    if (!r) {
+        FILE *f = fopen(path, "wbx");
+        if (!f) { perror(path); r = 3; }
+        else {
+            size_t n = fwrite(data, 1, size, f);
+            if (fclose(f) || n != size) {
+                fprintf(stderr, "Incomplete backup: %s\n", path);
+                r = 3;
+            } else fprintf(stderr, "Saved %u matching bytes to %s\n", size, path);
+        }
+    }
+    free(data);
+    return r;
 }
 
 static int print_flashread(uint32_t addr, uint32_t len) {
@@ -1004,6 +1089,8 @@ static void usage(const char *p) {
         "  list          List connected sticks with their serial numbers\n"
         "  flash         Read the SPI flash JEDEC ID and Unique ID live (debug op 0xDA)\n"
         "  version       Print the firmware git build ID\n"
+        "  trial [start] Query LUCC recovery mode or run the application for this boot only\n"
+        "  backup FILE   Save two matching reads of the complete SPI flash to a new file\n"
         "  flashread ADDR LEN\n"
         "                Hex-dump SPI flash (both hex) via the 0xF7 op; repeated lines print '*'\n"
         "  latency [low|tearfree] [--save]\n"
@@ -1052,7 +1139,7 @@ int main(int argc, char **argv) {
     const char *cmd = argi < argc ? argv[argi] : "status";
     if (strcmp(cmd, "status") && strcmp(cmd, "json") && strcmp(cmd, "watch") && strcmp(cmd, "list")
         && strcmp(cmd, "flash") && strcmp(cmd, "version") && strcmp(cmd, "latency")
-        && strcmp(cmd, "flashread") && strcmp(cmd, "pillarbox") && strcmp(cmd, "settings")
+        && strcmp(cmd, "trial") && strcmp(cmd, "backup") && strcmp(cmd, "flashread") && strcmp(cmd, "pillarbox") && strcmp(cmd, "settings")
         && strcmp(cmd, "edid") && strcmp(cmd, "usb2") && strcmp(cmd, "hpd") && strcmp(cmd, "fit")
         && strcmp(cmd, "first-copy")) {
         usage(argv[0]);
@@ -1077,6 +1164,12 @@ int main(int argc, char **argv) {
     int r;
     if (strcmp(cmd, "flash") == 0) {
         r = print_flash();
+    } else if (strcmp(cmd, "trial") == 0) {
+        if (argi + 1 == argc) r = trial_cmd(0);
+        else if (argi + 2 == argc && !strcmp(argv[argi+1], "start")) r = trial_cmd(1);
+        else r = 2;
+    } else if (strcmp(cmd, "backup") == 0) {
+        r = argi + 2 == argc ? backup_flash(argv[argi + 1]) : 2;
     } else if (strcmp(cmd, "flashread") == 0) {
         if (argi + 2 >= argc) r = 2;
         else r = print_flashread((uint32_t)strtoul(argv[argi + 1], NULL, 16),

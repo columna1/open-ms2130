@@ -1,0 +1,196 @@
+# Building open-ms2130 with LUCC
+
+With the lucc and open-ms2130 repositories side by side, run these commands
+from open-ms2130. Both targets leave the USB device untouched.
+
+```sh
+make lucc
+make lucc-sim
+```
+
+The first target produces `build/lucc/open_ms2130.bin`. The second builds
+it if necessary, verifies the packed checksums, reports the static stack
+estimate and runs the image in a host process. The normal SDCC build stays
+in its original location. Use `LUCC=/path/to/lucc` to override the sibling
+path. Only BOARD=ms2130 is supported by this port.
+
+## Requirements
+
+- Lua 5.4 or newer, SDCC including sdas8051 and the large-model libraries,
+  Python 3, GNU Make and Git. Tested with Lua 5.5.1 and SDCC 4.6.0.
+  Set SDCC_INCLUDE if the compiler's search paths use a custom layout.
+- For simulation, a host C compiler and the local openms213x peripheral
+  sources under `build/openms213x/emulator`. These sources are outside
+  version control in this checkout. Set MODEL_DIR to use another copy.
+  **Avoid make clean here** because it deletes the whole build directory,
+  including the local peripheral sources.
+- The first simulation fetches a pinned emu8051 revision into build/lucc.
+  The Make rule generates a corrected copy of opcodes.c so stack accesses
+  use indirect internal RAM above 0x7f. The upstream direct accesses would
+  overwrite SFRs when the stack grows past 127.
+
+## Recovery and one-boot trials
+
+**This is application recovery only.** The recovery code and the trial share
+one boot image. The first installation replaces the working image. A power
+loss during programming, a bad startup or a failure in the common USB path
+can still require external recovery. A backup alone cannot restore a device
+that no longer accepts USB commands. Establish an independent way to recover
+the specific board before installing this image.
+
+Every cold boot starts in the SDCC recovery loop. It initializes SPI,
+settings and USB and waits indefinitely for an explicit HID command. Video
+and audio operation require a trial launch. A cold boot clears the launch
+request. There is no persistent opt-in, timeout or automatic rollback.
+If the application hangs, remove all power and reconnect to return to the
+recovery loop. A USB bus reset alone does not restart the CPU.
+
+Build the host tool with libusb development headers. The backup command reads
+the entire SPI chip twice and saves a new file only if both reads match.
+Keep backups outside build/. A full-chip dump includes settings and EDID and
+is larger than the firmware container accepted by the USB updater.
+
+```sh
+make B=build/lucc ctl
+build/lucc/open-ms2130-ctl list
+build/lucc/open-ms2130-ctl -s SERIAL backup ../full.bin
+python3 tools/pack_fw.py --verify ../full.bin
+```
+
+On a stick that already runs the guarded image, query the trial state with
+`build/lucc/open-ms2130-ctl -s SERIAL trial`. Use `trial start` to request one
+launch and then query again to confirm. The tool checks the recovery signature
+before sending the command, waits for a running reply, and asks Linux to
+attach the UVC driver if its initial probe failed. Repeating `trial start`
+on a running trial retries driver attachment without restarting the CPU. The feature report is A4 followed by seven ASCII
+bytes LUCCRUN. This prevents accidental launch and provides no authentication.
+The recovery loop waits for the control status stage before handing off.
+Starting a firmware write or erase in recovery disables trial launch for the
+rest of the boot. The firmware updater is restricted to the first 64 KiB
+on devices with recognized settings storage and is disabled during trials.
+Use a cold boot to return to recovery before attempting an update.
+
+## Compiler coverage
+
+LUCC generates the application entry point, video/audio initialization
+sequence, polling loop, EDID, settings (including CRC-16), SPI, HDMI colour
+decoding and the HDMI receiver driver (hdmirx.c: PHY and CDR bring-up,
+EDID RAM, hot-plug policy, lock and frame-rate tracking). SDCC supplies
+startup, interrupt vectors, the XINIT fixup, libraries (including the
+multiply and divide helpers that LUCC calls), linking and a separate SPI
+driver for early boot and the HID reflasher. LUCC preprocesses the remaining
+six drivers with SDCC headers and passes their pragmas to SDCC for code
+generation and the existing outliner. The recovery loop runs without
+executing LUCC-generated instructions. Both paths share USB code and RAM.
+In recovery, HID status pages 0, 1, 13, 15 and 16 report no HDMI input
+instead of calling the receiver driver. LUCC uses 16 bytes of SDCC's
+overlay segment as scratch registers, which moves the stack start up.
+See `lucc/targets/mcs51/README.md` for the ABI and supported operations.
+
+The LUCC code area also holds the receiver's const tables, such as the
+built-in EDID, because LUCC places const objects in CODE next to the
+functions that read them.
+
+The controller needs the saved USB speed before launching the application.
+SDCC builds a read-only settings reader with private state for that purpose.
+The LUCC application scans the log again on launch. Both scans read up to
+256 records. The second scan adds startup time and does not write to flash.
+
+## Simulation scope
+
+The harness loads the packed CODE payload at zero. It tests the update lock,
+rejects a malformed launch, injects an infinite loop at the application entry,
+resets the CPU and verifies a USB flash read while the fault is still present.
+It then restores the two modified bytes in simulated CODE, runs three polling
+passes, checks the USB device descriptor and tests a simulated page write
+across 0xffff. It uses instantaneous SPI transfers, modeled register readiness
+and a synthetic 5E 32 13 flash chip. It also uploads an EDID over HID,
+checks both repaired checksums and the contents of DDC RAM and flash,
+and clears the saved EDID. All simulated NOR writes are in memory.
+
+The map gives the start and length of the LUCC code area. The simulator
+rejects execution anywhere in this range before launch, including during
+recovery status queries. It compares the settings status returned by SDCC
+and LUCC, injects a bad CRC, fills the last slot, repeats an unchanged save,
+and tests rollover, reboot and reset.
+
+After launch the harness calls the linked HDMI decoders with synthetic
+receiver register values. It checks all 2,048 combinations of colour space,
+quantization and 7-bit VIC, the transition to DVI with no AVI header, and
+all 16 deep-colour codes. This checks the register decoding and calling
+convention. It does not simulate a physical HDMI signal or PHY training.
+
+To replay a 512 KiB backup with blank or valid saved EDID, run the command
+below. The harness replaces the first 64 KiB of its in-memory copy with the
+new image before boot. The later test writes also stay in memory.
+
+```sh
+make lucc-sim FLASH_SNAPSHOT=../full.bin
+```
+
+The simulator skips the boot ROM. It does not establish physical USB
+enumeration, flash recovery, streaming or timing. The stack report is a
+static call-path estimate.
+
+## Hardware test on 2026-12-20
+
+This test used the earlier SPI and main-loop port. The subsequent register
+allocator, code-size optimizations and native EDID, settings, HDMI
+decoder and HDMI receiver ports have only been tested in simulation.
+The simulator models receiver registers but not a physical HDMI link, so
+the receiver port in particular needs a hardware trial.
+
+One MS2130 with JEDEC 5E 32 13, initially running 7ef109f3, was tested on
+Linux. The packed image had 62,635 bytes of CODE and SHA-256
+`a3d334f04849b197b9a7704d80a9f67d5e905e4db0fd887494813a5b105ab06d`.
+The running application identifies as c4db4eab with local changes.
+Flash readback matched all 65,536 bytes of the firmware block. Settings and
+EDID sectors matched the pre-install backup.
+
+After physical reconnection the device appeared at 345f:2130 at 5 Gbps.
+The trial query returned waiting, and HID read back the flash header and
+JEDEC ID. Launch returned running. Linux initially left interface 0 unbound
+during recovery. Attaching uvcvideo with libusb after launch restored the
+video node. The host tool now includes this retry. The integrated host
+command was retested in the already-running state.
+
+The saved EDID was active, with 1024x768 HDMI input at 60 Hz. The host
+received 180 YUYV frames at 1920x1080, 60 fps (746,496,000 bytes), then
+decoded 150 MJPEG frames at 1920x1080, 50 fps without libjpeg warnings.
+Simultaneous 48 kHz stereo S16_LE capture delivered 576,000 bytes in three
+seconds. These short tests check transfer and decoding, not image quality,
+audio content, long-term stability or crash recovery on physical hardware.
+
+## Hardware test of the native receiver driver
+
+Same stick, same day. The image had 61,690 bytes of CODE (11,083 from LUCC)
+and SHA-256
+`8e1310ca8d8f6ec32cb4ea9083d572a596c3ff95ece2eb19c4bf4c28f646431d`.
+A full-chip backup taken before installation was saved outside build/.
+After flashing, a full read matched the image, the rest of the 64 KiB block
+was erased, and every byte past 0x10000 matched the backup.
+
+After a cold boot, recovery reported no HDMI input as intended. The trial
+launch locked the saved-EDID 1024x768 input at 60.002 Hz (TMDS 65 MHz) and
+decoded AVI RGB full range. 0xF039 read 0x14, which selects full-to-limited
+RGB scaling. The host received 180 YUYV frames at 1920x1080, 60 fps
+(746,496,000 bytes), with pillarbox bars at Y 16 and 0.024% of pixels
+outside 16..235 near scaled edges. It then decoded 150 MJPEG frames at
+1920x1080, 50 fps without libjpeg warnings. Simultaneous 48 kHz stereo
+capture delivered 576,000 bytes, all zero because the source was idle.
+
+A Raspberry Pi 5 then drove the input. A 1 kHz, 48 kHz tone played on its
+HDMI audio arrived at 1000 Hz with no dropouts in 10 ms blocks (the
+occasional 36..39 dB block matches the ASRC phase steps noted in the
+roadmap). Live EDID presets moved the Pi to 1080p60, 720p120 and 1440p30.
+Each locked with the expected rate, TMDS clock and AVI range (limited for
+CE timings, full for 1024x768 and 1440p30), and 60 MJPEG frames and 60
+YUYV frames at 1920x1080 came through complete with Y in 16..237. After an
+idle modeset the status reported 88.2 or 96 kHz audio. Raw ACR registers
+read over HID showed the Pi keeps the previous mode's CTS until an audio
+stream opens, so the calculation in audio.c is correct for the values it
+receives. Three HDMI output off/on cycles each dropped to NO SIGNAL and
+relocked at 1080p60. A 900-frame MJPEG stream across an off/on cycle
+switched to the NO SIGNAL screen and back and delivered all 900 frames,
+each decoding cleanly. Deep colour, 4K30 and long-term stability remain
+untested.

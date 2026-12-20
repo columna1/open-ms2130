@@ -14,6 +14,11 @@ uint32_t dwc_hdmi_read32(uint16_t addr);
 void dwc_hdmi_write32(uint16_t addr, uint32_t val);
 void dwc_hdmi_mod32(uint16_t addr, uint32_t mask, uint32_t val);
 
+/* Decode the current HDMI receiver registers (hdmi_info.c). */
+uint8_t hdmirx_read_avi(void);
+uint8_t hdmirx_rgb_full_range(void);
+uint8_t hdmirx_read_dc(void);
+
 /* Load the EDID (256 bytes, or the built-in one if NULL), initialize the DWC HDMI RX
  * controller, and assert HPD */
 void hdmirx_init(const __xdata uint8_t *edid);
@@ -49,10 +54,10 @@ uint8_t hdmirx_is_locked(void);
 /* Read detected HDMI active width/height from 0xE150/0xE168 (returns 1 if valid). Widths,
  * htot and the pixel clock below are in pixels: the mode detector counts TMDS clocks, which
  * deep colour (10/12/16-bit) makes 1.25 / 1.5 / 2x the pixel count, so they are scaled back. */
-uint8_t hdmirx_get_input_size(uint16_t *w, uint16_t *h);
+uint8_t hdmirx_get_input_size(__xdata uint16_t *w, __xdata uint16_t *h);
 
 /* Raw detected active size (any value, 0 when unknown) and input htot (0xE14E) */
-void     hdmirx_get_raw_size(uint16_t *w, uint16_t *h);
+void     hdmirx_get_raw_size(__xdata uint16_t *w, __xdata uint16_t *h);
 uint16_t hdmirx_get_input_htot(void);
 /* 1 when locked with a size hdmirx_get_input_size() rejects for ~0.5 s (OUT OF RANGE) */
 uint8_t  hdmirx_input_unsupported(void);

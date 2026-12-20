@@ -527,7 +527,11 @@ void dwc3_core_init(void) {
 
     /* 5. DCFG: SuperSpeed capable (DEVSPD = 4), or High-Speed only (DEVSPD = 0) when the
      *    saved force-USB 2.0 setting is on (settings_init() has run by now) */
+#ifdef LUCC_RESCUE
+    dwc3_forced_hs = (rescue_settings_get(SETTING_FORCE_USB2) == 1u) ? 1u : 0u;
+#else
     dwc3_forced_hs = (settings_get(SETTING_FORCE_USB2) == 1u) ? 1u : 0u;
+#endif
     r = dwc3_reg_read(DWC3_DCFG);
     r = (r & ~0x07uL) | (dwc3_forced_hs ? 0x00uL : 0x04uL);
     dwc3_reg_write(DWC3_DCFG, r);

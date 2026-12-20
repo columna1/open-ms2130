@@ -289,6 +289,17 @@ static void put_le32(__xdata uint8_t *p, uint32_t v) {
  * Firmware without this op never writes 0xA1 into the response, so hosts detect support by
  * checking resp[0] == 0xA1 && resp[1] == page.
  */
+#ifdef LUCC_RESCUE
+/* The trial request lives only in RAM. Keep serving the flasher until the
+ * host completes the control transfer. Never enter a trial mid-update. */
+enum { RESCUE_WAIT, RESCUE_PENDING, RESCUE_UPDATING, RESCUE_RUNNING };
+static __xdata uint8_t trial_state;
+/* The HDMI receiver driver is LUCC code. Report no input until a trial runs. */
+#define HDMIRX_READY (trial_state == RESCUE_RUNNING)
+#else
+#define HDMIRX_READY 1
+#endif
+
 static void hid_fill_status(uint8_t page) {
     __xdata uint8_t *d = &hid_resp_buf[2];
     uint8_t i;
@@ -301,22 +312,25 @@ static void hid_fill_status(uint8_t page) {
     switch (page) {
         case 0u:
             i = 0u;
-            if (hdmirx_is_locked())    i |= 0x01u;
-            if (hdmirx_has_5v())       i |= 0x02u;
-            if (hdmirx_clk_is_stable()) i |= 0x04u;
+            if (HDMIRX_READY) {
+                if (hdmirx_is_locked())    i |= 0x01u;
+                if (hdmirx_has_5v())       i |= 0x02u;
+                if (hdmirx_clk_is_stable()) i |= 0x04u;
+                if (hdmirx_get_input_size(&w, &h)) {
+                    put_le16(&d[1], w);
+                    put_le16(&d[3], h);
+                }
+                d[5] = hdmirx_get_colorspace();
+            }
             if (uvc_is_streaming())    i |= 0x08u;
             if (nosig_is_active())     i |= 0x10u;
             if (usb_is_ss)             i |= 0x20u;
             if (audio_is_streaming())  i |= 0x40u;
             if (uvc_get_pillarbox())   i |= 0x80u;
             d[0] = i;
-            if (hdmirx_get_input_size(&w, &h)) {
-                put_le16(&d[1], w);
-                put_le16(&d[3], h);
-            }
-            d[5] = hdmirx_get_colorspace();
             break;
         case 1u:
+            if (!HDMIRX_READY) break;
             put_le32(&d[0], hdmirx_get_frame_ticks());
             put_le16(&d[4], hdmirx_get_clk_raw());
             break;
@@ -336,6 +350,10 @@ static void hid_fill_status(uint8_t page) {
             d[2] = flash_uid_valid;
             d[3] = video_get_low_latency();
             d[4] = (uint8_t)((FW_GIT_DIRTY ? 0x01u : 0u) | (FW_GIT_VALID ? 0x02u : 0u));
+#ifdef LUCC_RESCUE
+            /* Status queries in recovery must never call the trial EDID driver. */
+            if (trial_state != RESCUE_RUNNING) { d[5] = 0u; break; }
+#endif
             d[5] = (uint8_t)(edid_live_source() | (edid_has_saved() ? 0x04u : 0u)
                              | (hdmirx_hpd_pending() ? 0x08u : 0u)
                              | (hdmirx_get_hpd_policy() ? 0x10u : 0u)
@@ -368,6 +386,16 @@ static void hid_fill_status(uint8_t page) {
             put_le16(&d[4], FW_GIT_COUNT);
             break;
         case 12u:
+#ifdef LUCC_RESCUE
+            if (trial_state != RESCUE_RUNNING) {
+                d[0] = rescue_settings_state();
+                put_le16(&d[1], rescue_settings_slots_used());
+                d[3] = rescue_settings_get(SETTING_LOW_LATENCY);
+                d[4] = rescue_settings_get(SETTING_PILLARBOX);
+                d[5] = rescue_settings_flash_capacity();
+                break;
+            }
+#endif
             d[0] = settings_state();
             put_le16(&d[1], settings_slots_used());
             d[3] = settings_get(SETTING_LOW_LATENCY);
@@ -375,6 +403,7 @@ static void hid_fill_status(uint8_t page) {
             d[5] = settings_flash_capacity();
             break;
         case 13u:
+            if (!HDMIRX_READY) break;
             d[0] = hdmi_dbg_avi_q;
             d[1] = hdmi_dbg_avi_vic;
             d[2] = hdmirx_get_rgb_full_range();
@@ -388,13 +417,14 @@ static void hid_fill_status(uint8_t page) {
             d[5] = audio_get_fifo_sts();
             break;
         case 15u:
-            d[0] = video_get_input_state();
+            d[0] = HDMIRX_READY ? video_get_input_state() : VID_IN_NO_SIGNAL;
             d[1] = (uint8_t)(video_get_fit()
                    | ((nosig_is_active() && nosig_shown_message() == NOSIG_MSG_OUT_OF_RANGE) ? 0x02u : 0u));
             put_le16(&d[2], video_get_mem_w());
             put_le16(&d[4], video_get_sdram_load());
             break;
         case 16u:
+            if (!HDMIRX_READY) break;
             hdmirx_get_raw_size(&w, &h);
             put_le16(&d[0], w);
             put_le16(&d[2], h);
@@ -556,12 +586,47 @@ static void hid_handle_edid(const __xdata uint8_t *cmd) {
     }
 }
 
+#ifdef LUCC_RESCUE
+void usb_hid_wait_for_trial(void) {
+    trial_state = RESCUE_WAIT;
+    do {
+        usb_hid_poll();
+    } while (trial_state != RESCUE_PENDING || ep0_state != EP0_SETUP);
+    trial_state = RESCUE_RUNNING;
+}
+#endif
+
 void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
     uint8_t op = cmd[0];
     uint16_t addr16;
     uint32_t addr24;
     uint16_t len;
 
+#ifdef LUCC_RESCUE
+    if (op == 0xA4u) {
+        if (trial_state == RESCUE_WAIT && cmd[1] == 'L' && cmd[2] == 'U' &&
+            cmd[3] == 'C' && cmd[4] == 'C' && cmd[5] == 'R' && cmd[6] == 'U' && cmd[7] == 'N')
+            trial_state = RESCUE_PENDING;
+        hid_resp_buf[0] = op;
+        hid_resp_buf[1] = trial_state;
+        hid_resp_buf[2] = 'L';
+        hid_resp_buf[3] = 'U';
+        hid_resp_buf[4] = 'C';
+        hid_resp_buf[5] = 'C';
+        hid_resp_buf[6] = hid_resp_buf[7] = 0;
+        return;
+    }
+    /* Only permit firmware updates from recovery. Refuse a chip erase on
+       an unidentified flash, and keep writes below the saved settings. */
+    if (op == HID_OP_FLASH_WRITE || op == HID_OP_FLASH_ERASE) {
+        if (trial_state == RESCUE_RUNNING || rescue_settings_state() == SETTINGS_ST_DISABLED)
+            return;
+        trial_state = RESCUE_UPDATING;
+    } else if (trial_state != RESCUE_RUNNING && op != HID_OP_FLASH_READ &&
+               op != HID_OP_DBG_SPI && op != HID_OP_STATUS) {
+        return;
+    }
+#endif
     switch (op) {
         case HID_OP_STATUS: /* Telemetry: A1 page -> resp[0..7] */
             hid_fill_status(cmd[1]);
@@ -648,6 +713,9 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
                 flash_write_addr = ((uint32_t)cmd[2] << 16) | ((uint32_t)cmd[3] << 8) | cmd[4];
                 flash_write_len = ((uint16_t)cmd[5] << 8) | cmd[6];
                 if (flash_write_len > SPI_PAGE_SIZE) flash_write_len = SPI_PAGE_SIZE;
+#ifdef LUCC_RESCUE
+                if (flash_write_addr + flash_write_len > 0x10000uL) flash_write_len = 0;
+#endif
                 flash_write_pos = 0;
             } else if (cmd[1] == 0x00) {
                 for (uint8_t i = 0; i < 6 && flash_write_pos < flash_write_len; i++) {
@@ -663,8 +731,13 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
         case HID_OP_FLASH_ERASE: /* Erase the firmware image area (ms213x_flash -w) */
             /* With a settings store (flash >= 128 KB) only the 64 KB block holding the image
                (max 0x10000 bytes) is erased, so saved settings at 0x10000 survive a reflash */
+#ifdef LUCC_RESCUE
+            /* The recovery gate has already checked the flash capacity. */
+            spi_flash_block_erase(0x000000uL);
+#else
             if (settings_state() != SETTINGS_ST_DISABLED) spi_flash_block_erase(0x000000uL);
             else spi_flash_chip_erase();
+#endif
             break;
 
         default:
@@ -838,6 +911,9 @@ static void ep0_handle_setup(void) {
                 ep0_state = EP0_STATUS2_IN_WAIT;
                 return;
             case USB_REQ_SET_INTERFACE:
+#ifdef LUCC_RESCUE
+                if (trial_state != RESCUE_RUNNING && wVal) goto stall;
+#endif
                 if (wIdx == USB_IF_UAC_AS) {
                     uint8_t new_alt = (uint8_t)(wVal & 0xFFu);
                     audio_alt = new_alt;
@@ -872,6 +948,9 @@ static void ep0_handle_setup(void) {
         uint8_t iface = (uint8_t)(wIdx & 0xFFu);
         uint8_t cs    = (uint8_t)(wVal >> 8);
 
+#ifdef LUCC_RESCUE
+        if (trial_state != RESCUE_RUNNING && iface != USB_IF_HID) goto stall;
+#endif
         if (iface == USB_IF_HID) {
             if (bReq == HID_REQ_GET_REPORT && (bmReq & USB_RT_DIR_IN)) {
                 usb_hid_handle_get_report(hid_cmd_buf);
@@ -879,6 +958,9 @@ static void ep0_handle_setup(void) {
                 return;
             }
             if (bReq == HID_REQ_SET_REPORT && !(bmReq & USB_RT_DIR_IN)) {
+#ifdef LUCC_RESCUE
+                if (wLen != 8u) goto stall;
+#endif
                 ep0_pending_out = OUT_HID_SET;
                 ep0_state = EP0_DATA_OUT;
                 dwc3_ep0_start_trb(0, DWC3_DMA_EP0_DATA, out_mps, DWC3_TRBCTL_CONTROL_DATA);
@@ -999,6 +1081,9 @@ static void handle_dwc3_event(uint32_t ev) {
         /* Device Event */
         uint8_t ev_type = (uint8_t)((ev >> 8) & 0x0Fu);
         if (ev_type == DWC3_DEVT_USBRST) {
+#ifdef LUCC_RESCUE
+            if (trial_state == RESCUE_PENDING) trial_state = RESCUE_WAIT;
+#endif
             ep7_start_pending = 0u;
             ep5_start_pending = 0u;
             audio_alt = 0u;
@@ -1023,6 +1108,9 @@ static void handle_dwc3_event(uint32_t ev) {
         uint8_t ev_type = (uint8_t)((ev >> 6) & 0x0Fu);
         uint8_t ev_status = (uint8_t)((ev >> 12) & 0x0Fu);
 
+#ifdef LUCC_RESCUE
+        if (trial_state != RESCUE_RUNNING && ep > 1u) return;
+#endif
         if (ep == DWC3_EP_ISOCH_IN_PHYS) { /* Isoch IN EP 0x82 (UAC Audio) */
             if (ev_type == DWC3_DEPEVT_EPCMDCMPLT) {
                 uint8_t cmd_type = (uint8_t)((ev >> 24) & 0x0Fu);
