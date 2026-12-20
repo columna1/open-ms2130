@@ -10,7 +10,7 @@ ifeq ($(USE_LUCC),1)
 ifneq ($(BOARD),ms2130)
 $(error The lucc port currently targets BOARD=ms2130)
 endif
-RELS := $(B)/startup.rel $(B)/rescue_spi.rel $(B)/rescue_settings.rel $(RELS)
+RELS := $(B)/startup.rel $(B)/rescue_spi.rel $(B)/rescue_settings.rel $(B)/audio_isr.rel $(RELS)
 # The boot settings reader and HID reflasher must use SDCC SPI.
 RESCUE_FLAGS = -DLUCC_RESCUE -DRESCUE_SPI
 $(B)/rescue_spi.rel: src/spi_flash.c $(wildcard src/*.h) tools/lucc.mk Makefile | $(B)
@@ -21,12 +21,17 @@ $(B)/rescue_settings.rel: src/settings.c $(wildcard src/*.h) tools/lucc.mk Makef
 
 SDCC_INCLUDE ?= $(shell $(SDCC) -mmcs51 --print-search-dirs | grep -m1 "/sdcc/include$$")
 LUCC_DEPS := tools/lucc.mk $(wildcard $(LUCC)/targets/mcs51/*.lua $(LUCC)/frontend/*.lua $(LUCC)/ir/*.lua) $(LUCC)/lucc.lua
-LUCC_NATIVE_RELS := $(addprefix $(B)/,main.rel spi_flash.rel edid.rel settings.rel hdmi_info.rel hdmirx.rel nosig.rel)
+LUCC_NATIVE_RELS := $(addprefix $(B)/,main.rel spi_flash.rel edid.rel settings.rel hdmi_info.rel hdmirx.rel nosig.rel audio.rel)
 $(LUCC_NATIVE_RELS): $(B)/%.rel: src/%.c $(wildcard src/*.h) $(LUCC_DEPS) Makefile tools/outline.py | $(B)
 	$(LUCC_CC) -DLUCC_NATIVE=1 -Dmain=firmware_main $< -o $(B)/$*.asm
 	$(SDAS) -plosgffw $@ $(B)/$*.asm
 	$(PYTHON) tools/outline.py $(B)/$*.asm --area LUCC --keep "$(OUTLINE_KEEP)"
 	$(SDAS) -plosgffw $@ $(B)/$*.asm
+
+# LUCC has no inline assembly or interrupt handlers: SDCC builds the Timer0 handler
+# and its tick counter from audio.c, and LUCC the rest of the file.
+$(B)/audio_isr.rel: src/audio.c $(wildcard src/*.h) tools/lucc.mk Makefile | $(B)
+	$(SDCC) $(CFLAGS) -DLUCC_AUDIO_ISR -c $< -o $@
 
 $(B)/startup.rel: src/main.c $(wildcard src/*.h) tools/lucc.mk Makefile | $(B)
 	$(SDCC) $(CFLAGS) $(RESCUE_FLAGS) -DLUCC_STARTUP -c $< -o $@
@@ -36,7 +41,7 @@ LUCC_CPP_dwc3 = -DLUCC_RESCUE
 LUCC_CPP_uvc = -DLUCC_RESCUE
 
 # Retain the SDCC optimizer and outliner for the remaining drivers.
-$(filter-out $(B)/rescue_settings.rel $(B)/rescue_spi.rel $(B)/startup.rel $(LUCC_NATIVE_RELS),$(RELS)): $(B)/%.rel: src/%.c $(wildcard src/*.h) $(LUCC_DEPS) Makefile tools/outline.py | $(B)
+$(filter-out $(B)/rescue_settings.rel $(B)/rescue_spi.rel $(B)/startup.rel $(B)/audio_isr.rel $(LUCC_NATIVE_RELS),$(RELS)): $(B)/%.rel: src/%.c $(wildcard src/*.h) $(LUCC_DEPS) Makefile tools/outline.py | $(B)
 	$(LUCC_CC) $(LUCC_CPP_$*) -I$(SDCC_INCLUDE) -E $< > $(B)/$*.c
 	$(SDCC) $(CFLAGS) $(NOOPT_$*) -S $(B)/$*.c -o $(B)/$*.asm
 	$(SDAS) -plosgffw $@ $(B)/$*.asm

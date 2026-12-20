@@ -295,8 +295,9 @@ static void put_le32(__xdata uint8_t *p, uint32_t v) {
 enum { RESCUE_WAIT, RESCUE_PENDING, RESCUE_UPDATING, RESCUE_RUNNING };
 static __xdata uint8_t trial_state;
 uint8_t usb_hid_trial_running(void) { return trial_state == RESCUE_RUNNING; }
-/* The HDMI receiver and NO SIGNAL drivers are LUCC code. Until a trial
- * runs, report no input and no NO SIGNAL screen instead of calling them. */
+/* The HDMI receiver, NO SIGNAL and audio drivers are LUCC code. Until a trial
+ * runs, report no input, no NO SIGNAL screen and no audio stream instead of
+ * calling them. */
 #define LUCC_READY (trial_state == RESCUE_RUNNING)
 #else
 #define LUCC_READY 1
@@ -327,7 +328,7 @@ static void hid_fill_status(uint8_t page) {
             if (uvc_is_streaming())    i |= 0x08u;
             if (LUCC_READY && nosig_is_active()) i |= 0x10u;
             if (usb_is_ss)             i |= 0x20u;
-            if (audio_is_streaming())  i |= 0x40u;
+            if (LUCC_READY && audio_is_streaming()) i |= 0x40u;
             if (uvc_get_pillarbox())   i |= 0x80u;
             d[0] = i;
             break;
@@ -337,6 +338,7 @@ static void hid_fill_status(uint8_t page) {
             put_le16(&d[4], hdmirx_get_clk_raw());
             break;
         case 2u:
+            if (!LUCC_READY) break;
             put_le32(&d[0], audio_get_rate());
             d[4] = audio_get_mute();
             d[5] = audio_alt;
@@ -412,6 +414,7 @@ static void hid_fill_status(uint8_t page) {
             d[3] = hdmirx_get_bpc();
             break;
         case 14u:
+            if (!LUCC_READY) break;
             put_le16(&d[0], (uint16_t)audio_get_volume());
             d[2] = audio_get_gain();
             d[3] = audio_get_health();
@@ -903,7 +906,7 @@ static void ep0_handle_setup(void) {
                     uvc_stream_stop();
                     dwc3_ep_bulk_in_clear_halt(DWC3_EP_BULK_IN_NUM);
                 } else if ((bmReq & USB_RT_RECIP_MASK) == USB_RT_RECIP_EP && wIdx == USB_EP_AUDIO_IN) {
-                    audio_stream_stop();
+                    if (LUCC_READY) audio_stream_stop();
                     /* Never issue a command while the async End Transfer is pending;
                      * the EPCMDCMPLT handler issues CLEARSTALL / re-arms instead. */
                     if (!dwc3_ep_isoch_in_is_ending()) {
@@ -924,7 +927,7 @@ static void ep0_handle_setup(void) {
                     audio_alt = new_alt;
                     if (new_alt == 0u) {
                         ep5_start_pending = 0u;
-                        audio_stream_stop();
+                        if (LUCC_READY) audio_stream_stop();
                     } else if (!dwc3_ep_isoch_in_is_active() && !dwc3_ep_isoch_in_is_ending()) {
                         dwc3_ep_cmd0(DWC3_EP_ISOCH_IN_PHYS, DWC3_DEPCMD_CLEARSTALL);
                     }
@@ -1093,7 +1096,7 @@ static void handle_dwc3_event(uint32_t ev) {
             ep5_start_pending = 0u;
             audio_alt = 0u;
             uvc_stream_stop();
-            audio_stream_stop();
+            if (LUCC_READY) audio_stream_stop();
             dwc3_ep_bulk_in_reset_state();
             dwc3_ep_isoch_in_reset_state();
             dwc3_set_address(0u);

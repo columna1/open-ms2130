@@ -75,17 +75,22 @@ Use a cold boot to return to recovery before attempting an update.
 LUCC generates the application entry point, video/audio initialization
 sequence, polling loop, EDID, settings (including CRC-16), SPI, HDMI colour
 decoding, the HDMI receiver driver (hdmirx.c: PHY and CDR bring-up,
-EDID RAM, hot-plug policy, lock and frame-rate tracking) and the NO SIGNAL
-and OUT OF RANGE screens (nosig.c). SDCC supplies
+EDID RAM, hot-plug policy, lock and frame-rate tracking), the NO SIGNAL
+and OUT OF RANGE screens (nosig.c) and audio (audio.c: rate detection,
+ASRC, FIFO recovery and the clock servo). SDCC supplies
 startup, interrupt vectors, the XINIT fixup, libraries (including the
 multiply and divide helpers that LUCC calls), linking and a separate SPI
-driver for early boot and the HID reflasher. LUCC preprocesses the remaining
-five drivers with SDCC headers and passes their pragmas to SDCC for code
+driver for early boot and the HID reflasher. SDCC also compiles audio.c's
+Timer0 interrupt handler and tick counter alone (-DLUCC_AUDIO_ISR), since
+LUCC has no inline assembly or interrupt handlers. LUCC preprocesses the
+remaining four drivers with SDCC headers and passes their pragmas to SDCC for code
 generation. tools/outline.py shares repeated code in both kinds of module,
 keeping OUTLINE_KEEP functions inline; LUCC's helpers stay in the LUCC area. The recovery loop runs without
 executing LUCC-generated instructions. Both paths share USB code and RAM.
-In recovery, HID status pages 0, 1, 13, 15 and 16 report no HDMI input
-and no NO SIGNAL screen instead of calling LUCC code, and uvc.c skips
+In recovery, HID status pages 0, 1, 2, 13, 14, 15 and 16 report no HDMI
+input, no NO SIGNAL screen and no audio instead of calling LUCC code, USB
+reset, alt 0 and CLEAR_FEATURE on the audio endpoint skip
+audio_stream_stop(), and uvc.c skips
 nosig_init() and nosig_stream_stop() (the launch calls nosig_init()). LUCC uses 16 bytes of SDCC's
 overlay segment as scratch registers, which moves the stack start up.
 See `lucc/targets/mcs51/README.md` for the ABI and supported operations.
@@ -231,3 +236,20 @@ then clean; relocks did not reproduce it. MJPEG NO SIGNAL matched the
 reference at four sizes, OUT OF RANGE at 1080p, and YUY2 NO SIGNAL showed
 the same levels and text rows. Handovers behaved as with the previous
 image, including the truncated last live frame in 2 of 3 MJPEG runs.
+
+## Hardware test of the native audio driver
+
+Image SHA-256 prefix 61eff2c2: 61,248 bytes of CODE, 20,904 from LUCC,
+3,264 bytes free. With the Pi as source: a 1 kHz tone at 48 kHz over 62 s
+drifted 9.9 samples (the Pi's clock against the host's, about 3 ppm) with
+no step above 0.49 samples, and 99% of 10 ms blocks above 40 dB (the rest
+at 36-39 dB, as before). While streaming, the servo's filtered error stayed
+within about 4 samples, its table index moved between nominal and -36 ppm,
+and it rejected no intervals. 44.1 and 32 kHz inputs came through at the
+right frequency with no slips; at 44.1 kHz the hardware ASRC adds spurs at
+3.9 kHz +- 1 kHz (-37 dBc), with its registers read back as expected
+(0xF841 = 01, input 44100, output 192000). Ten one-second captures each
+delivered exactly 48,000 frames. The first audio after the launch fades in
+over about 0.3 s and steps twice in phase at 0.57 s, also with the
+previous image's SDCC audio. Video capture at 1080p60 and MJPEG NO SIGNAL
+(byte-exact) were unchanged.
