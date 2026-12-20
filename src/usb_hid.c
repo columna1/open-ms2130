@@ -13,6 +13,25 @@
 #include "fw_version.h" /* generated into build/ by tools/gen_version.py */
 
 /*
+ * The LUCC build (tools/lucc.mk) splits this file. SDCC compiles HID_PART_BOOT
+ * (LUCC_RESCUE): USB enumeration, EP0, events and the HID command dispatcher the
+ * recovery loop runs. LUCC compiles HID_PART_LIVE: the settings and EDID commands,
+ * which recovery refuses until a trial runs. hid_resp_buf and the two handlers are
+ * global there (HID_SHARED). Other builds compile both parts.
+ */
+#if defined(LUCC_NATIVE)
+#define HID_PART_LIVE
+#define HID_SHARED
+#elif defined(LUCC_RESCUE)
+#define HID_PART_BOOT
+#define HID_SHARED
+#else
+#define HID_PART_BOOT
+#define HID_PART_LIVE
+#define HID_SHARED static
+#endif
+
+/*
  * USB 2.0/3.0 EP0 control engine, DWC3 event dispatcher, and HID flash/register server.
  *
  * Enumerates as VID 0x345F PID 0x2130 with:
@@ -88,6 +107,7 @@
 #define USB_PID_LO 0x30
 #endif
 
+#ifdef HID_PART_BOOT
 static const __code uint8_t desc_dev_usb2[18] = {
     18, 0x01,       /* bLength, DEVICE */
     0x00, 0x02,     /* bcdUSB 2.00 */
@@ -141,19 +161,25 @@ static const __code uint8_t desc_str1[24] = {
     24, 0x03,
     'o',0,'p',0,'e',0,'n',0,'-',0,'m',0,'s',0,'2',0,'1',0,'3',0,'0',0
 };
+#endif
 #ifdef BOARD_MS2131
 /* Product name: many programs show it after the manufacturer's */
+#ifdef HID_PART_BOOT
 static const __code uint8_t desc_str2[30] = {
     30, 0x03,
     'M',0,'S',0,'2',0,'1',0,'3',0,'1',0,' ',0,'C',0,'a',0,'p',0,'t',0,'u',0,'r',0,'e',0
 };
+#endif
 #else
+#ifdef HID_PART_BOOT
 static const __code uint8_t desc_str2[24] = {
     24, 0x03,
     'o',0,'p',0,'e',0,'n',0,'-',0,'m',0,'s',0,'2',0,'1',0,'3',0,'0',0
 };
 #endif
+#endif
 /* Fallback serial when the SPI flash has no readable Unique ID */
+#ifdef HID_PART_BOOT
 static const __code uint8_t desc_str3[18] = {
     18, 0x03,
     '0',0,'0',0,'0',0,'0',0,'0',0,'0',0,'0',0,'1',0
@@ -162,17 +188,26 @@ static const __code uint8_t desc_str3[18] = {
 /* --- HID & UVC Protocol State --- */
 
 static __xdata uint8_t flash_page_buf[SPI_PAGE_SIZE];
-static __xdata uint8_t hid_resp_buf[8];
+HID_SHARED __xdata uint8_t hid_resp_buf[8];
+#endif
+#ifndef HID_PART_BOOT
+extern __xdata uint8_t hid_resp_buf[8];
+#endif
+
+#ifdef HID_PART_BOOT
 static __xdata uint8_t hid_cmd_buf[8];
 static __xdata uint8_t uvc_ctrl_buf[UVC_PROBE_LEN];
+#endif
 /* Serial string descriptor built at boot from the SPI flash 128-bit UID (32 hex chars) */
 #define DESC_STR3_UID_LEN (2u + SPI_UID_LEN * 4u)
+#ifdef HID_PART_BOOT
 static __xdata uint8_t flash_uid[SPI_UID_LEN];
 static __xdata uint8_t flash_uid_valid;
 static __xdata uint8_t desc_str3_uid[DESC_STR3_UID_LEN];
 static __xdata uint32_t flash_write_addr = 0;
 static __xdata uint16_t flash_write_len = 0;
 static __xdata uint16_t flash_write_pos = 0;
+#endif
 
 /* --- DWC3 Event Ring & EP0 State --- */
 
@@ -196,6 +231,7 @@ enum {
     OUT_UAC_VOLUME
 };
 
+#ifdef HID_PART_BOOT
 static __xdata uint8_t evt_pos = 0;
 static __xdata uint8_t ep0_state = EP0_SETUP;
 static __xdata uint8_t ep0_setup_armed = 0;
@@ -212,6 +248,7 @@ static __xdata uint8_t ep7_start_pending = 0;
 static __xdata uint8_t ep5_start_pending = 0;
 static __xdata uint16_t ep5_pending_uframe = 0;
 static __xdata uint8_t setup_pkt[8];
+#endif
 
 /* 9: page 3 bFrameIndex numbers the 11-size list (1 = 1920x1080 .. 11 = 640x480, uvc.c)
  * 10: HPD policy (HID_CFG_HPD_ON_STREAM; page 4 d5 b4/b5)
@@ -237,6 +274,7 @@ static __xdata uint8_t setup_pkt[8];
 #define HID_CFG_SAVED           0x80u
 #define HID_CFG_RESET_SAVED     0xFEu  /* set: clear every saved default; value = settings store state */
 
+#ifdef HID_PART_BOOT
 static void put_le16(__xdata uint8_t *p, uint16_t v) {
     p[0] = (uint8_t)(v & 0xFFu);
     p[1] = (uint8_t)(v >> 8);
@@ -254,6 +292,7 @@ static void put_le32(__xdata uint8_t *p, uint32_t v) {
     p[2] = (uint8_t)((v >> 16) & 0xFFu);
     p[3] = (uint8_t)(v >> 24);
 }
+#endif
 
 /*
  * Live signal telemetry, one 6-byte page per SET/GET_REPORT pair (all values LE):
@@ -293,8 +332,11 @@ static void put_le32(__xdata uint8_t *p, uint32_t v) {
 /* The trial request lives only in RAM. Keep serving the flasher until the
  * host completes the control transfer. Never enter a trial mid-update. */
 enum { RESCUE_WAIT, RESCUE_PENDING, RESCUE_UPDATING, RESCUE_RUNNING };
+
+#ifdef HID_PART_BOOT
 static __xdata uint8_t trial_state;
 uint8_t usb_hid_trial_running(void) { return trial_state == RESCUE_RUNNING; }
+#endif
 /* The HDMI receiver, NO SIGNAL and audio drivers are LUCC code. Until a trial
  * runs, report no input, no NO SIGNAL screen and no audio stream instead of
  * calling them. */
@@ -303,6 +345,7 @@ uint8_t usb_hid_trial_running(void) { return trial_state == RESCUE_RUNNING; }
 #define LUCC_READY 1
 #endif
 
+#ifdef HID_PART_BOOT
 static void hid_fill_status(uint8_t page) {
     __xdata uint8_t *d = &hid_resp_buf[2];
     uint8_t i;
@@ -488,7 +531,9 @@ static void write_sfr_by_addr(uint8_t addr, uint8_t val) {
  * result (protocol >= 5) = SETTINGS_* status of a saved-default write (0 = OK).
  * Saving can erase a 4 KB flash sector (once per 256 saves, tens of ms), never more.
  */
-static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
+#endif
+#ifdef HID_PART_LIVE
+HID_SHARED void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
     uint8_t field = 0xFFu;
     uint8_t res = SETTINGS_OK;
 
@@ -545,6 +590,10 @@ static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
     hid_resp_buf[2] = settings_get(field);
     hid_resp_buf[4] = res;
 }
+#endif
+#ifndef HID_PART_LIVE
+HID_SHARED void hid_handle_config(uint8_t key, uint8_t set, uint8_t val);
+#endif
 
 /*
  * HID_OP_EDID (protocol >= 6). Every answer starts [A3, sub]:
@@ -557,7 +606,8 @@ static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
  *                  -> d2 result (EDID_*), d3 live source, d4 saved. Saving erases a 4 KB sector.
  *   A3 04 off      read 5 staged bytes -> d2 off, d3..7 bytes
  */
-static void hid_handle_edid(const __xdata uint8_t *cmd) {
+#ifdef HID_PART_LIVE
+HID_SHARED void hid_handle_edid(const __xdata uint8_t *cmd) {
     uint8_t sub = cmd[1];
     uint8_t i;
 
@@ -593,8 +643,13 @@ static void hid_handle_edid(const __xdata uint8_t *cmd) {
             break;
     }
 }
+#endif
+#ifndef HID_PART_LIVE
+HID_SHARED void hid_handle_edid(const __xdata uint8_t *cmd);
+#endif
 
 #ifdef LUCC_RESCUE
+#ifdef HID_PART_BOOT
 void usb_hid_wait_for_trial(void) {
     trial_state = RESCUE_WAIT;
     do {
@@ -603,7 +658,9 @@ void usb_hid_wait_for_trial(void) {
     trial_state = RESCUE_RUNNING;
 }
 #endif
+#endif
 
+#ifdef HID_PART_BOOT
 void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
     uint8_t op = cmd[0];
     uint16_t addr16;
@@ -828,9 +885,11 @@ static void ep0_send(const uint8_t *src, uint8_t len, uint16_t wLength) {
     ep0_put_bytes(src, len);
     ep0_end();
 }
+#endif
 
 #pragma save
 #pragma nogcse /* needs too much internal RAM with it, see Makefile */
+#ifdef HID_PART_BOOT
 static void ep0_handle_setup(void) {
     uint8_t bmReq = setup_pkt[0];
     uint8_t bReq  = setup_pkt[1];
@@ -1082,8 +1141,10 @@ stall:
     dwc3_ep0_stall();
     ep0_arm_setup();
 }
+#endif
 #pragma restore
 
+#ifdef HID_PART_BOOT
 static void handle_dwc3_event(uint32_t ev) {
     if (ev & 1uL) {
         /* Device Event */
@@ -1260,3 +1321,5 @@ void usb_hid_poll(void) {
     }
     in_usb_poll = 0u;
 }
+#endif
+

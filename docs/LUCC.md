@@ -297,3 +297,21 @@ frame of a new YUY2 stream is sometimes the previous stream's buffer, in
 part read with another stride (2 of 6 streams at 1080p, 3 of 6 at 1440p
 here). Image 0966ea30, with SDCC video code, does the same (4 of 6 and 6 of
 12), so this is not from the port.
+
+## Hardware test of the native USB streaming and HID command code
+
+Image SHA-256 prefix a5bfd13b: 62,056 bytes of CODE, 35,177 from LUCC,
+2,456 free. LUCC now compiles dwc3.c's video bulk and audio isochronous
+transfer routines (DWC3_PART_STREAM, 860 bytes) and usb_hid.c's settings and
+EDID commands (HID_PART_LIVE, 722 bytes). SDCC keeps the USB stack the
+recovery loop runs: core and EP0 setup, endpoint configuration and stop,
+events and the HID dispatcher. Recovery enumerated as before and refused the
+settings command; after the launch, the latency and fit setters, live EDID
+read, preset switching and restore all worked. 720p120, 1440p30 and 1080p60
+captured completely. A 32 s 1 kHz tone had no slips (largest step 0.32
+samples), ten 1 s captures were 48,000 frames each, NO SIGNAL was byte-exact,
+and three MJPEG and one YUY2 HDMI off/on handovers were clean.
+
+Everything SDCC still compiles is on the recovery path (startup, rescue
+SPI and settings, the USB stack, the UVC descriptors), hand-written assembly
+(the Timer0 handler and par_sample), or video.c's main-loop timing code.
