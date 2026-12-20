@@ -371,6 +371,24 @@ static void test_hdr_edid(void) {
     memcpy(hdmitx_edid, monitor, 256); CHECK(hdmitx_limit_edid() && has_block(hdmitx_edid, blk, sizeof blk));
 }
 
+/* TEST (LLDV): with hdr on the Dolby Vision block goes to the source too, HDR10+ never does */
+static void test_dv_edid(void) {
+    static const uint8_t dv[] = { 0xeb, 0x01, 0x46, 0xd0, 0x00, 0x44, 0x03, 0x70, 0x80, 0x5e, 0x75, 0x94 };
+    static const uint8_t hdr10p[] = { 0xe5, 0x01, 0x8b, 0x84, 0x90, 0x01 };
+    uint8_t *d;
+    reset(); make_monitor();
+    d = &monitor[128 + monitor[130]];                                      /* the timings move up */
+    memmove(d + sizeof dv + sizeof hdr10p, d, 36);
+    memcpy(d, dv, sizeof dv); memcpy(d + sizeof dv, hdr10p, sizeof hdr10p);
+    monitor[130] = (uint8_t)(monitor[130] + sizeof dv + sizeof hdr10p);
+    fix_sums(monitor);
+    tx_hdr = 0; memcpy(hdmitx_edid, monitor, 256);
+    CHECK(hdmitx_limit_edid() && !has_block(hdmitx_edid, dv, sizeof dv) && !has_block(hdmitx_edid, hdr10p, sizeof hdr10p));
+    tx_hdr = 1; memcpy(hdmitx_edid, monitor, 256);
+    CHECK(hdmitx_limit_edid() && has_block(hdmitx_edid, dv, sizeof dv) && !has_block(hdmitx_edid, hdr10p, sizeof hdr10p));
+    tx_hdr = 0;
+}
+
 static int same_but_sums(const uint8_t *a, const uint8_t *b) { return !memcmp(a, b, 127) && !memcmp(a + 128, b + 128, 127); }
 
 /* hdr off must reach the source whatever the monitor does: the setting saying off while the EDID
@@ -510,7 +528,7 @@ int main(int argc, char **argv) {
     }
     test_forward(); test_bad_links(); test_replug(); test_simple_monitors(); test_audio_block(); test_random(); test_output();
     test_output_changes();
-    test_hdr_edid(); test_hdr_off_sticks(); test_drm(); test_drm_mode_change();
+    test_hdr_edid(); test_dv_edid(); test_hdr_off_sticks(); test_drm(); test_drm_mode_change();
     printf("hdmitx: all tests passed\n");
     return 0;
 }

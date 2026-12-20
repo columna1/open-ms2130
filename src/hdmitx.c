@@ -479,8 +479,10 @@ static uint8_t vic_too_fast(uint8_t v) {
  *   - HDMI 2.x, 4:2:0, VRR and Dolby Vision blocks: beyond the 300 MHz link or the capture side
  *   - HDR static metadata and 10-bit deep colour: only with hdmitx_set_hdr(1). The transmitter
  *     then passes on the source's DRM InfoFrame, but the capture gets the HDR video as it is
- *     (washed out), so it's off by default and dropped as stock does. HDR10+ / Dolby Vision
- *     blocks are always dropped.
+ *     (washed out), so it's off by default and dropped as stock does. HDR10+ blocks are always
+ *     dropped.
+ *   - TEST (LLDV): the Dolby Vision block goes through with hdr on too, so a source can pick
+ *     low-latency Dolby Vision. The output doesn't forward the Dolby InfoFrame yet.
  */
 static uint8_t limit_block(uint8_t r, uint8_t n) {
     uint8_t tag = hdmitx_edid[r] >> 5;
@@ -509,6 +511,8 @@ static uint8_t limit_block(uint8_t r, uint8_t n) {
     }
     if (tag == 7u && (hdmitx_edid[p] == 0u || hdmitx_edid[p] == 5u)) return n; /* video capability, colorimetry */
     if (tag == 7u && hdmitx_edid[p] == 6u && tx_hdr) return n;                  /* HDR static metadata */
+    if (tag == 7u && hdmitx_edid[p] == 1u && n >= 4u && tx_hdr && hdmitx_edid[(uint8_t)(p + 1u)] == 0x46
+        && hdmitx_edid[(uint8_t)(p + 2u)] == 0xD0 && hdmitx_edid[(uint8_t)(p + 3u)] == 0x00) return n; /* Dolby Vision */
     return 0xFFu;
 }
 
