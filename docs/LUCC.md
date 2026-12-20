@@ -77,17 +77,23 @@ sequence, polling loop, EDID, settings (including CRC-16), SPI, HDMI colour
 decoding, the HDMI receiver driver (hdmirx.c: PHY and CDR bring-up,
 EDID RAM, hot-plug policy, lock and frame-rate tracking), the NO SIGNAL
 and OUT OF RANGE screens (nosig.c), audio (audio.c: rate detection,
-ASRC, FIFO recovery and the clock servo) and UVC probe/commit, processing
-unit controls and stream switching (uvc.c). SDCC supplies
+ASRC, FIFO recovery and the clock servo), UVC probe/commit, processing
+unit controls and stream switching (uvc.c), and video setup: PLLs, scaler
+and geometry, mode matching and fit, MJPEG and bridge setup, SDRAM
+calibration and stream start (video.c). SDCC supplies
 startup, interrupt vectors, the XINIT fixup, libraries (including the
 multiply and divide helpers that LUCC calls), linking and a separate SPI
 driver for early boot and the HID reflasher. SDCC also compiles audio.c's
 Timer0 interrupt handler and tick counter alone (-DLUCC_AUDIO_ISR), since
 LUCC has no inline assembly or interrupt handlers, and the part of uvc.c
 the recovery loop runs (-DLUCC_UVC_BOOT: configuration descriptor,
-uvc_init, uvc_stream_stop and two status getters); state shared by the two
-uvc.c parts is global in the LUCC build. LUCC preprocesses the remaining
-three drivers with SDCC headers and passes their pragmas to SDCC for code
+uvc_init, uvc_stream_stop and two status getters), and video.c's
+main-loop timing code (-DLUCC_VIDEO_TIMED: genlock, first-copy search,
+read pacing, watchdog, statistics and everything they call), its naked
+assembly, video_stream_stop and the status getters. That part never calls
+the LUCC part. State shared by split files is global in the LUCC build, and
+video.c's three shared __bit flags are bytes there. LUCC preprocesses the
+remaining two drivers with SDCC headers and passes their pragmas to SDCC for code
 generation. tools/outline.py shares repeated code in both kinds of module,
 keeping OUTLINE_KEEP functions inline; LUCC's helpers stay in the LUCC area. The recovery loop runs without
 executing LUCC-generated instructions. Both paths share USB code and RAM.
@@ -276,3 +282,18 @@ pillarbox and stretch. NO SIGNAL (two sizes) and OUT OF RANGE matched the
 reference byte for byte; turning fit on during an OUT OF RANGE stream went
 live. Three MJPEG HDMI off/on handovers had no damaged frames and a
 900-frame YUY2 stream delivered every frame.
+
+## Hardware test of the native video setup code
+
+Image SHA-256 prefix 77b9f87f: 61,918 bytes of CODE, 33,595 from LUCC,
+2,594 free. video.c is 9,922 bytes from LUCC plus 11,032 from SDCC against
+20,163 for SDCC alone (tables used by both parts are duplicated). The
+1080p60, 720p120, 1440p30 and 1024x768 inputs locked and captured as
+before, including the stored widths. 2560x1440 at 30 fps, 1:1 from a
+1440p30 input, delivered 300 of 300 MJPEG and YUY2 frames in both latency
+modes. Picture controls, NO SIGNAL and OUT OF RANGE (byte-exact), fit
+switching and HDMI off/on handovers matched the previous image. The first
+frame of a new YUY2 stream is sometimes the previous stream's buffer, in
+part read with another stride (2 of 6 streams at 1080p, 3 of 6 at 1440p
+here). Image 0966ea30, with SDCC video code, does the same (4 of 6 and 6 of
+12), so this is not from the port.

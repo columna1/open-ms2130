@@ -7,23 +7,58 @@
 #include "audio.h"
 #include "usb_hid.h"
 
+/*
+ * The LUCC build (tools/lucc.mk) splits this file. SDCC compiles VIDEO_PART_TIMED
+ * (-DLUCC_VIDEO_TIMED): the genlock, pacing, watchdog and statistics code that runs on every
+ * main-loop pass and what it calls, the stream stop and status getters the recovery loop
+ * reaches, and par_sample's assembly. LUCC compiles VIDEO_PART_REST: init, scaler, mode
+ * matching and fit, SDRAM calibration, stream start and the setters. State and helpers the two
+ * parts share are global there (VIDEO_SHARED), and three shared flags are bytes (VIDEO_BIT).
+ * Other builds compile both parts unchanged.
+ */
+#if defined(LUCC_VIDEO_TIMED)
+#define VIDEO_PART_TIMED
+#define VIDEO_SHARED
+#define VIDEO_BIT __xdata uint8_t
+#elif defined(LUCC_NATIVE)
+#define VIDEO_PART_REST
+#define VIDEO_SHARED
+#define VIDEO_BIT __xdata uint8_t
+#else
+#define VIDEO_PART_TIMED
+#define VIDEO_PART_REST
+#define VIDEO_SHARED static
+#define VIDEO_BIT __bit
+#endif
+
 /* Helper to write XDATA registers directly */
 #define XREG(addr) (*((volatile __xdata uint8_t *)(addr)))
 
-static void write_u16le(uint16_t addr, uint16_t val) {
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED void write_u16le(uint16_t addr, uint16_t val) {
     XREG(addr)     = (uint8_t)(val & 0xFFu);
     XREG(addr + 1) = (uint8_t)(val >> 8);
 }
+#endif
+#ifndef VIDEO_PART_TIMED
+VIDEO_SHARED void write_u16le(uint16_t addr, uint16_t val);
+#endif
 
-static void delay_loops(uint16_t n) {
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED void delay_loops(uint16_t n) {
     while (n--) {
         __asm nop __endasm;
     }
 }
+#endif
+#ifndef VIDEO_PART_TIMED
+VIDEO_SHARED void delay_loops(uint16_t n);
+#endif
 
 /*
  * PLL #2 (0xD120..0xD12B): SDRAM / Video System PLL.
  */
+#ifdef VIDEO_PART_REST
 static void video_pll2_init(void) {
     REG_PLL_RST  |= 0x02;
     delay_loops(2000);
@@ -85,9 +120,16 @@ static uint8_t video_want_fast(uint16_t out_w) {
 /*
  * PLL #3 / VPLL (0xD140..0xD156): Fractional Video Clock PLL (24 MHz reference).
  */
-static __xdata uint8_t current_vpll_div = 0xFF;
+#endif
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED __xdata uint8_t current_vpll_div = 0xFF;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t current_vpll_div;
+#endif
 
-static void video_vpll_set(uint8_t post_div_idx) {
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED void video_vpll_set(uint8_t post_div_idx) {
     if (post_div_idx == current_vpll_div) return;
 
     /* Power down / gate VPLL before reconfiguring */
@@ -130,6 +172,10 @@ static void video_vpll_set(uint8_t post_div_idx) {
     }
     current_vpll_div = post_div_idx;
 }
+#endif
+#ifndef VIDEO_PART_TIMED
+VIDEO_SHARED void video_vpll_set(uint8_t post_div_idx);
+#endif
 
 /*
  * Program output pixel clock divider (0xF006, pclk = 480 MHz / (div + 1)) together with a
@@ -137,7 +183,8 @@ static void video_vpll_set(uint8_t post_div_idx) {
  * same three VPLL settings and leaves VPLL at the slowest one for every slower pixel clock
  * (measured: 0xF006 up to 0x75 = 4 MHz for 640x480 MJPEG @ 10 fps, D145 = 4).
  */
-static void video_apply_pixel_clock(uint8_t f006_val) {
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED void video_apply_pixel_clock(uint8_t f006_val) {
     uint8_t vpll_idx = 2u;     /* 0x02..0x04 (160..96 MHz) -> VPLL 320 MHz */
     if (f006_val >= 0x0Bu) {
         vpll_idx = 4u;         /* <= 40 MHz -> VPLL  80 MHz */
@@ -150,6 +197,10 @@ static void video_apply_pixel_clock(uint8_t f006_val) {
     }
     XREG(0xF006) = f006_val;
 }
+#endif
+#ifndef VIDEO_PART_TIMED
+VIDEO_SHARED void video_apply_pixel_clock(uint8_t f006_val);
+#endif
 
 /*
  * Idle power gating. While no live stream runs (host idle or suspended, or the CPU-drawn
@@ -168,13 +219,32 @@ static void video_apply_pixel_clock(uint8_t f006_val) {
  * is lost (no refresh), which is fine: every stream start rewrites the FRC buffers.
  * Writing vid_dbg_pwr_save = 0 over HID disables gating (for A/B measurements).
  */
+#ifdef VIDEO_PART_TIMED
 __xdata uint8_t vid_dbg_pwr_save = 1u;    /* 1 = gate the pipeline while idle */
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t vid_dbg_pwr_save;
+#endif
+
+#ifdef VIDEO_PART_TIMED
 __xdata uint8_t vid_dbg_pwr_gated = 0u;   /* 1 = pipeline currently gated */
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t vid_dbg_pwr_gated;
+#endif
+
+#ifdef VIDEO_PART_TIMED
 __xdata uint8_t vid_dbg_pwr_downs = 0u;   /* gate events (wrap-around) */
-static __xdata uint8_t pwr_saved_f003 = 0xFFu;
+VIDEO_SHARED __xdata uint8_t pwr_saved_f003 = 0xFFu;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t pwr_saved_f003;
+#endif
+
+#ifdef VIDEO_PART_TIMED
 static __xdata uint8_t pkt_flush_ticks = 0u;   /* post-stop packetizer flush, see video_pkt_flush_begin */
 
-static void video_power_down_now(void) {
+VIDEO_SHARED void video_power_down_now(void) {
     vid_dbg_pwr_gated = 1u;
     vid_dbg_pwr_downs++;
 #ifndef BOARD_MS2131 /* HDMI OUT needs the VPLL: stock leaves it and 0xF006 on while idle there (~8 mA) */
@@ -195,12 +265,19 @@ static void video_power_down_now(void) {
     pwr_saved_f003 = XREG(0xF003);
     XREG(0xF003)  = 0x00u;
 }
+#endif
+#ifndef VIDEO_PART_TIMED
+VIDEO_SHARED void video_power_down_now(void);
+#endif
 
+#ifdef VIDEO_PART_TIMED
 static void video_power_down(void) {
     if (vid_dbg_pwr_gated || !vid_dbg_pwr_save) return;
     video_power_down_now();
 }
 
+#endif
+#ifdef VIDEO_PART_REST
 uint8_t video_is_gated(void) {
     return vid_dbg_pwr_gated;
 }
@@ -233,17 +310,79 @@ static void video_power_up(uint8_t f006_val) {
     XREG(0xF500) |= 0x01u;                    /* SDRAM init trigger */
 }
 
-static __xdata uint16_t cur_out_w = 1920u;
-static __xdata uint16_t cur_out_h = 1080u;
+#endif
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED __xdata uint16_t cur_out_w = 1920u;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint16_t cur_out_w;
+#endif
+
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED __xdata uint16_t cur_out_h = 1080u;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint16_t cur_out_h;
+#endif
+
+#ifdef VIDEO_PART_REST
 static __xdata uint8_t  cur_is_120hz = 0u;
-static __xdata uint8_t  cur_is_mjpeg = 0u;
-static __xdata uint8_t  cur_f006 = 0x02u;
-static __xdata uint16_t cur_htot = 2370u;
-static __xdata uint16_t cur_vtot = 1125u;
+
+#endif
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED __xdata uint8_t  cur_is_mjpeg = 0u;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t  cur_is_mjpeg;
+#endif
+
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED __xdata uint8_t  cur_f006 = 0x02u;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t  cur_f006;
+#endif
+
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED __xdata uint16_t cur_htot = 2370u;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint16_t cur_htot;
+#endif
+
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED __xdata uint16_t cur_vtot = 1125u;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint16_t cur_vtot;
+#endif
+
+#ifdef VIDEO_PART_REST
 static __xdata uint32_t cur_ival = 166666uL;  /* committed UVC frame interval (100 ns) */
-static __xdata uint8_t  wd_frame_ticks = 1u;  /* watchdog ticks per output frame (>= 1) */
-static __bit video_streaming = 0u;
-static __bit video_aborted = 0u;
+
+#endif
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED __xdata uint8_t  wd_frame_ticks = 1u;  /* watchdog ticks per output frame (>= 1) */
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t  wd_frame_ticks;
+#endif
+
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED VIDEO_BIT video_streaming = 0u;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern VIDEO_BIT video_streaming;
+#endif
+
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED VIDEO_BIT video_aborted = 0u;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern VIDEO_BIT video_aborted;
+#endif
+
+#ifdef VIDEO_PART_REST
 static __xdata int8_t   bcsh_brightness = 0;
 static __xdata uint8_t  bcsh_contrast = 0x80u;
 static __xdata uint8_t  bcsh_saturation = 0x80u;
@@ -310,6 +449,7 @@ void video_set_input_colorspace(uint8_t cs, uint8_t rgb_full_range) {
 static __bit aspect_pillarbox = 1;
 static __xdata uint32_t sc_lhs;
 static __xdata uint32_t sc_rhs;
+#endif
 
 /*
  * Scaler delay compensation (video_configure_scaler). Measured with a Pi 5 drawing a 1-px
@@ -329,6 +469,7 @@ static __xdata uint32_t sc_rhs;
 
 #pragma save
 #pragma nogcse /* needs too much internal RAM with it, see Makefile */
+#ifdef VIDEO_PART_REST
 static void video_write_active_windows(uint16_t out_w, uint16_t out_h,
                                        uint16_t disp_w, uint16_t disp_h, uint8_t comp) {
     uint16_t hde_start = (out_w > 1920u) ? 60u : 96u;  /* > 1080p: short lines, see vid_dbg_big_htot */
@@ -367,12 +508,29 @@ static void video_write_active_windows(uint16_t out_w, uint16_t out_h,
     write_u16le(REG_TG_WIN0 + 20u, vde_start);
     write_u16le(REG_TG_WIN0 + 22u, vde_start + out_h);
 }
+#endif
 #pragma restore
 
 /* Working XDATA temporaries & cache for 1-division incremental frame-rate search */
-static __xdata uint8_t  match_f006;
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED __xdata uint8_t  match_f006;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t  match_f006;
+#endif
+
+#ifdef VIDEO_PART_REST
 static __xdata uint16_t match_htot;
-static __xdata uint16_t match_vtot;
+
+#endif
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED __xdata uint16_t match_vtot;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint16_t match_vtot;
+#endif
+
+#ifdef VIDEO_PART_REST
 static __xdata uint32_t match_target_px;
 static __xdata uint32_t match_best_err;
 static __xdata uint32_t match_tol;
@@ -382,25 +540,79 @@ static __xdata uint32_t match_num;
 static __xdata uint32_t match_den;
 static __xdata uint16_t match_h_min;
 static __xdata uint16_t match_v_max;
-static __xdata uint16_t match_v;
-static __xdata uint16_t match_h;
-static __xdata uint32_t match_tin;
-static __xdata uint32_t match_treq;
-static __xdata uint32_t match_tout;      /* chosen output frame period, 24 MHz ticks */
 
-static __bit match_frc_drop;  /* input faster than output */
-static __xdata uint8_t  match_n;         /* output period = n input periods (0 = not locked) */
+#endif
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED __xdata uint16_t match_v;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint16_t match_v;
+#endif
+
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED __xdata uint16_t match_h;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint16_t match_h;
+#endif
+
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED __xdata uint32_t match_tin;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint32_t match_tin;
+#endif
+
+#ifdef VIDEO_PART_REST
+static __xdata uint32_t match_treq;
+
+#endif
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED __xdata uint32_t match_tout;      /* chosen output frame period, 24 MHz ticks */
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint32_t match_tout;
+#endif
+
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED VIDEO_BIT match_frc_drop;  /* input faster than output */
+#endif
+#ifndef VIDEO_PART_TIMED
+extern VIDEO_BIT match_frc_drop;
+#endif
+
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED __xdata uint8_t  match_n;         /* output period = n input periods (0 = not locked) */
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t  match_n;
+#endif
 /* > 1080p outputs: output pixel clock divider (3 = 120 MHz) and htot (>= width + 76). 2636
  * leaves 1.2 ms per frame for the read to start after the write (MS2131 tests: 2593 gave
  * wrong pixels, an odd htot shifted the image by a pixel). */
+#ifdef VIDEO_PART_TIMED
 __xdata uint8_t  vid_dbg_big_div = 3u;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t  vid_dbg_big_div;
+#endif
+
+#ifdef VIDEO_PART_REST
 __xdata uint16_t vid_dbg_big_htot = 2636u;
 /* Read 2560x1440 at 160 MHz all the time up to this input pixel clock (kHz x 64 / 375 = 202 MHz:
  * 1440p50 CVT-RB has 200). Input + output rate within a line must stay below ~380 Mpx/s: 217 + 160
  * was pixel-exact, 225 + 160 had 94 % wrong pixels. 0 = always vid_dbg_big_div */
+#endif
+#ifdef VIDEO_PART_TIMED
 __xdata uint16_t vid_dbg_big_fast_raw = 34475u;
 
-static __xdata uint16_t match_cache_w = 0;
+VIDEO_SHARED __xdata uint16_t match_cache_w = 0;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint16_t match_cache_w;
+#endif
+
+#ifdef VIDEO_PART_REST
 static __xdata uint16_t match_cache_h = 0;
 static __xdata uint8_t  match_cache_120 = 0xFF;
 static __xdata uint8_t  match_cache_low = 0xFF;
@@ -424,14 +636,43 @@ static __xdata uint32_t match_cache_treq = 0;
  * is OUT OF RANGE. A locked input whose size is outside 320..4096 x 240..2160 for ~0.5 s is
  * OUT OF RANGE too.
  */
+#endif
+#ifdef VIDEO_PART_TIMED
 __xdata uint8_t  vid_dbg_fit = 1u;           /* 1 = narrow mem_w to fit, 0 = OUT OF RANGE */
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t  vid_dbg_fit;
+#endif
+
+#ifdef VIDEO_PART_REST
 __xdata uint16_t vid_dbg_bw_budget = 250u;   /* Mpx/s, output free-running / dropping frames */
 __xdata uint16_t vid_dbg_bw_1to1 = 290u;     /* Mpx/s, output frame-locked 1:1 to the input */
 __xdata uint16_t vid_dbg_wide_mhz = 250u;    /* fitting above this pixel clock (MHz) sets 0xF038 bit 5 */
 __xdata uint16_t vid_dbg_bw_fast = 360u;     /* Mpx/s with the SDRAM at 210 MHz (> 1920-wide outputs) */
+
+#endif
+#ifdef VIDEO_PART_TIMED
 __xdata uint8_t  vid_dbg_in_state = VID_IN_NO_SIGNAL; /* last video_calc_geometry() result */
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t  vid_dbg_in_state;
+#endif
+
+#ifdef VIDEO_PART_TIMED
 __xdata uint16_t vid_dbg_mem_w = 0u;         /* stored (SDRAM) width of that result */
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint16_t vid_dbg_mem_w;
+#endif
+
+#ifdef VIDEO_PART_TIMED
 __xdata uint16_t vid_dbg_load = 0u;          /* unfitted SDRAM load, Mpx/s (0 = unknown) */
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint16_t vid_dbg_load;
+#endif
+
+#ifdef VIDEO_PART_REST
 static __xdata uint32_t g_lr;
 static __xdata uint32_t g_tmp;
 static __xdata uint16_t g_in_w, g_in_h, g_disp_w, g_disp_h, g_mem_w, g_mem_h;
@@ -441,16 +682,39 @@ static __xdata uint16_t applied_mem_w = 0u;
 /* Stored image over one FRC buffer (2^20 words = 2,097,152 px, e.g. 2560x1440): one buffer
  * 0x000000..0x1FFFFF that the output reads while the input writes it, kept tear-free by
  * the genlock (video_genlock_poll) */
+#endif
+#ifdef VIDEO_PART_TIMED
 __xdata uint8_t vid_dbg_frc_big = 0u;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t vid_dbg_frc_big;
+#endif
+
+#ifdef VIDEO_PART_REST
 static __xdata uint32_t frc_words;
-static void video_frc_apply_buffers(void);
-static void video_apply_frc_drop(void);
-static __xdata uint8_t frc_low_latency = 0u;   /* see video_frc_apply_buffers */
-static __xdata uint8_t low_next = 0u;          /* 0x80 | setting that waits for the next output VSYNC */
-static void video_low_apply(uint8_t enabled);
+
+#endif
+VIDEO_SHARED void video_frc_apply_buffers(void);
+VIDEO_SHARED void video_apply_frc_drop(void);
+
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED __xdata uint8_t frc_low_latency = 0u;   /* see video_frc_apply_buffers */
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t frc_low_latency;
+#endif
+
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED __xdata uint8_t low_next = 0u;          /* 0x80 | setting that waits for the next output VSYNC */
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t low_next;
+#endif
+VIDEO_SHARED void video_low_apply(uint8_t enabled);
 
 #pragma save
 #pragma nogcse /* needs too much internal RAM with it, see Makefile */
+#ifdef VIDEO_PART_REST
 static uint8_t video_calc_geometry(uint16_t out_w, uint16_t out_h) {
     uint8_t st = VID_IN_LIVE;
     uint16_t in_htot, budget, pix_mhz;
@@ -536,10 +800,12 @@ done:
     vid_dbg_mem_w = g_mem_w;
     return st;
 }
+#endif
 #pragma restore
 
 #pragma save
 #pragma nogcse /* needs too much internal RAM with it, see Makefile */
+#ifdef VIDEO_PART_REST
 static void video_configure_scaler(uint16_t out_w, uint16_t out_h) {
     uint16_t in_w, in_h, disp_w, disp_h, mem_w, mem_h;
     uint16_t pre_h = 0x1000u, pre_v = 0x1000u;
@@ -626,8 +892,10 @@ static void video_configure_scaler(uint16_t out_w, uint16_t out_h) {
         video_apply_frc_drop();
     }
 }
+#endif
 #pragma restore
 
+#ifdef VIDEO_PART_REST
 void video_update_scaler(void) {
     if (cur_out_w == 0u || cur_out_h == 0u) return;
     video_configure_scaler(cur_out_w, cur_out_h);
@@ -645,7 +913,9 @@ void video_set_pillarbox(uint8_t enabled) {
 
 /* 160 MHz read for this input? Low-latency setting, SuperSpeed (312 MB/s), 1440 lines in, and the
  * output at most every second input frame (1:1 the read has to wait for the write anyway) */
-static uint8_t video_big_fast_base(void) {
+#endif
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED uint8_t video_big_fast_base(void) {
     uint16_t raw;
     if (!frc_low_latency || match_n < 2u || !usb_hid_is_superspeed()) return 0u;
     raw = hdmirx_get_pixclk_raw();
@@ -653,6 +923,10 @@ static uint8_t video_big_fast_base(void) {
     if (!hdmirx_get_input_size(&match_h, &match_v) || match_h != 2560u || match_v != 1440u) return 0u;
     return 1u;
 }
+#endif
+#ifndef VIDEO_PART_TIMED
+VIDEO_SHARED uint8_t video_big_fast_base(void);
+#endif
 
 /*
  * Output frame period, pixel clock divider (0xF006) and even htot x vtot.
@@ -677,6 +951,7 @@ static uint8_t video_big_fast_base(void) {
  */
 #pragma save
 #pragma nogcse /* needs too much internal RAM with it, see Makefile */
+#ifdef VIDEO_PART_REST
 static void video_compute_matched_timing(uint16_t width, uint16_t height, uint8_t is_120hz) {
     uint8_t div;
 
@@ -811,10 +1086,11 @@ static void video_compute_matched_timing(uint16_t width, uint16_t height, uint8_
         match_prod += (uint32_t)match_h;
     }
 }
+#endif
 #pragma restore
 
-static void video_bridge_reset(void);
-static void video_mjpeg_configure(uint16_t width, uint16_t height);
+VIDEO_SHARED void video_bridge_reset(void);
+VIDEO_SHARED void video_mjpeg_configure(uint16_t width, uint16_t height);
 
 /*
  * 0xF58E bit 1: FRC drops input frames. Needed when the input runs faster than the output
@@ -829,15 +1105,26 @@ static void video_mjpeg_configure(uint16_t width, uint16_t height);
  * (without: 2..4 frames torn near the bottom each time; 0 of 3000 frames against 31), so the
  * latency setting decides: low = no dropping.
  */
-static void video_apply_frc_drop(void) {
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED void video_apply_frc_drop(void) {
     if (match_frc_drop && !(vid_dbg_frc_big && frc_low_latency)) XREG(0xF58E) |= 0x02u;
     else XREG(0xF58E) &= (uint8_t)~0x02u;
     /* Watchdog ticks (~10 Hz, but loop-count based: allow 2x) per output frame */
     wd_frame_ticks = (uint8_t)(match_tout / 1200000uL + 1uL);
 }
+#endif
+#ifndef VIDEO_PART_TIMED
+VIDEO_SHARED void video_apply_frc_drop(void);
+#endif
 
+#ifdef VIDEO_PART_TIMED
 extern __xdata uint8_t gl_dbg_state;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t gl_dbg_state;
+#endif
 
+#ifdef VIDEO_PART_REST
 void video_update_framerate(void) {
     uint8_t f006_changed;
     if (!video_streaming) return;
@@ -913,6 +1200,8 @@ void video_update_framerate(void) {
  * target (gl_dbg_slow), so the read still ends behind the write. Input events
  * older than 32 periods are not used (nominal vtot until the next one).
  */
+#endif
+#ifdef VIDEO_PART_TIMED
 __xdata uint8_t  gl_dbg_on = 1u;          /* 0 = off: the output free-runs at nominal vtot */
 __xdata uint8_t  gl_dbg_target = 8u;      /* output VSYNC phase target, 1/256 input period */
 __xdata uint8_t  gl_dbg_max = 16u;        /* largest proportional vtot correction (lines) */
@@ -922,6 +1211,12 @@ __xdata uint8_t  gl_dbg_jumps = 0u;       /* one-frame corrections (wrap-around)
 __xdata uint8_t  gl_dbg_outliers = 0u;    /* big errors ignored as single readings (wrap-around) */
 __xdata uint16_t gl_dbg_slow = 0u;        /* extra target: 2 x (input write - output read time), 1/64 uframe */
 __xdata uint8_t  gl_dbg_state = 0u;       /* 0 off, 1 waiting for an input event, 2 locked */
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t  gl_dbg_state;
+#endif
+
+#ifdef VIDEO_PART_TIMED
 __xdata int16_t  gl_dbg_err = 0;          /* last phase error, 1/64 uframe (+ = output late) */
 __xdata int8_t   gl_dbg_corr = 0;         /* last vtot correction (lines, + = shorter frame) */
 __xdata uint8_t  gl_dbg_in_ev = 0u;       /* input events (wrap-around) */
@@ -945,7 +1240,9 @@ static __xdata uint16_t gl_line;          /* output line time, 1/64 uframe */
 static __xdata uint8_t  gl_e0, gl_e1, gl_settle, gl_big;
 static __bit gl_big_ok;
 static __xdata uint32_t gl_t_avi;         /* time of the last AVI InfoFrame */
+#endif
 #define GL_AVI_TIMEOUT  (800uL << 6)      /* 100 ms, 1/64 uframe */
+#ifdef VIDEO_PART_TIMED
 static __bit gl_first;  /* no big correction yet since the start */
 static __bit gl_new_in;  /* an input event since the last big error was noted */
 
@@ -971,6 +1268,7 @@ static void gl_arm(uint16_t vtot) {
     XREG(REG_TG_LATCH_ADDR) = 0x01;
     gl_latched = 1u;
 }
+#endif
 
 /*
  * First copy of a 30 fps game. A console sends a 30 fps game at 60 Hz, every picture twice
@@ -1004,7 +1302,14 @@ static void gl_arm(uint16_t vtot) {
 #define PAR_NONE   0u                         /* phase unknown or not sampled */
 #define PAR_BASE   1u
 #define PAR_PROBE  2u
+#ifdef VIDEO_PART_TIMED
 __xdata uint8_t  par_dbg_on = 1u;             /* 0 = keep whichever copy the lock-in found (HID_CFG_FIRST_COPY) */
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t  par_dbg_on;
+#endif
+
+#ifdef VIDEO_PART_TIMED
 __xdata uint8_t  par_dbg_need = 5u;           /* second-copy results in a row before a slide */
 __xdata uint8_t  par_dbg_hneed = 4u;          /* the same after a first hint (below). With 3, film slid in 6
                                                * of 40 stream starts, with 4 in 2 */
@@ -1025,10 +1330,12 @@ __xdata uint8_t  par_dbg_hneed = 4u;          /* the same after a first hint (be
  */
 __xdata uint8_t  par_dbg_fast = 4u;           /* at least 4 (probe, return, settle) */
 __xdata uint8_t  par_dbg_max = 128u;          /* most frames between probes: 16, 32, 64 or 128 */
+#endif
 #define PAR_IVAL_MIN    16u
 #define PAR_CAP_OK      16u
 #define PAR_HOLD_MIN    16u                   /* frames until the next hint counts, doubled up to ... */
 #define PAR_HOLD_MAX    240u
+#ifdef VIDEO_PART_TIMED
 __xdata uint16_t par_dbg_min = 96u;           /* least SAD that counts as motion */
 __xdata uint16_t par_dbg_adj = 0u;            /* last SAD, N + 1 against N + 2 */
 __xdata uint16_t par_dbg_mot = 0u;            /* last SAD, N - 2 against N + 2 */
@@ -1065,7 +1372,7 @@ static __xdata uint8_t * __xdata par_p0;
 static __xdata uint8_t * __xdata par_p1;
 static __xdata uint8_t * __xdata par_p2;
 
-static void par_reset(void) {
+VIDEO_SHARED void par_reset(void) {
     par_cls[0] = PAR_NONE; par_cls[1] = PAR_NONE; par_cls[2] = PAR_NONE;
     par_i = 0u;
     par_cmp = PAR_N;
@@ -1085,9 +1392,14 @@ static void par_reset(void) {
     par_dbg_wrong = 0u;
     par_dbg_ok = 0u;
 }
+#endif
+#ifndef VIDEO_PART_TIMED
+VIDEO_SHARED void par_reset(void);
+#endif
 
 /* PAR_N bytes from USB SRAM, every 80th from par_src, to XDATA par_dst (~0.2 ms; C would take
  * several times that, and the line is only there for ~0.6 ms) */
+#ifdef VIDEO_PART_TIMED
 static void par_sample(void) __naked {
     __asm
         mov     dptr,#_par_src
@@ -1293,16 +1605,25 @@ __xdata uint8_t  rd_dbg_frames = 0u;          /* frames read in two speeds (wrap
 __xdata uint8_t  rd_dbg_late = 0u;            /* ... still fast at their end (wrap-around) */
 __xdata uint8_t  rd_dbg_forced = 0u;          /* ... not finished when the clock had to go back */
 __xdata uint8_t  rd_dbg_slow = 0u;            /* late VSYNCs after fast reads: +2 each, -1 if in time */
+#endif
 #define RD_SLOW_MAX  24u                      /* then one step slower */
-static __xdata uint8_t  rd_state = 0u;        /* 1 = N running, 2 = N + 1 will be kept out, 3 = fast */
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED __xdata uint8_t  rd_state = 0u;        /* 1 = N running, 2 = N + 1 will be kept out, 3 = fast */
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t  rd_state;
+#endif
 #define RD_FREEZE_AT (4uL << 9)               /* 4 ms after the output VSYNC: well inside N */
 #define RD_THAW_AT   (2uL << 9)               /* 2 ms after the switch: N + 1 has started */
 #define RD_BACK_AT   (2uL << 9)               /* 2 ms before N + 2: the clock has to go back by then */
+#ifdef VIDEO_PART_TIMED
 static __xdata uint32_t rd_t3;                /* that time */
 static __bit rd_long;  /* scratch: going back with a long line */
 static __xdata uint8_t  rd_frm;               /* 0xF1AC at the switch: changes when the USB frame ends */
+#endif
 #define RD_LATCH     512L                     /* 1 ms: least time from the freeze to N + 1 */
 #define RD_SPARE     700u                     /* lines (see rd_vt_fast) */
+#ifdef VIDEO_PART_TIMED
 static __xdata uint8_t  rd_near;              /* N has just started at this VSYNC, as in lock */
 static __bit rd_fast;  /* this frame was read fast */
 static __xdata uint32_t rd_t0;                /* output VSYNC, then (state 2) end of the read */
@@ -1344,10 +1665,12 @@ static void rd_restore(void) {
     if (rd_state >= 2u) REG_FRC_MODE &= (uint8_t)~0x08u;
     rd_state = 0u;
 }
+#endif
 
 #pragma save
 #pragma nogcse /* needs too much internal RAM with it, see Makefile */
 /* (A function: internal RAM) */
+#ifdef VIDEO_PART_TIMED
 static void rd_inv(void) {
     rd_t = 61440000uL;
     rd_t /= rd_l;
@@ -1478,6 +1801,7 @@ static void rd_check(int16_t l) {
     rd_dbg_slow = 0u;
     rd_dbg_now++;
 }
+#endif
 #pragma restore
 
 #pragma save
@@ -1485,6 +1809,7 @@ static void rd_check(int16_t l) {
 /* A late output event (nominal vtot): the measured phase is useless for the genlock, but good
  * enough to place the switch, which only needs the input VSYNC. Not if this is a probe or
  * slide frame, or so late that it could be one */
+#ifdef VIDEO_PART_TIMED
 static void rd_start_late(void) {
     if (!rd_dbg_ok || par_seq || par_slide || gl_dbg_state != 2u) return;
     gl_e = (int32_t)gl_now;
@@ -1496,10 +1821,12 @@ static void rd_start_late(void) {
     rd_fast = 0u;
     rd_state = rd_near;
 }
+#endif
 #pragma restore
 
 #pragma save
 #pragma nogcse /* needs too much internal RAM with it, see Makefile */
+#ifdef VIDEO_PART_TIMED
 static void gl_on_output(void) {
     int16_t corr = 0;
     /* P: 24 MHz ticks / 3000 = uframes, x 64. Line: htot x (div + 1) / 480 MHz, same units */
@@ -1618,9 +1945,11 @@ static void gl_on_output(void) {
     rd_fast = 0u;
     gl_arm(rd_vt);
 }
+#endif
 #pragma restore
 
 /* Main loop, every pass */
+#ifdef VIDEO_PART_TIMED
 void video_genlock_poll(void) {
     uint8_t a, b, in, late;
     uint16_t gap;
@@ -1703,6 +2032,8 @@ void video_genlock_poll(void) {
 /*
  * Configure Output Timing Generator (0xF600..0xF6EF) and Pre/Post Scalers.
  */
+#endif
+#ifdef VIDEO_PART_REST
 static void video_timing_configure(uint16_t width, uint16_t height, uint8_t is_120hz) {
     cur_out_w = width;
     cur_out_h = height;
@@ -1751,7 +2082,9 @@ static void video_timing_configure(uint16_t width, uint16_t height, uint8_t is_1
     XREG(REG_VID_LATCH) = 0x01;
 }
 
-static void video_bridge_reset(void) {
+#endif
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED void video_bridge_reset(void) {
     /* Flush & assert soft reset on video-to-USB bridge */
     XREG(0xF04D) &= (uint8_t)~0x60;
     XREG(0xF007) &= (uint8_t)~0x03;
@@ -1760,11 +2093,16 @@ static void video_bridge_reset(void) {
     XREG(0xF00B) &= (uint8_t)~0x80;
     XREG(0xF00C) &= (uint8_t)~0x01;
 }
+#endif
+#ifndef VIDEO_PART_TIMED
+VIDEO_SHARED void video_bridge_reset(void);
+#endif
 
 /*
  * ITU-T T.81 Annex K.1/K.2 zig-zag quantization tables scaled to IJG Quality 75
  * (64 B luma + 64 B chroma = 128 bytes written to 0xF826/0xF827).
  */
+#ifdef VIDEO_PART_TIMED
 static const __code uint8_t jpeg_qtab_q75[128] = {
     /* Luma (K.1 * 0.50, zig-zag order) */
     0x08, 0x06, 0x06, 0x07, 0x06, 0x05, 0x08, 0x07, 0x07, 0x07, 0x09, 0x09, 0x08, 0x0A, 0x0C, 0x14,
@@ -1780,18 +2118,23 @@ static const __code uint8_t jpeg_qtab_q75[128] = {
 
 static __xdata uint32_t jpeg_mcu_tmp;
 
-static void video_mjpeg_load_qtables(void) {
+VIDEO_SHARED void video_mjpeg_load_qtables(void) {
     XREG(REG_JPEG_QTAB_ADDR) = 0x00u;
     for (uint8_t i = 0; i < 128u; i++) {
         XREG(REG_JPEG_QTAB_DATA) = jpeg_qtab_q75[i];
     }
 }
+#endif
+#ifndef VIDEO_PART_TIMED
+VIDEO_SHARED void video_mjpeg_load_qtables(void);
+#endif
 
 /*
  * Program MS2130 hardware baseline YUV422 MJPEG encoder (0xF800..0xF827).
  * Width must be a multiple of 16 and height a multiple of 8 (16x8 YUV422 MCUs).
  */
-static void video_mjpeg_configure(uint16_t width, uint16_t height) {
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED void video_mjpeg_configure(uint16_t width, uint16_t height) {
     uint16_t mcu_m1;
 
     jpeg_mcu_tmp = ((uint32_t)width * (uint32_t)height) >> 7;
@@ -1840,7 +2183,12 @@ static void video_mjpeg_configure(uint16_t width, uint16_t height) {
     XREG(REG_JPEG_CTRL + 2u) = 0x00u;
     XREG(REG_JPEG_CTRL + 3u) = 0x01u;
 }
+#endif
+#ifndef VIDEO_PART_TIMED
+VIDEO_SHARED void video_mjpeg_configure(uint16_t width, uint16_t height);
+#endif
 
+#ifdef VIDEO_PART_REST
 static void video_bridge_enable(void) {
     /* Release video-to-USB bridge soft reset & enable active YUY2/MJPEG path */
     XREG(0xF050) &= (uint8_t)~0x01;
@@ -1866,7 +2214,9 @@ static void video_bridge_enable(void) {
  * F596/F589 mid-stream). The two bytes are ordered so the transient state is always
  * Buffer 1 = 0x000000..0x1FFFFF, never end < start.
  */
-static void video_frc_apply_buffers(void) {
+#endif
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED void video_frc_apply_buffers(void) {
     XREG(0xF594) = 0x00; XREG(0xF595) = 0x00;
     XREG(0xF587) = 0xFF; XREG(0xF588) = 0xFF;
     if (vid_dbg_frc_big) {
@@ -1885,6 +2235,10 @@ static void video_frc_apply_buffers(void) {
         REG_SDRAM_BUF1_START_HI = 0x10; /* then start:  0x100000..0x1FFFFF */
     }
 }
+#endif
+#ifndef VIDEO_PART_TIMED
+VIDEO_SHARED void video_frc_apply_buffers(void);
+#endif
 
 #pragma save
 #pragma nogcse /* needs too much internal RAM with it, see Makefile */
@@ -1892,6 +2246,7 @@ static void video_frc_apply_buffers(void) {
  * Same htot and frame period, so only vtot has to follow, and the genlock takes the rounding. Not
  * video_update_framerate(): it takes 5 ms, and during a fast read that overflowed the DWC3 event
  * buffer (64 events, ~12 per ms), which stopped USB until the next replug */
+#ifdef VIDEO_PART_TIMED
 static void video_big_clock(void) {
     match_cache_w = 0u;  /* Invalidate cached timing after a live clock change */
     if (!video_streaming) return;
@@ -1910,9 +2265,11 @@ static void video_big_clock(void) {
     cur_f006 = match_f006;
     video_apply_pixel_clock(cur_f006);
 }
+#endif
 #pragma restore
 
-static void video_low_apply(uint8_t enabled) {
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED void video_low_apply(uint8_t enabled) {
     low_next = 0u;
     if (!enabled && frc_low_latency) par_reset();   /* no more steps of a running slide or probe */
     if (!enabled) rd_dbg_ok = 0u;            /* no fast read after a late VSYNC (rd_start_late) */
@@ -1921,26 +2278,37 @@ static void video_low_apply(uint8_t enabled) {
     video_apply_frc_drop();
     if (vid_dbg_frc_big) video_big_clock();
 }
+#endif
+#ifndef VIDEO_PART_TIMED
+VIDEO_SHARED void video_low_apply(uint8_t enabled);
+#endif
 
 /* With the genlock running (> 1080p) the setting changes at the next output VSYNC, between two
  * frames: in the middle of one, the FRC would start or stop dropping input frames under the read */
+#ifdef VIDEO_PART_REST
 void video_set_low_latency(uint8_t enabled) {
     enabled = enabled ? 1u : 0u;
     if (video_streaming && vid_dbg_frc_big && gl_dbg_state) low_next = 0x80u | enabled;
     else video_low_apply(enabled);
 }
 
+#endif
+#ifdef VIDEO_PART_TIMED
 uint8_t video_get_low_latency(void) {
     return low_next ? (low_next & 1u) : frc_low_latency;
 }
 
 /* First-copy search (par_*): off = keep the copy of a 30 fps game the stream started with */
+#endif
+#ifdef VIDEO_PART_REST
 void video_set_first_copy(uint8_t enabled) {
     enabled = enabled ? 1u : 0u;
     if (enabled != par_dbg_on) par_reset();
     par_dbg_on = enabled;
 }
 
+#endif
+#ifdef VIDEO_PART_TIMED
 uint8_t video_get_first_copy(void) {
     return par_dbg_on;
 }
@@ -1958,6 +2326,8 @@ uint8_t video_get_first_copy(void) {
  * without FRC traffic (it is noise while streaming), so it runs at boot before the FRC
  * starts. Blocks ~0.4 s at boot.
  */
+#endif
+#ifdef VIDEO_PART_REST
 __xdata uint8_t sdram_dbg_tap = 0xFFu;   /* chosen tap; 0xFF = no tap passed (defaults) */
 __xdata uint8_t sdram_dbg_win = 0u;      /* length of the passing run it was centred in */
 __xdata uint8_t sdram_dbg_pass[4];       /* test result per tap: tap n = bit (n & 7) of [n >> 3] */
@@ -2188,6 +2558,8 @@ void video_init(void) {
 }
 
 /* NO SIGNAL / idle: gate the pipeline unless a post-stop packetizer flush still needs it */
+#endif
+#ifdef VIDEO_PART_TIMED
 void video_idle_power_down(void) {
     if (!video_streaming && !pkt_flush_ticks) video_power_down();
 }
@@ -2223,13 +2595,42 @@ void video_pkt_flush_end(void) {
     XREG(REG_VID_PKT_CTRL) = VID_PKT_STOP;
 }
 
-static __xdata uint32_t wd_last_sig = 0xFFFFFFFFuL;
-static __xdata uint8_t  wd_stall_cnt = 0u;
-static __xdata uint8_t  wd_good_cnt = 0u;
-static __xdata uint8_t  wd_f12a_pulse = 0u;
-static __xdata uint8_t  wd_recover_phase = 0u;
+VIDEO_SHARED __xdata uint32_t wd_last_sig = 0xFFFFFFFFuL;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint32_t wd_last_sig;
+#endif
+
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED __xdata uint8_t  wd_stall_cnt = 0u;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t  wd_stall_cnt;
+#endif
+
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED __xdata uint8_t  wd_good_cnt = 0u;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t  wd_good_cnt;
+#endif
+
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED __xdata uint8_t  wd_f12a_pulse = 0u;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t  wd_f12a_pulse;
+#endif
+
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED __xdata uint8_t  wd_recover_phase = 0u;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t  wd_recover_phase;
+#endif
 /* Debug counters & HID-triggered actions (readable/writable over HID 0xB5/0xB6,
  * see docs/DEVELOPMENT.md). Non-static so they appear in build/open_ms2130.map. */
+#ifdef VIDEO_PART_TIMED
 __xdata uint8_t wd_dbg_pulse_cnt = 0u;  /* Phase-0 0xF12A pulses issued */
 __xdata uint8_t wd_dbg_rearm_cnt = 0u;  /* Phase-1 full EP7/0xF120 re-arms issued */
 __xdata uint8_t wd_dbg_vsync_cnt = 0u;  /* 0xF620 VSYNC-stall bridge resets issued */
@@ -2239,11 +2640,27 @@ __xdata uint8_t wd_dbg_force = 0u;      /* 1 = force phase 0, 2 = force phase 1 
  * 0xF04D, 0xF00B, 0xF00C and 0xF120..0xF137 as they were before the bridge reset. */
 __xdata uint8_t wd_dbg_snap_n = 0u;
 __xdata uint8_t wd_dbg_snap[34];
-static __xdata uint8_t wd_ticks = 0u;   /* watchdog ticks since the stream started (saturates) */
+VIDEO_SHARED __xdata uint8_t wd_ticks = 0u;   /* watchdog ticks since the stream started (saturates) */
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t wd_ticks;
+#endif
 
-static __xdata uint8_t  wd_grace = 0u;
-static __xdata uint8_t  wd_vs_div = 0u;
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED __xdata uint8_t  wd_grace = 0u;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t  wd_grace;
+#endif
 
+#ifdef VIDEO_PART_TIMED
+VIDEO_SHARED __xdata uint8_t  wd_vs_div = 0u;
+#endif
+#ifndef VIDEO_PART_TIMED
+extern __xdata uint8_t  wd_vs_div;
+#endif
+
+#ifdef VIDEO_PART_TIMED
 static uint32_t video_pkt_progress(void) {
     /* BUF0's 12-byte UVC header (BFH/PTS/SCR) is re-stamped by 0xF120 every time
      * BUF0 is refilled, i.e. continuously while pixel data flows. Note: an 0xF12A
@@ -2380,6 +2797,8 @@ progress:
     }
 }
 
+#endif
+#ifdef VIDEO_PART_REST
 static __xdata uint16_t pkt_fill0;
 static __xdata uint16_t pkt_fill1;
 __xdata uint8_t vid_dbg_start_trb = 0u;      /* DWC3 start TRB chosen by the last video_stream_start */
@@ -2491,6 +2910,8 @@ void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval
     dwc3_ep_bulk_in_kick_hw_ring(DWC3_EP_BULK_IN_NUM, vid_dbg_start_trb);
 }
 
+#endif
+#ifdef VIDEO_PART_TIMED
 void video_stream_stop(void) {
     uint8_t was_live = video_streaming;
     video_streaming = 0u;
@@ -2508,11 +2929,13 @@ void video_stream_stop(void) {
     if (was_live) video_pkt_flush_begin(); /* EP 7 is ending: nothing reaches the host */
     else          video_idle_power_down(); /* the flush tick gates it after a live stop */
 }
+#endif
 
 /* --- MJPEG bitrate telemetry (sampled at ~10 Hz from hdmirx_poll) --- */
 
 #define JPEG_STATS_WINDOW 10u /* samples per average/peak window (~1 s) */
 
+#ifdef VIDEO_PART_TIMED
 static __xdata uint32_t js_last;
 static __xdata uint32_t js_sum;
 static __xdata uint32_t js_win_max;
@@ -2562,6 +2985,8 @@ uint16_t video_get_vtot(void)      { return cur_vtot; }
 uint8_t  video_is_live(void)       { return video_streaming; }
 
 /* Input state for the committed output mode (VID_IN_*), without touching the hardware */
+#endif
+#ifdef VIDEO_PART_REST
 uint8_t video_check_input(uint16_t out_w, uint16_t out_h, uint32_t frame_interval_100ns, uint8_t is_mjpeg) {
     uint8_t is_120hz = (!is_mjpeg && out_w == 1280u && out_h == 720u
                         && frame_interval_100ns <= 100000uL) ? 1u : 0u;
@@ -2575,13 +3000,19 @@ uint8_t video_check_input(uint16_t out_w, uint16_t out_h, uint32_t frame_interva
     return video_calc_geometry(out_w, out_h);
 }
 
+#endif
+#ifdef VIDEO_PART_TIMED
 uint8_t  video_get_input_state(void) { return hdmirx_is_locked() ? vid_dbg_in_state : VID_IN_NO_SIGNAL; }
 uint16_t video_get_mem_w(void)       { return vid_dbg_mem_w; }
 uint16_t video_get_sdram_load(void)  { return vid_dbg_load; }
 uint8_t  video_get_fit(void)         { return vid_dbg_fit; }
 
+#endif
+#ifdef VIDEO_PART_REST
 void video_set_fit(uint8_t enabled) {
     vid_dbg_fit = enabled ? 1u : 0u;
     if (video_streaming) video_update_scaler();   /* refits, then re-checks the UVC path */
     else                 uvc_on_input_changed();  /* e.g. leave OUT OF RANGE when fitting is on */
 }
+#endif
+
