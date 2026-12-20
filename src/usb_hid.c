@@ -13,25 +13,6 @@
 #include "fw_version.h" /* generated into build/ by tools/gen_version.py */
 
 /*
- * The LUCC build (tools/lucc.mk) splits this file. SDCC compiles HID_PART_BOOT
- * (LUCC_RESCUE): USB enumeration, EP0, events and the HID command dispatcher the
- * recovery loop runs. LUCC compiles HID_PART_LIVE: the settings and EDID commands,
- * which recovery refuses until a trial runs. hid_resp_buf and the two handlers are
- * global there (HID_SHARED). Other builds compile both parts.
- */
-#if defined(LUCC_NATIVE)
-#define HID_PART_LIVE
-#define HID_SHARED
-#elif defined(LUCC_RESCUE)
-#define HID_PART_BOOT
-#define HID_SHARED
-#else
-#define HID_PART_BOOT
-#define HID_PART_LIVE
-#define HID_SHARED static
-#endif
-
-/*
  * USB 2.0/3.0 EP0 control engine, DWC3 event dispatcher, and HID flash/register server.
  *
  * Enumerates as VID 0x345F PID 0x2130 with:
@@ -107,7 +88,6 @@
 #define USB_PID_LO 0x30
 #endif
 
-#ifdef HID_PART_BOOT
 static const __code uint8_t desc_dev_usb2[18] = {
     18, 0x01,       /* bLength, DEVICE */
     0x00, 0x02,     /* bcdUSB 2.00 */
@@ -161,25 +141,19 @@ static const __code uint8_t desc_str1[24] = {
     24, 0x03,
     'o',0,'p',0,'e',0,'n',0,'-',0,'m',0,'s',0,'2',0,'1',0,'3',0,'0',0
 };
-#endif
 #ifdef BOARD_MS2131
 /* Product name: many programs show it after the manufacturer's */
-#ifdef HID_PART_BOOT
 static const __code uint8_t desc_str2[30] = {
     30, 0x03,
     'M',0,'S',0,'2',0,'1',0,'3',0,'1',0,' ',0,'C',0,'a',0,'p',0,'t',0,'u',0,'r',0,'e',0
 };
-#endif
 #else
-#ifdef HID_PART_BOOT
 static const __code uint8_t desc_str2[24] = {
     24, 0x03,
     'o',0,'p',0,'e',0,'n',0,'-',0,'m',0,'s',0,'2',0,'1',0,'3',0,'0',0
 };
 #endif
-#endif
 /* Fallback serial when the SPI flash has no readable Unique ID */
-#ifdef HID_PART_BOOT
 static const __code uint8_t desc_str3[18] = {
     18, 0x03,
     '0',0,'0',0,'0',0,'0',0,'0',0,'0',0,'0',0,'1',0
@@ -188,26 +162,17 @@ static const __code uint8_t desc_str3[18] = {
 /* --- HID & UVC Protocol State --- */
 
 static __xdata uint8_t flash_page_buf[SPI_PAGE_SIZE];
-HID_SHARED __xdata uint8_t hid_resp_buf[8];
-#endif
-#ifndef HID_PART_BOOT
-extern __xdata uint8_t hid_resp_buf[8];
-#endif
-
-#ifdef HID_PART_BOOT
+static __xdata uint8_t hid_resp_buf[8];
 static __xdata uint8_t hid_cmd_buf[8];
 static __xdata uint8_t uvc_ctrl_buf[UVC_PROBE_LEN];
-#endif
 /* Serial string descriptor built at boot from the SPI flash 128-bit UID (32 hex chars) */
 #define DESC_STR3_UID_LEN (2u + SPI_UID_LEN * 4u)
-#ifdef HID_PART_BOOT
 static __xdata uint8_t flash_uid[SPI_UID_LEN];
 static __xdata uint8_t flash_uid_valid;
 static __xdata uint8_t desc_str3_uid[DESC_STR3_UID_LEN];
 static __xdata uint32_t flash_write_addr = 0;
 static __xdata uint16_t flash_write_len = 0;
 static __xdata uint16_t flash_write_pos = 0;
-#endif
 
 /* --- DWC3 Event Ring & EP0 State --- */
 
@@ -231,7 +196,6 @@ enum {
     OUT_UAC_VOLUME
 };
 
-#ifdef HID_PART_BOOT
 static __xdata uint8_t evt_pos = 0;
 static __xdata uint8_t ep0_state = EP0_SETUP;
 static __xdata uint8_t ep0_setup_armed = 0;
@@ -248,7 +212,6 @@ static __xdata uint8_t ep7_start_pending = 0;
 static __xdata uint8_t ep5_start_pending = 0;
 static __xdata uint16_t ep5_pending_uframe = 0;
 static __xdata uint8_t setup_pkt[8];
-#endif
 
 /* 9: page 3 bFrameIndex numbers the 11-size list (1 = 1920x1080 .. 11 = 640x480, uvc.c)
  * 10: HPD policy (HID_CFG_HPD_ON_STREAM; page 4 d5 b4/b5)
@@ -274,7 +237,6 @@ static __xdata uint8_t setup_pkt[8];
 #define HID_CFG_SAVED           0x80u
 #define HID_CFG_RESET_SAVED     0xFEu  /* set: clear every saved default; value = settings store state */
 
-#ifdef HID_PART_BOOT
 static void put_le16(__xdata uint8_t *p, uint16_t v) {
     p[0] = (uint8_t)(v & 0xFFu);
     p[1] = (uint8_t)(v >> 8);
@@ -292,7 +254,6 @@ static void put_le32(__xdata uint8_t *p, uint32_t v) {
     p[2] = (uint8_t)((v >> 16) & 0xFFu);
     p[3] = (uint8_t)(v >> 24);
 }
-#endif
 
 /*
  * Live signal telemetry, one 6-byte page per SET/GET_REPORT pair (all values LE):
@@ -328,24 +289,6 @@ static void put_le32(__xdata uint8_t *p, uint32_t v) {
  * Firmware without this op never writes 0xA1 into the response, so hosts detect support by
  * checking resp[0] == 0xA1 && resp[1] == page.
  */
-#ifdef LUCC_RESCUE
-/* The trial request lives only in RAM. Keep serving the flasher until the
- * host completes the control transfer. Never enter a trial mid-update. */
-enum { RESCUE_WAIT, RESCUE_PENDING, RESCUE_UPDATING, RESCUE_RUNNING };
-
-#ifdef HID_PART_BOOT
-static __xdata uint8_t trial_state;
-uint8_t usb_hid_trial_running(void) { return trial_state == RESCUE_RUNNING; }
-#endif
-/* The HDMI receiver, NO SIGNAL and audio drivers are LUCC code. Until a trial
- * runs, report no input, no NO SIGNAL screen and no audio stream instead of
- * calling them. */
-#define LUCC_READY (trial_state == RESCUE_RUNNING)
-#else
-#define LUCC_READY 1
-#endif
-
-#ifdef HID_PART_BOOT
 static void hid_fill_status(uint8_t page) {
     __xdata uint8_t *d = &hid_resp_buf[2];
     uint8_t i;
@@ -358,30 +301,26 @@ static void hid_fill_status(uint8_t page) {
     switch (page) {
         case 0u:
             i = 0u;
-            if (LUCC_READY) {
-                if (hdmirx_is_locked())    i |= 0x01u;
-                if (hdmirx_has_5v())       i |= 0x02u;
-                if (hdmirx_clk_is_stable()) i |= 0x04u;
-                if (hdmirx_get_input_size(&w, &h)) {
-                    put_le16(&d[1], w);
-                    put_le16(&d[3], h);
-                }
-                d[5] = hdmirx_get_colorspace();
-            }
+            if (hdmirx_is_locked())    i |= 0x01u;
+            if (hdmirx_has_5v())       i |= 0x02u;
+            if (hdmirx_clk_is_stable()) i |= 0x04u;
             if (uvc_is_streaming())    i |= 0x08u;
-            if (LUCC_READY && nosig_is_active()) i |= 0x10u;
+            if (nosig_is_active())     i |= 0x10u;
             if (usb_is_ss)             i |= 0x20u;
-            if (LUCC_READY && audio_is_streaming()) i |= 0x40u;
+            if (audio_is_streaming())  i |= 0x40u;
             if (uvc_get_pillarbox())   i |= 0x80u;
             d[0] = i;
+            if (hdmirx_get_input_size(&w, &h)) {
+                put_le16(&d[1], w);
+                put_le16(&d[3], h);
+            }
+            d[5] = hdmirx_get_colorspace();
             break;
         case 1u:
-            if (!LUCC_READY) break;
             put_le32(&d[0], hdmirx_get_frame_ticks());
             put_le16(&d[4], hdmirx_get_clk_raw());
             break;
         case 2u:
-            if (!LUCC_READY) break;
             put_le32(&d[0], audio_get_rate());
             d[4] = audio_get_mute();
             d[5] = audio_alt;
@@ -397,10 +336,6 @@ static void hid_fill_status(uint8_t page) {
             d[2] = flash_uid_valid;
             d[3] = video_get_low_latency();
             d[4] = (uint8_t)((FW_GIT_DIRTY ? 0x01u : 0u) | (FW_GIT_VALID ? 0x02u : 0u));
-#ifdef LUCC_RESCUE
-            /* Status queries in recovery must never call the trial EDID driver. */
-            if (trial_state != RESCUE_RUNNING) { d[5] = 0u; break; }
-#endif
             d[5] = (uint8_t)(edid_live_source() | (edid_has_saved() ? 0x04u : 0u)
                              | (hdmirx_hpd_pending() ? 0x08u : 0u)
                              | (hdmirx_get_hpd_policy() ? 0x10u : 0u)
@@ -433,16 +368,6 @@ static void hid_fill_status(uint8_t page) {
             put_le16(&d[4], FW_GIT_COUNT);
             break;
         case 12u:
-#ifdef LUCC_RESCUE
-            if (trial_state != RESCUE_RUNNING) {
-                d[0] = rescue_settings_state();
-                put_le16(&d[1], rescue_settings_slots_used());
-                d[3] = rescue_settings_get(SETTING_LOW_LATENCY);
-                d[4] = rescue_settings_get(SETTING_PILLARBOX);
-                d[5] = rescue_settings_flash_capacity();
-                break;
-            }
-#endif
             d[0] = settings_state();
             put_le16(&d[1], settings_slots_used());
             d[3] = settings_get(SETTING_LOW_LATENCY);
@@ -450,14 +375,12 @@ static void hid_fill_status(uint8_t page) {
             d[5] = settings_flash_capacity();
             break;
         case 13u:
-            if (!LUCC_READY) break;
             d[0] = hdmi_dbg_avi_q;
             d[1] = hdmi_dbg_avi_vic;
             d[2] = hdmirx_get_rgb_full_range();
             d[3] = hdmirx_get_bpc();
             break;
         case 14u:
-            if (!LUCC_READY) break;
             put_le16(&d[0], (uint16_t)audio_get_volume());
             d[2] = audio_get_gain();
             d[3] = audio_get_health();
@@ -465,17 +388,13 @@ static void hid_fill_status(uint8_t page) {
             d[5] = audio_get_fifo_sts();
             break;
         case 15u:
-            d[0] = VID_IN_NO_SIGNAL;
-            d[1] = video_get_fit();
-            if (LUCC_READY) {
-                d[0] = video_get_input_state();
-                if (nosig_is_active() && nosig_shown_message() == NOSIG_MSG_OUT_OF_RANGE) d[1] |= 0x02u;
-            }
+            d[0] = video_get_input_state();
+            d[1] = (uint8_t)(video_get_fit()
+                   | ((nosig_is_active() && nosig_shown_message() == NOSIG_MSG_OUT_OF_RANGE) ? 0x02u : 0u));
             put_le16(&d[2], video_get_mem_w());
             put_le16(&d[4], video_get_sdram_load());
             break;
         case 16u:
-            if (!LUCC_READY) break;
             hdmirx_get_raw_size(&w, &h);
             put_le16(&d[0], w);
             put_le16(&d[2], h);
@@ -531,9 +450,7 @@ static void write_sfr_by_addr(uint8_t addr, uint8_t val) {
  * result (protocol >= 5) = SETTINGS_* status of a saved-default write (0 = OK).
  * Saving can erase a 4 KB flash sector (once per 256 saves, tens of ms), never more.
  */
-#endif
-#ifdef HID_PART_LIVE
-HID_SHARED void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
+static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
     uint8_t field = 0xFFu;
     uint8_t res = SETTINGS_OK;
 
@@ -590,10 +507,6 @@ HID_SHARED void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
     hid_resp_buf[2] = settings_get(field);
     hid_resp_buf[4] = res;
 }
-#endif
-#ifndef HID_PART_LIVE
-HID_SHARED void hid_handle_config(uint8_t key, uint8_t set, uint8_t val);
-#endif
 
 /*
  * HID_OP_EDID (protocol >= 6). Every answer starts [A3, sub]:
@@ -606,8 +519,7 @@ HID_SHARED void hid_handle_config(uint8_t key, uint8_t set, uint8_t val);
  *                  -> d2 result (EDID_*), d3 live source, d4 saved. Saving erases a 4 KB sector.
  *   A3 04 off      read 5 staged bytes -> d2 off, d3..7 bytes
  */
-#ifdef HID_PART_LIVE
-HID_SHARED void hid_handle_edid(const __xdata uint8_t *cmd) {
+static void hid_handle_edid(const __xdata uint8_t *cmd) {
     uint8_t sub = cmd[1];
     uint8_t i;
 
@@ -643,55 +555,23 @@ HID_SHARED void hid_handle_edid(const __xdata uint8_t *cmd) {
             break;
     }
 }
-#endif
-#ifndef HID_PART_LIVE
-HID_SHARED void hid_handle_edid(const __xdata uint8_t *cmd);
-#endif
 
-#ifdef LUCC_RESCUE
-#ifdef HID_PART_BOOT
-void usb_hid_wait_for_trial(void) {
-    trial_state = RESCUE_WAIT;
-    do {
-        usb_hid_poll();
-    } while (trial_state != RESCUE_PENDING || ep0_state != EP0_SETUP);
-    trial_state = RESCUE_RUNNING;
+/* One byte of CODE memory. LUCC reads CODE only through a __code parameter. */
+#ifdef LUCC_NATIVE
+static uint8_t code_byte(const __code uint8_t *p) {
+    return *p;
 }
-#endif
+#define CODE_BYTE(a) code_byte((const __code uint8_t *)(uint16_t)(a))
+#else
+#define CODE_BYTE(a) (((const __code uint8_t *)0)[(uint16_t)(a)])
 #endif
 
-#ifdef HID_PART_BOOT
 void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
     uint8_t op = cmd[0];
     uint16_t addr16;
     uint32_t addr24;
     uint16_t len;
 
-#ifdef LUCC_RESCUE
-    if (op == 0xA4u) {
-        if (trial_state == RESCUE_WAIT && cmd[1] == 'L' && cmd[2] == 'U' &&
-            cmd[3] == 'C' && cmd[4] == 'C' && cmd[5] == 'R' && cmd[6] == 'U' && cmd[7] == 'N')
-            trial_state = RESCUE_PENDING;
-        hid_resp_buf[0] = op;
-        hid_resp_buf[1] = trial_state;
-        hid_resp_buf[2] = 'L';
-        hid_resp_buf[3] = 'U';
-        hid_resp_buf[4] = 'C';
-        hid_resp_buf[5] = 'C';
-        hid_resp_buf[6] = hid_resp_buf[7] = 0;
-        return;
-    }
-    /* Only permit firmware updates from recovery. Refuse a chip erase on
-       an unidentified flash, and keep writes below the saved settings. */
-    if (op == HID_OP_FLASH_WRITE || op == HID_OP_FLASH_ERASE) {
-        if (trial_state == RESCUE_RUNNING || rescue_settings_state() == SETTINGS_ST_DISABLED)
-            return;
-        trial_state = RESCUE_UPDATING;
-    } else if (trial_state != RESCUE_RUNNING && op != HID_OP_FLASH_READ &&
-               op != HID_OP_DBG_SPI && op != HID_OP_STATUS) {
-        return;
-    }
-#endif
     switch (op) {
         case HID_OP_STATUS: /* Telemetry: A1 page -> resp[0..7] */
             hid_fill_status(cmd[1]);
@@ -747,7 +627,7 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
             hid_resp_buf[1] = cmd[1];
             hid_resp_buf[2] = cmd[2];
             for (uint8_t i = 0; i < 5u; i++) {
-                hid_resp_buf[3u + i] = ((const __code uint8_t *)0)[(uint16_t)(addr16 + i)];
+                hid_resp_buf[3u + i] = CODE_BYTE(addr16 + i);
             }
             break;
 
@@ -778,9 +658,6 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
                 flash_write_addr = ((uint32_t)cmd[2] << 16) | ((uint32_t)cmd[3] << 8) | cmd[4];
                 flash_write_len = ((uint16_t)cmd[5] << 8) | cmd[6];
                 if (flash_write_len > SPI_PAGE_SIZE) flash_write_len = SPI_PAGE_SIZE;
-#ifdef LUCC_RESCUE
-                if (flash_write_addr + flash_write_len > 0x10000uL) flash_write_len = 0;
-#endif
                 flash_write_pos = 0;
             } else if (cmd[1] == 0x00) {
                 for (uint8_t i = 0; i < 6 && flash_write_pos < flash_write_len; i++) {
@@ -796,13 +673,8 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
         case HID_OP_FLASH_ERASE: /* Erase the firmware image area (ms213x_flash -w) */
             /* With a settings store (flash >= 128 KB) only the 64 KB block holding the image
                (max 0x10000 bytes) is erased, so saved settings at 0x10000 survive a reflash */
-#ifdef LUCC_RESCUE
-            /* The recovery gate has already checked the flash capacity. */
-            spi_flash_block_erase(0x000000uL);
-#else
             if (settings_state() != SETTINGS_ST_DISABLED) spi_flash_block_erase(0x000000uL);
             else spi_flash_chip_erase();
-#endif
             break;
 
         default:
@@ -861,7 +733,7 @@ void ep0_put32(uint32_t v) {
     ep0_put16((uint16_t)(v >> 16));
 }
 
-void ep0_put_bytes(const uint8_t *src, uint8_t len) {
+void ep0_put_bytes(const EP0_CODE uint8_t *src, uint8_t len) {
     while (len--) ep0_put(*src++);
 }
 
@@ -880,16 +752,26 @@ static void ep0_end(void) {
 }
 
 /* Send len bytes from CODE or XDATA (a generic pointer) */
-static void ep0_send(const uint8_t *src, uint8_t len, uint16_t wLength) {
+static void ep0_send(const EP0_CODE uint8_t *src, uint8_t len, uint16_t wLength) {
     ep0_begin(wLength);
     ep0_put_bytes(src, len);
     ep0_end();
 }
+
+/* LUCC pointers address one space: a CODE and an XDATA sender (usb_hid.h) */
+#ifdef LUCC_NATIVE
+static void ep0_send_x(const __xdata uint8_t *src, uint8_t len, uint16_t wLength) {
+    ep0_begin(wLength);
+    while (len--) ep0_put(*src++);
+    ep0_end();
+}
+#define EP0_SEND_X ep0_send_x
+#else
+#define EP0_SEND_X ep0_send
 #endif
 
 #pragma save
 #pragma nogcse /* needs too much internal RAM with it, see Makefile */
-#ifdef HID_PART_BOOT
 static void ep0_handle_setup(void) {
     uint8_t bmReq = setup_pkt[0];
     uint8_t bReq  = setup_pkt[1];
@@ -921,7 +803,7 @@ static void ep0_handle_setup(void) {
                     else if (didx == 1) ep0_send(desc_str1, sizeof(desc_str1), wLen);
                     else if (didx == 2) ep0_send(desc_str2, sizeof(desc_str2), wLen);
                     else if (didx == 3) {
-                        if (flash_uid_valid) ep0_send(desc_str3_uid, DESC_STR3_UID_LEN, wLen);
+                        if (flash_uid_valid) EP0_SEND_X(desc_str3_uid, DESC_STR3_UID_LEN, wLen);
                         else                 ep0_send(desc_str3, sizeof(desc_str3), wLen);
                     }
                     else goto stall;
@@ -949,23 +831,23 @@ static void ep0_handle_setup(void) {
                 return;
             case USB_REQ_GET_CONFIG:
                 hid_cmd_buf[0] = usb_config_val;
-                ep0_send(hid_cmd_buf, 1, wLen);
+                EP0_SEND_X(hid_cmd_buf, 1, wLen);
                 return;
             case USB_REQ_GET_INTERFACE:
                 hid_cmd_buf[0] = (wIdx == USB_IF_UAC_AS) ? audio_alt : 0u;
-                ep0_send(hid_cmd_buf, 1, wLen);
+                EP0_SEND_X(hid_cmd_buf, 1, wLen);
                 return;
             case USB_REQ_GET_STATUS:
                 hid_cmd_buf[0] = 0;
                 hid_cmd_buf[1] = 0;
-                ep0_send(hid_cmd_buf, 2, wLen);
+                EP0_SEND_X(hid_cmd_buf, 2, wLen);
                 return;
             case USB_REQ_CLEAR_FEATURE:
                 if ((bmReq & USB_RT_RECIP_MASK) == USB_RT_RECIP_EP && wIdx == USB_EP_VIDEO_IN) {
                     uvc_stream_stop();
                     dwc3_ep_bulk_in_clear_halt(DWC3_EP_BULK_IN_NUM);
                 } else if ((bmReq & USB_RT_RECIP_MASK) == USB_RT_RECIP_EP && wIdx == USB_EP_AUDIO_IN) {
-                    if (LUCC_READY) audio_stream_stop();
+                    audio_stream_stop();
                     /* Never issue a command while the async End Transfer is pending;
                      * the EPCMDCMPLT handler issues CLEARSTALL / re-arms instead. */
                     if (!dwc3_ep_isoch_in_is_ending()) {
@@ -978,15 +860,12 @@ static void ep0_handle_setup(void) {
                 ep0_state = EP0_STATUS2_IN_WAIT;
                 return;
             case USB_REQ_SET_INTERFACE:
-#ifdef LUCC_RESCUE
-                if (trial_state != RESCUE_RUNNING && wVal) goto stall;
-#endif
                 if (wIdx == USB_IF_UAC_AS) {
                     uint8_t new_alt = (uint8_t)(wVal & 0xFFu);
                     audio_alt = new_alt;
                     if (new_alt == 0u) {
                         ep5_start_pending = 0u;
-                        if (LUCC_READY) audio_stream_stop();
+                        audio_stream_stop();
                     } else if (!dwc3_ep_isoch_in_is_active() && !dwc3_ep_isoch_in_is_ending()) {
                         dwc3_ep_cmd0(DWC3_EP_ISOCH_IN_PHYS, DWC3_DEPCMD_CLEARSTALL);
                     }
@@ -1015,19 +894,13 @@ static void ep0_handle_setup(void) {
         uint8_t iface = (uint8_t)(wIdx & 0xFFu);
         uint8_t cs    = (uint8_t)(wVal >> 8);
 
-#ifdef LUCC_RESCUE
-        if (trial_state != RESCUE_RUNNING && iface != USB_IF_HID) goto stall;
-#endif
         if (iface == USB_IF_HID) {
             if (bReq == HID_REQ_GET_REPORT && (bmReq & USB_RT_DIR_IN)) {
                 usb_hid_handle_get_report(hid_cmd_buf);
-                ep0_send(hid_cmd_buf, 8u, wLen);
+                EP0_SEND_X(hid_cmd_buf, 8u, wLen);
                 return;
             }
             if (bReq == HID_REQ_SET_REPORT && !(bmReq & USB_RT_DIR_IN)) {
-#ifdef LUCC_RESCUE
-                if (wLen != 8u) goto stall;
-#endif
                 ep0_pending_out = OUT_HID_SET;
                 ep0_state = EP0_DATA_OUT;
                 dwc3_ep0_start_trb(0, DWC3_DMA_EP0_DATA, out_mps, DWC3_TRBCTL_CONTROL_DATA);
@@ -1047,18 +920,18 @@ static void ep0_handle_setup(void) {
                 }
                 if ((bmReq & USB_RT_DIR_IN) && (bReq == UVC_GET_CUR || bReq == UVC_GET_MIN || bReq == UVC_GET_MAX || bReq == UVC_GET_DEF)) {
                     uvc_fill_probe(uvc_ctrl_buf, bReq);
-                    ep0_send(uvc_ctrl_buf, UVC_PROBE_LEN, wLen);
+                    EP0_SEND_X(uvc_ctrl_buf, UVC_PROBE_LEN, wLen);
                     return;
                 }
                 if (bReq == UVC_GET_LEN && (bmReq & USB_RT_DIR_IN)) {
                     uvc_ctrl_buf[0] = UVC_PROBE_LEN;
                     uvc_ctrl_buf[1] = 0;
-                    ep0_send(uvc_ctrl_buf, 2u, wLen);
+                    EP0_SEND_X(uvc_ctrl_buf, 2u, wLen);
                     return;
                 }
                 if (bReq == UVC_GET_INFO && (bmReq & USB_RT_DIR_IN)) {
                     uvc_ctrl_buf[0] = 0x03; /* GET + SET supported */
-                    ep0_send(uvc_ctrl_buf, 1u, wLen);
+                    EP0_SEND_X(uvc_ctrl_buf, 1u, wLen);
                     return;
                 }
             }
@@ -1078,7 +951,7 @@ static void ep0_handle_setup(void) {
                     else if (bReq == UVC_GET_RES) v = AUDIO_VOL_RES;
                     else goto stall;
                     put_le16(uvc_ctrl_buf, (uint16_t)v);
-                    ep0_send(uvc_ctrl_buf, 2u, wLen);
+                    EP0_SEND_X(uvc_ctrl_buf, 2u, wLen);
                     return;
                 }
             }
@@ -1091,7 +964,7 @@ static void ep0_handle_setup(void) {
                 }
                 if (bReq == UVC_GET_CUR && (bmReq & USB_RT_DIR_IN)) {
                     uvc_ctrl_buf[0] = audio_get_mute();
-                    ep0_send(uvc_ctrl_buf, 1u, wLen);
+                    EP0_SEND_X(uvc_ctrl_buf, 1u, wLen);
                     return;
                 }
             }
@@ -1106,7 +979,7 @@ static void ep0_handle_setup(void) {
                 uvc_ctrl_buf[0] = 0x80u;
                 uvc_ctrl_buf[1] = 0xBBu;
                 uvc_ctrl_buf[2] = 0x00u;
-                ep0_send(uvc_ctrl_buf, 3u, wLen);
+                EP0_SEND_X(uvc_ctrl_buf, 3u, wLen);
                 return;
             }
         } else if (iface == USB_IF_UVC_VC) { /* UVC Video Control */
@@ -1125,13 +998,13 @@ static void ep0_handle_setup(void) {
                 } else if (bmReq & USB_RT_DIR_IN) {
                     uint8_t n = uvc_pu_get(cs, bReq, uvc_ctrl_buf);
                     if (n > 0u) {
-                        ep0_send(uvc_ctrl_buf, n, wLen);
+                        EP0_SEND_X(uvc_ctrl_buf, n, wLen);
                         return;
                     }
                 }
             } else if (bReq == UVC_GET_CUR && (bmReq & USB_RT_DIR_IN)) { /* GET_CUR (e.g. error code) */
                 uvc_ctrl_buf[0] = 0x00;
-                ep0_send(uvc_ctrl_buf, 1u, wLen);
+                EP0_SEND_X(uvc_ctrl_buf, 1u, wLen);
                 return;
             }
         }
@@ -1141,23 +1014,18 @@ stall:
     dwc3_ep0_stall();
     ep0_arm_setup();
 }
-#endif
 #pragma restore
 
-#ifdef HID_PART_BOOT
 static void handle_dwc3_event(uint32_t ev) {
     if (ev & 1uL) {
         /* Device Event */
         uint8_t ev_type = (uint8_t)((ev >> 8) & 0x0Fu);
         if (ev_type == DWC3_DEVT_USBRST) {
-#ifdef LUCC_RESCUE
-            if (trial_state == RESCUE_PENDING) trial_state = RESCUE_WAIT;
-#endif
             ep7_start_pending = 0u;
             ep5_start_pending = 0u;
             audio_alt = 0u;
             uvc_stream_stop();
-            if (LUCC_READY) audio_stream_stop();
+            audio_stream_stop();
             dwc3_ep_bulk_in_reset_state();
             dwc3_ep_isoch_in_reset_state();
             dwc3_set_address(0u);
@@ -1177,9 +1045,6 @@ static void handle_dwc3_event(uint32_t ev) {
         uint8_t ev_type = (uint8_t)((ev >> 6) & 0x0Fu);
         uint8_t ev_status = (uint8_t)((ev >> 12) & 0x0Fu);
 
-#ifdef LUCC_RESCUE
-        if (trial_state != RESCUE_RUNNING && ep > 1u) return;
-#endif
         if (ep == DWC3_EP_ISOCH_IN_PHYS) { /* Isoch IN EP 0x82 (UAC Audio) */
             if (ev_type == DWC3_DEPEVT_EPCMDCMPLT) {
                 uint8_t cmd_type = (uint8_t)((ev >> 24) & 0x0Fu);
@@ -1321,5 +1186,3 @@ void usb_hid_poll(void) {
     }
     in_usb_poll = 0u;
 }
-#endif
-

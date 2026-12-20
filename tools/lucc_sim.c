@@ -5,6 +5,7 @@
 #include <string.h>
 #include "emu8051.h"
 #include "ms2130_model.h"
+#define HID_OP_DBG_CODE 0xDCu /* src/usb_hid.c */
 
 static struct ms2130_model m;
 static struct em8051 cpu;
@@ -94,8 +95,7 @@ static int check_write(unsigned fn, unsigned buf, unsigned len) {
     return 0;
 }
 
-static unsigned poll_pc, trial_pc, native_begin, native_end;
-static int trial_allowed;
+static unsigned poll_pc, native_begin, native_end;
 
 static void require_test(int ok, const char *step) {
     if (ok) return;
@@ -103,11 +103,7 @@ static void require_test(int ok, const char *step) {
     exit(1);
 }
 
-// Guard the whole LUCC linker area, including private functions and calls
-// from status queries. A check of firmware_main alone would miss these.
 static void step_cpu(void) {
-    if (!trial_allowed && cpu.mPC >= native_begin && cpu.mPC < native_end)
-        require_test(0, "LUCC instruction reached before launch");
     tick(&cpu);
 }
 
@@ -153,18 +149,16 @@ static void test_hdmi(unsigned avi, unsigned range, unsigned dc, unsigned q, uns
     puts("HDMI 2048 AVI combinations, DVI fallback and 16 depth codes passed");
 }
 
-// Execute one complete pass of the recovery USB loop. The trial entry is
-// only a valid destination after the final status stage of a launch request.
+// Run until the main loop reaches dest.
 static void advance(unsigned dest) {
     for (unsigned t=0;t<40000000;t++) {
         step_cpu();
         if (cpu.mPC == dest) return;
-        require_test(cpu.mPC != trial_pc, "unexpected trial");
     }
     require_test(0, "timeout");
 }
 
-static void report(const uint8_t payload[8], int launch) {
+static void report(const uint8_t payload[8], int unused) {
     const uint8_t setup[] = {0x21,9,1,3,4,0,8,0};
     uint8_t empty[1];
     unsigned n = 0;
@@ -175,7 +169,8 @@ static void report(const uint8_t payload[8], int launch) {
     require_test(ms2130_inject_event(&m,0x20c2), "IN status request");
     advance(poll_pc);
     require_test(ms2130_host_in(&m,1,empty,sizeof empty,&n) && !n, "IN status");
-    advance(launch ? trial_pc : poll_pc);
+    (void)unused;
+    advance(poll_pc);
 }
 
 static void get_report(uint8_t data[8]) {
@@ -191,8 +186,8 @@ static void get_report(uint8_t data[8]) {
     advance(poll_pc);
 }
 
-// Page 12 is produced by the SDCC reader before launch and LUCC thereafter.
-static uint8_t recovery_settings[8];
+// Page 12: settings state, slots used, latency and pillarbox as loaded at boot.
+static uint8_t boot_settings[8];
 static void settings_page(uint8_t reply[8]) {
     const uint8_t status[8] = {0xa1,12};
     report(status,0);
@@ -200,50 +195,35 @@ static void settings_page(uint8_t reply[8]) {
     require_test(reply[0]==0xa1 && reply[1]==12 && reply[7]==id[2], "settings status");
 }
 
-static void compare_readers(void) {
-    uint8_t trial[8];
-    settings_page(trial);
-    require_test(!memcmp(trial,recovery_settings,8), "SDCC and LUCC settings disagree");
-    printf("Settings readers agree: state=%u, slots=%u, latency=%u, pillarbox=%u\n",
-        trial[2],trial[3]+256u*trial[4],trial[5],trial[6]);
-}
-
-static void test_gate(int lock_update) {
-    settings_page(recovery_settings);
-    const uint8_t malformed[] = {0xa4,'L','U','C','C','R','U','?'};
-    const uint8_t start[] = {0xa4,'L','U','C','C','R','U','N'};
+// Every status page answers, and the flash read path returns the image.
+static void test_hid(void) {
     const uint8_t read_page[8] = {0xf7,1,0,0,0,0,8,0}, get_page[8] = {0xf7};
-    uint8_t resp[8];
-    for (int j=0;j<32;j++) advance(poll_pc);
     const uint8_t status[8] = {0xa1,4};
+    uint8_t resp[8];
     report(status,0);
     get_report(resp);
-    require_test(resp[0]==0xa1 && resp[1]==4 && !resp[7], "recovery status");
-    for (unsigned page=0;page<resp[3];page++) {
+    require_test(resp[0]==0xa1 && resp[1]==4, "status");
+    unsigned pages = resp[3];
+    for (unsigned page=0;page<pages;page++) {
         uint8_t query[8] = {0xa1,page};
         uint8_t reply[8];
         report(query,0);
         get_report(reply);
-        require_test(reply[0]==0xa1 && reply[1]==page,"recovery telemetry");
+        require_test(reply[0]==0xa1 && reply[1]==page,"telemetry");
     }
-    report(malformed,0);
-    get_report(resp);
-    require_test(resp[0]==0xa4 && !resp[1] && !memcmp(resp+2,"LUCC",4), "locked state");
     report(read_page,0);
     report(get_page,0);
     get_report(resp);
-    require_test(!memcmp(resp,flash,8), "recovery flash read");
-    if (lock_update) {
-        const uint8_t begin_write[8] = {0xf8,1,0,0,0,0,8,0};
-        report(begin_write,0);
-        report(start,0);
+    require_test(!memcmp(resp,flash,8), "HID flash read");
+    // The CODE read debug command, at an address whose XDATA differs.
+    for (unsigned a=0x0100;a<0x0110;a+=5) {
+        const uint8_t read_code[8] = {HID_OP_DBG_CODE,a>>8,a&255};
+        report(read_code,0);
         get_report(resp);
-        require_test(resp[0] == 0xa4 && resp[1] == 2, "update lock");
-        puts("HID launch blocked during update");
-    } else {
-        report(start,1);
-        trial_allowed = 1;
+        require_test(resp[0]==HID_OP_DBG_CODE && !memcmp(resp+3,code+a,5) &&
+                     memcmp(resp+3,m.xdata+a,5), "HID CODE read");
     }
+    printf("HID status pages 0..%u, flash read and CODE read passed\n", pages-1u);
 }
 
 // Exercise the actual USB HID path, including the SDCC -> LUCC ABI and
@@ -285,7 +265,6 @@ static void test_edid(void) {
 }
 
 static void power_cycle(void) {
-    trial_allowed = 0;
     write_enabled = pos = reads = 0;
     ms2130_model_init(&m);
     m.clock_ready_scenario = m.transaction_scenario = 1;
@@ -321,14 +300,12 @@ static void write_setting(uint8_t key, uint8_t value) {
     require_test(reply[0]==0xa2 && reply[1]==key && reply[3]==1 && !reply[4], "setting write");
 }
 
-static void restart_trial(unsigned loop_end) {
+static void reboot(unsigned loop_end) {
     power_cycle();
-    advance(poll_pc);
-    test_gate(0);
     // Initialization itself calls usb_hid_poll. Wait for the real main loop.
     advance(loop_end);
     advance(poll_pc);
-    compare_readers();
+    settings_page(boot_settings);
 }
 
 static void test_settings(unsigned loop_end) {
@@ -342,9 +319,9 @@ static void test_settings(unsigned loop_end) {
     log[14]=crc; log[15]=crc>>8;
     memcpy(log+254*16,log,16);
     log[254*16+2]=0;
-    restart_trial(loop_end);
-    require_test(recovery_settings[2]==2 && recovery_settings[3]==255 &&
-        !recovery_settings[4] && recovery_settings[5]==1 && !recovery_settings[6], "bad CRC fallback");
+    reboot(loop_end);
+    require_test(boot_settings[2]==2 && boot_settings[3]==255 &&
+        !boot_settings[4] && boot_settings[5]==1 && !boot_settings[6], "bad CRC fallback");
 
     write_setting(0x81,0);
     write_setting(0x81,0); // idempotent, no erase
@@ -358,9 +335,9 @@ static void test_settings(unsigned loop_end) {
     require_test(log[0]==0x53 && log[1]==1 && !log[2] && log[3]==1 &&
         record_crc(log)==(log[14]+256u*log[15]), "rollover CRC");
     for (int i=16;i<4096;i++) require_test(log[i]==255,"rollover sector erase");
-    restart_trial(loop_end);
-    require_test(recovery_settings[3]==1 && !recovery_settings[4] &&
-        !recovery_settings[5] && recovery_settings[6]==1, "rollover persistence");
+    reboot(loop_end);
+    require_test(boot_settings[3]==1 && !boot_settings[4] &&
+        !boot_settings[5] && boot_settings[6]==1, "rollover persistence");
     write_setting(0xfe,1);
     settings_page(reply);
     require_test(reply[3]==2 && !reply[4] && reply[5]==255 && reply[6]==255,"settings reset");
@@ -387,8 +364,8 @@ int main(int argc, char **argv) {
     memcpy(code,flash+48,n-52);
     int has_edid = !memcmp(flash+0x11100,"EDID\x01",5);
     const char *names[] = {"_spi_flash_write_page", "_spi_flash_write_page_PARM_2",
-        "_spi_flash_write_page_PARM_3", "_settings_dbg_jedec", "_rescue_spi_flash_init", "_rescue_settings_init",
-        "_usb_hid_init", "_usb_hid_wait_for_trial", "_firmware_main", "_spi_flash_init", "_settings_init", "_video_init", "_audio_init", "_edid_init", "_hdmirx_init",
+        "_spi_flash_write_page_PARM_3", "_settings_dbg_jedec",
+        "_firmware_main", "_spi_flash_init", "_settings_init", "_usb_hid_init", "_video_init", "_audio_init", "_edid_init", "_hdmirx_init",
         "_usb_hid_poll", "_hdmirx_poll", "_uvc_poll", "_nosig_poll", "_video_genlock_poll", "_edid_dbg_saved",
         "_hdmirx_read_avi", "_hdmirx_rgb_full_range", "_hdmirx_read_dc",
         "_hdmi_dbg_avi_q", "_hdmi_dbg_avi_vic", "s_LUCC", "l_LUCC"};
@@ -398,91 +375,60 @@ int main(int argc, char **argv) {
     while (fgets(line,sizeof line,map))
         if (sscanf(line,"%*[CD]: %x %127s",&value,sym) == 2)
             for (int j=0;j<count;j++) if (!strcmp(sym,names[j])) addr[j]=value;
-    for (int j=0;j<count;j++) if (!addr[j]) return 2;
+    for (int j=0;j<count;j++) if (!addr[j]) { fprintf(stderr,"missing %s\n",names[j]); return 2; }
 
     poll_pc = addr[first_poll];
-    trial_pc = addr[8];
     native_begin = addr[count-2];
     native_end = native_begin + addr[count-1];
-    require_test(native_end <= n-52 && trial_pc >= native_begin && trial_pc < native_end,
+    require_test(native_end <= n-52 && addr[4] >= native_begin && addr[4] < native_end,
                  "invalid LUCC code range");
-    printf("LUCC code: %u bytes at %04x..%04x, guarded until HID launch\n",
-           native_end-native_begin,native_begin,native_end-1);
-    for (int boot=0;boot<3;boot++) {
-        power_cycle();
-        if (boot == 0) {
-            advance(poll_pc);
-            test_gate(1);
-            continue;
-        }
-        if (boot == 1) {
-            advance(poll_pc);
-            test_gate(0);
-            // Fault injection in simulated CODE only. The trial now hangs forever.
-            code[trial_pc] = 0x80;
-            code[trial_pc+1] = 0xfe;
-            for (unsigned t=0;t<10000;t++) step_cpu();
-            require_test(cpu.mPC == trial_pc,"injected hang");
-
-            puts("Injected trial hang, power cycling simulated stick");
-            continue;
-        }
-        unsigned next = 4, loops = 0;
-        for (unsigned t=0;t<100000000;t++) {
-            if (cpu.mPC >= n-52) break;
-            if (cpu.mPC == addr[next]) {
-                if (next == 7) {
-                    printf("%9u  %04x  %s\n",t,cpu.mPC,names[next]);
-                    next++;
-                    advance(poll_pc);
-                    test_gate(0);
-                    // Restore the trial only after the broken image has served HID again.
-                    memcpy(code + trial_pc, flash + 48 + trial_pc, 2);
-                    puts("Recovery HID flash read and one-shot launch passed after reset");
-                }
-                if (next == first_poll && !loops) {
-                    const uint8_t setup[] = {0x80, 6, 0, 1, 0, 0, 18, 0};
-                    if (!ms2130_host_out(&m, 0, setup, sizeof setup)) {
-                        fprintf(stderr, "EP0 SETUP failed\n");
-                        return 1;
-                    }
-                }
-                if (!loops) printf("%9u  %04x  %s\n",t,cpu.mPC,names[next]);
-                if (++next == saved) {
-                    next = first_poll;
-                    ++loops;
-                } else if (loops == 3 && next == first_poll+1) {
-                    printf("3 passes, SPI reads=%u, JEDEC=%02x%02x%02x, unsupported=%u, overflow=%u\n",
-                        reads,m.xdata[addr[3]],m.xdata[addr[3]+1],m.xdata[addr[3]+2],m.unsupported,m.overflow);
-                    unsigned len = 0;
-                    uint8_t data[512];
-                    if (!ms2130_host_in(&m, 1, data, sizeof data, &len) || len != 18) {
-                        fprintf(stderr,"EP0 IN failed, length=%u\n",len);
-                        return 1;
-                    }
-                    printf("USB device descriptor %02x%02x:%02x%02x\n",data[9],data[8],data[11],data[10]);
-                    if (data[0] != 18 || data[1] != 1 || memcmp(data+8,"\x5f\x34\x30\x21",4)) return 1;
-                    printf("Saved EDID loaded: %u\n", m.xdata[addr[saved]]);
-                    if (reads != 514u + has_edid || m.xdata[addr[saved]] != has_edid || memcmp(m.xdata+addr[3],id,3) || m.overflow || m.unsupported) return 1;
-                    // Complete the descriptor status stage before submitting HID traffic.
-                    advance(poll_pc);
-                    require_test(ms2130_inject_event(&m,0x20c0), "descriptor status request");
-                    advance(poll_pc);
-                    require_test(ms2130_host_out(&m,0,NULL,0), "descriptor status");
-                    advance(poll_pc);
-                    if (has_edid)
-                        require_test(!memcmp(m.xdata+0xf900,flash+0x11000,256), "boot EDID RAM");
-                    compare_readers();
-                    test_edid();
-                    test_settings(addr[saved-1]);
-                    test_hdmi(addr[avi],addr[avi+1],addr[avi+2],addr[avi+3],addr[avi+4]);
-                    return check_write(addr[0],addr[1],addr[2]);
+    printf("LUCC code: %u bytes at %04x..%04x\n", native_end-native_begin,native_begin,native_end-1);
+    power_cycle();
+    unsigned next = 4, loops = 0;
+    for (unsigned t=0;t<100000000;t++) {
+        if (cpu.mPC >= n-52) break;
+        if (cpu.mPC == addr[next]) {
+            if (next == first_poll && !loops) {
+                const uint8_t setup[] = {0x80, 6, 0, 1, 0, 0, 18, 0};
+                if (!ms2130_host_out(&m, 0, setup, sizeof setup)) {
+                    fprintf(stderr, "EP0 SETUP failed\n");
+                    return 1;
                 }
             }
-            step_cpu();
+            if (!loops) printf("%9u  %04x  %s\n",t,cpu.mPC,names[next]);
+            if (++next == saved) {
+                next = first_poll;
+                ++loops;
+            } else if (loops == 3 && next == first_poll+1) {
+                printf("3 passes, SPI reads=%u, JEDEC=%02x%02x%02x, unsupported=%u, overflow=%u\n",
+                    reads,m.xdata[addr[3]],m.xdata[addr[3]+1],m.xdata[addr[3]+2],m.unsupported,m.overflow);
+                unsigned len = 0;
+                uint8_t data[512];
+                if (!ms2130_host_in(&m, 1, data, sizeof data, &len) || len != 18) {
+                    fprintf(stderr,"EP0 IN failed, length=%u\n",len);
+                    return 1;
+                }
+                printf("USB device descriptor %02x%02x:%02x%02x\n",data[9],data[8],data[11],data[10]);
+                if (data[0] != 18 || data[1] != 1 || memcmp(data+8,"\x5f\x34\x30\x21",4)) return 1;
+                printf("Saved EDID loaded: %u\n", m.xdata[addr[saved]]);
+                if (reads != 257u + has_edid || m.xdata[addr[saved]] != has_edid || memcmp(m.xdata+addr[3],id,3) || m.overflow || m.unsupported) return 1;
+                // Complete the descriptor status stage before submitting HID traffic.
+                advance(poll_pc);
+                require_test(ms2130_inject_event(&m,0x20c0), "descriptor status request");
+                advance(poll_pc);
+                require_test(ms2130_host_out(&m,0,NULL,0), "descriptor status");
+                advance(poll_pc);
+                if (has_edid)
+                    require_test(!memcmp(m.xdata+0xf900,flash+0x11000,256), "boot EDID RAM");
+                test_hid();
+                test_edid();
+                test_settings(addr[saved-1]);
+                test_hdmi(addr[avi],addr[avi+1],addr[avi+2],addr[avi+3],addr[avi+4]);
+                return check_write(addr[0],addr[1],addr[2]);
+            }
         }
-        fprintf(stderr,"Stopped at PC=%04x waiting for %s, SPI reads=%u\n",cpu.mPC,names[next],reads);
-        return 1;
+        step_cpu();
     }
+    fprintf(stderr,"Stopped at PC=%04x waiting for %s, SPI reads=%u\n",cpu.mPC,names[next],reads);
     return 1;
 }

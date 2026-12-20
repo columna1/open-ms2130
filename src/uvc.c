@@ -9,37 +9,6 @@
 #include "usb_hid.h"
 
 /*
- * The LUCC build (tools/lucc.mk) splits this file: SDCC compiles the part the recovery loop
- * runs (descriptors, init, stream stop, status getters; LUCC_UVC_BOOT) and LUCC the rest.
- * State the two parts share is then global instead of static.
- */
-#if defined(LUCC_UVC_BOOT)
-#define UVC_PART_BOOT
-#define UVC_SHARED
-#elif defined(LUCC_NATIVE)
-#define UVC_PART_STREAM
-#define UVC_SHARED
-#else
-#define UVC_PART_BOOT
-#define UVC_PART_STREAM
-#define UVC_SHARED static
-#endif
-#if defined(UVC_PART_STREAM) && !defined(UVC_PART_BOOT)
-extern __xdata uint16_t fr_w, fr_h;
-extern __xdata uint8_t  fr_rl;
-extern __xdata uint32_t fr_px;
-uint8_t uvc_frame(uint8_t fmt, uint8_t fidx);
-uint32_t fr_ival(uint8_t k);
-extern __xdata uint8_t  stream_active;
-extern __xdata uint8_t  switch_to_nosig;
-extern __xdata int8_t   pu_brightness;
-extern __xdata uint8_t  pu_contrast;
-extern __xdata uint8_t  pu_saturation;
-extern __xdata int8_t   pu_hue;
-extern __xdata uint8_t  pu_pillarbox;
-#endif
-
-/*
  * UVC 1.10 / UAC 1.0 USB Descriptors & VS_PROBE/VS_COMMIT stream state for open-ms2130.
  *
  * Exposes:
@@ -89,7 +58,6 @@ extern __xdata uint8_t  pu_pillarbox;
 
 #define UVC_FRAMES_NUM 14u   /* + 2560x1440 (15) where listed */
 
-#ifdef UVC_PART_BOOT
 /* Frame sizes for bFrameIndex 1..15: width / 16, height / 8 */
 static const __code uint8_t frame_size[15][2] = {
     {1920u / 16u, 1080u / 8u}, {1600u / 16u, 1200u / 8u}, {1360u / 16u, 768u / 8u},
@@ -98,7 +66,6 @@ static const __code uint8_t frame_size[15][2] = {
     { 720u / 16u,  480u / 8u}, { 640u / 16u,  480u / 8u}, { 640u / 16u, 360u / 8u},
     { 384u / 16u,  216u / 8u}, { 320u / 16u,  240u / 8u}, {2560u / 16u, 1440u / 8u}
 };
-#endif
 
 /*
  * Rate lists: n, then n frame rates (fps), fastest first. dwFrameInterval = 10^7 / fps
@@ -132,7 +99,6 @@ static const __code uint8_t rate_lists[] = {
     4, 50, 25, 20, 10,              /* RL_HS50 */
     4, 60, 30, 20, 10               /* RL_HS60 */
 };
-#ifdef UVC_PART_BOOT
 /* High-Speed YUY2, bFrameIndex 1..14 (no 2560x1440: 221 MB/s at 30 fps) */
 static const __code uint8_t hs_yuy2_rates[UVC_FRAMES_NUM] = {
     RL_HS10, RL_HS10, RL_HS15, RL_HS15, RL_HS15, RL_HS20, RL_HS20,
@@ -231,11 +197,11 @@ static const __code uint8_t cfg_comp_84[] = { 6, 0x30, 0x00, 0x00, 64, 0x00 };
  * rate list (fr_w, fr_h, fr_rl). Sizes, buffer sizes and frame intervals have one source of
  * truth: the descriptors are generated from the same tables.
  */
-UVC_SHARED __xdata uint16_t fr_w, fr_h;
-UVC_SHARED __xdata uint8_t  fr_rl;
-UVC_SHARED __xdata uint32_t fr_px;
+static __xdata uint16_t fr_w, fr_h;
+static __xdata uint8_t  fr_rl;
+static __xdata uint32_t fr_px;
 
-UVC_SHARED uint8_t uvc_frame(uint8_t fmt, uint8_t fidx) {
+static uint8_t uvc_frame(uint8_t fmt, uint8_t fidx) {
     uint8_t i = (uint8_t)(fidx - 1u);
     if ((uint8_t)(fmt - 1u) >= 2u || i >= UVC_FRAMES_NUM + 1u) return 0u;
     if (fmt == 1u && !usb_hid_is_superspeed()) {
@@ -253,7 +219,7 @@ UVC_SHARED uint8_t uvc_frame(uint8_t fmt, uint8_t fidx) {
 }
 
 /* The k-th rate (1..n) of the current frame as a frame interval */
-UVC_SHARED uint32_t fr_ival(uint8_t k) {
+static uint32_t fr_ival(uint8_t k) {
     return 10000000uL / rate_lists[(uint8_t)(fr_rl + k)];
 }
 
@@ -312,8 +278,6 @@ __xdata uvc_state_t uvc_state;
 uint16_t uvc_max_payload(void) {
     return usb_hid_is_superspeed() ? (uint16_t)UVC_MAX_PAYLOAD_SIZE : (uint16_t)UVC_MAX_PAYLOAD_SIZE_HS;
 }
-#endif /* UVC_PART_BOOT */
-#ifdef UVC_PART_STREAM
 
 static void uvc_get_frame_dims(uint8_t fmt, uint8_t idx, uint16_t *w, uint16_t *h) {
     if (!uvc_frame(fmt, idx)) uvc_frame(fmt, 1u);
@@ -358,15 +322,13 @@ static void uvc_cur_dims(uint16_t *w, uint16_t *h) {
     uvc_get_frame_dims(uvc_state.format_index, uvc_state.frame_index, w, h);
 }
 
-#endif /* UVC_PART_STREAM */
-#ifdef UVC_PART_BOOT
-UVC_SHARED __xdata uint8_t  stream_active = 0;
-UVC_SHARED __xdata uint8_t  switch_to_nosig = 0;
-UVC_SHARED __xdata int8_t   pu_brightness = 0;
-UVC_SHARED __xdata uint8_t  pu_contrast = 128u;
-UVC_SHARED __xdata uint8_t  pu_saturation = 128u;
-UVC_SHARED __xdata int8_t   pu_hue = 0;
-UVC_SHARED __xdata uint8_t  pu_pillarbox = 1u;
+static __xdata uint8_t  stream_active = 0;
+static __xdata uint8_t  switch_to_nosig = 0;
+static __xdata int8_t   pu_brightness = 0;
+static __xdata uint8_t  pu_contrast = 128u;
+static __xdata uint8_t  pu_saturation = 128u;
+static __xdata int8_t   pu_hue = 0;
+static __xdata uint8_t  pu_pillarbox = 1u;
 
 void uvc_init(void) {
     uvc_state.format_index   = 1u;
@@ -381,14 +343,8 @@ void uvc_init(void) {
     pu_saturation            = 128u;
     pu_hue                   = 0;
     pu_pillarbox             = 1u;
-#ifdef LUCC_RESCUE
-    /* NO SIGNAL is LUCC code: the trial launch initializes it. */
-    if (usb_hid_trial_running())
-#endif
     nosig_init();
 }
-#endif /* UVC_PART_BOOT */
-#ifdef UVC_PART_STREAM
 
 /* Clamp a (format, frame, interval) request to something the active descriptors list; leaves
  * the frame in fr_* */
@@ -587,20 +543,13 @@ void uvc_stream_start(void) {
     uvc_start_path();
 }
 
-#endif /* UVC_PART_STREAM */
-#ifdef UVC_PART_BOOT
 void uvc_stream_stop(void) {
     stream_active = 0u;
     switch_to_nosig = 0u;
     uvc_state.committed = 0u;
-#ifdef LUCC_RESCUE
-    if (usb_hid_trial_running())
-#endif
     nosig_stream_stop();
     video_stream_stop();
 }
-#endif /* UVC_PART_BOOT */
-#ifdef UVC_PART_STREAM
 
 void uvc_stream_on_xfer_complete(void) {
     uint16_t w, h;
@@ -685,8 +634,6 @@ void uvc_on_video_stall(void) {
     }
 }
 
-#endif /* UVC_PART_STREAM */
-#ifdef UVC_PART_BOOT
 uint8_t uvc_is_streaming(void) {
     return stream_active;
 }
@@ -694,11 +641,8 @@ uint8_t uvc_is_streaming(void) {
 uint8_t uvc_get_pillarbox(void) {
     return pu_pillarbox;
 }
-#endif /* UVC_PART_BOOT */
-#ifdef UVC_PART_STREAM
 
 void uvc_set_pillarbox(uint8_t enabled) {
     pu_pillarbox = enabled ? 1u : 0u;
     video_set_pillarbox(pu_pillarbox);
 }
-#endif /* UVC_PART_STREAM */

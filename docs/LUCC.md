@@ -29,21 +29,16 @@ path. Only BOARD=ms2130 is supported by this port.
   use indirect internal RAM above 0x7f. The upstream direct accesses would
   overwrite SFRs when the stack grows past 127.
 
-## Recovery and one-boot trials
+## Boot and recovery
 
-**This is application recovery only.** The recovery code and the trial share
-one boot image. The first installation replaces the working image. A power
-loss during programming, a bad startup or a failure in the common USB path
-can still require external recovery. A backup alone cannot restore a device
-that no longer accepts USB commands. Establish an independent way to recover
-the specific board before installing this image.
-
-Every cold boot starts in the SDCC recovery loop. It initializes SPI,
-settings and USB and waits indefinitely for an explicit HID command. Video
-and audio operation require a trial launch. A cold boot clears the launch
-request. There is no persistent opt-in, timeout or automatic rollback.
-If the application hangs, remove all power and reconnect to return to the
-recovery loop. A USB bus reset alone does not restart the CPU.
+The LUCC image boots straight into the application, like the SDCC
+firmware: there is no recovery loop or trial launch. Its USB stack, HID
+flasher and settings reader are LUCC code. A LUCC image that hangs or
+breaks USB before the HID flasher answers can only be recovered with an
+external SPI programmer (for example a CH341A with a SOIC8 clip), or by
+the MS2130 mask ROM loader if the image in flash is invalid. Keep a
+programmer and a full backup before installing a LUCC image, and run
+`make lucc-sim` first.
 
 Build the host tool with libusb development headers. The backup command reads
 the entire SPI chip twice and saves a new file only if both reads match.
@@ -57,83 +52,49 @@ build/lucc/open-ms2130-ctl -s SERIAL backup ../full.bin
 python3 tools/pack_fw.py --verify ../full.bin
 ```
 
-On a stick that already runs the guarded image, query the trial state with
-`build/lucc/open-ms2130-ctl -s SERIAL trial`. Use `trial start` to request one
-launch and then query again to confirm. The tool checks the recovery signature
-before sending the command, waits for a running reply, and asks Linux to
-attach the UVC driver if its initial probe failed. Repeating `trial start`
-on a running trial retries driver attachment without restarting the CPU. The feature report is A4 followed by seven ASCII
-bytes LUCCRUN. This prevents accidental launch and provides no authentication.
-The recovery loop waits for the control status stage before handing off.
-Starting a firmware write or erase in recovery disables trial launch for the
-rest of the boot. The firmware updater is restricted to the first 64 KiB
-on devices with recognized settings storage and is disabled during trials.
-Use a cold boot to return to recovery before attempting an update.
+Before this build compiled everything with LUCC, an SDCC recovery loop
+guarded each boot and the application ran only after an explicit HID
+launch. The hardware tests below up to the USB streaming port used that
+guarded image.
 
 ## Compiler coverage
 
-LUCC generates the application entry point, video/audio initialization
-sequence, polling loop, EDID, settings (including CRC-16), SPI, HDMI colour
-decoding, the HDMI receiver driver (hdmirx.c: PHY and CDR bring-up,
-EDID RAM, hot-plug policy, lock and frame-rate tracking), the NO SIGNAL
-and OUT OF RANGE screens (nosig.c), audio (audio.c: rate detection,
-ASRC, FIFO recovery and the clock servo), UVC probe/commit, processing
-unit controls and stream switching (uvc.c), and video setup: PLLs, scaler
-and geometry, mode matching and fit, MJPEG and bridge setup, SDRAM
-calibration and stream start (video.c). SDCC supplies
-startup, interrupt vectors, the XINIT fixup, libraries (including the
-multiply and divide helpers that LUCC calls), linking and a separate SPI
-driver for early boot and the HID reflasher. SDCC also compiles audio.c's
-Timer0 interrupt handler and tick counter alone (-DLUCC_AUDIO_ISR), since
-LUCC has no inline assembly or interrupt handlers, and the part of uvc.c
-the recovery loop runs (-DLUCC_UVC_BOOT: configuration descriptor,
-uvc_init, uvc_stream_stop and two status getters), and video.c's
-main-loop timing code (-DLUCC_VIDEO_TIMED: genlock, first-copy search,
-read pacing, watchdog, statistics and everything they call), its naked
-assembly, video_stream_stop and the status getters. That part never calls
-the LUCC part. State shared by split files is global in the LUCC build, and
-video.c's three shared __bit flags are bytes there. LUCC preprocesses the
-remaining two drivers with SDCC headers and passes their pragmas to SDCC for code
-generation. tools/outline.py shares repeated code in both kinds of module,
-keeping OUTLINE_KEEP functions inline; LUCC's helpers stay in the LUCC area. The recovery loop runs without
-executing LUCC-generated instructions. Both paths share USB code and RAM.
-In recovery, HID status pages 0, 1, 2, 13, 14, 15 and 16 report no HDMI
-input, no NO SIGNAL screen and no audio instead of calling LUCC code, USB
-reset, alt 0 and CLEAR_FEATURE on the audio endpoint skip
-audio_stream_stop(), and uvc.c skips
-nosig_init() and nosig_stream_stop() (the launch calls nosig_init()). LUCC uses 16 bytes of SDCC's
-overlay segment as scratch registers, which moves the stack start up.
-See `lucc/targets/mcs51/README.md` for the ABI and supported operations.
+LUCC compiles every C file. SDCC compiles what LUCC cannot, 319 bytes in
+all: the start of main.c (interrupt vectors, the XINIT fixup and a call to
+firmware_main, -DLUCC_STARTUP), audio.c's Timer0 interrupt handler and tick
+counter (-DLUCC_AUDIO_ISR) and video.c's par_sample assembly
+(-DLUCC_VIDEO_ASM). LUCC has no inline assembly other than NOP and no
+interrupt handlers. SDCC also supplies the libraries (including the
+multiply and divide helpers that LUCC calls) and linking.
 
-The LUCC code area also holds const tables, such as the built-in EDID and
-the NO SIGNAL font and JPEG headers, because LUCC places const objects in CODE next to the
-functions that read them.
+LUCC pointers address XDATA, or CODE for const objects, __code parameters
+and pointers derived from them; SDCC's plain pointers are generic. So
+usb_hid.c sends descriptors through ep0_send() and ep0_put_bytes(), which
+take __code pointers in the LUCC build, and XDATA buffers through
+ep0_send_x(). The HID CODE-read debug command reads through a __code
+parameter. tools/outline.py shares repeated code in LUCC modules, keeping
+OUTLINE_KEEP functions inline. LUCC uses 16 bytes of SDCC's overlay segment
+as scratch registers, which moves the stack start up. See
+`lucc/targets/mcs51/README.md` for the ABI and supported operations.
 
-The controller needs the saved USB speed before launching the application.
-SDCC builds a read-only settings reader with private state for that purpose.
-The LUCC application scans the log again on launch. Both scans read up to
-256 records. The second scan adds startup time and does not write to flash.
+The LUCC code area also holds const tables, such as the USB descriptors,
+the built-in EDID and the NO SIGNAL font and JPEG headers, because LUCC
+places const objects in CODE next to the functions that read them.
 
 ## Simulation scope
 
-The harness loads the packed CODE payload at zero. It tests the update lock,
-rejects a malformed launch, injects an infinite loop at the application entry,
-resets the CPU and verifies a USB flash read while the fault is still present.
-It then restores the two modified bytes in simulated CODE, runs three polling
-passes, checks the USB device descriptor and tests a simulated page write
-across 0xffff. It uses instantaneous SPI transfers, modeled register readiness
-and a synthetic 5E 32 13 flash chip. It also uploads an EDID over HID,
-checks both repaired checksums and the contents of DDC RAM and flash,
-and clears the saved EDID. All simulated NOR writes are in memory.
+The harness loads the packed CODE payload at zero and boots it. It runs
+three polling passes, checks the USB device descriptor, reads every HID
+status page, reads flash and CODE over HID, and tests a simulated page
+write across 0xffff. It uses instantaneous SPI transfers, modeled register
+readiness and a synthetic 5E 32 13 flash chip. It also uploads an EDID over
+HID, checks both repaired checksums and the contents of DDC RAM and flash,
+and clears the saved EDID. It injects a bad settings CRC, fills the last
+slot, repeats an unchanged save, and tests rollover, reboot and reset. All
+simulated NOR writes are in memory.
 
-The map gives the start and length of the LUCC code area. The simulator
-rejects execution anywhere in this range before launch, including during
-recovery status queries. It compares the settings status returned by SDCC
-and LUCC, injects a bad CRC, fills the last slot, repeats an unchanged save,
-and tests rollover, reboot and reset.
-
-After launch the harness calls the linked HDMI decoders with synthetic
-receiver register values. It checks all 2,048 combinations of colour space,
+The harness then calls the linked HDMI decoders with synthetic receiver
+register values. It checks all 2,048 combinations of colour space,
 quantization and 7-bit VIC, the transition to DVI with no AVI header, and
 all 16 deep-colour codes. This checks the register decoding and calling
 convention. It does not simulate a physical HDMI signal or PHY training.
@@ -147,8 +108,8 @@ make lucc-sim FLASH_SNAPSHOT=../full.bin
 ```
 
 The simulator skips the boot ROM. It does not establish physical USB
-enumeration, flash recovery, streaming or timing. The stack report is a
-static call-path estimate.
+enumeration, streaming or timing. The stack report is a static call-path
+estimate.
 
 ## Hardware test on 2026-12-20
 
@@ -312,6 +273,31 @@ captured completely. A 32 s 1 kHz tone had no slips (largest step 0.32
 samples), ten 1 s captures were 48,000 frames each, NO SIGNAL was byte-exact,
 and three MJPEG and one YUY2 HDMI off/on handovers were clean.
 
-Everything SDCC still compiles is on the recovery path (startup, rescue
-SPI and settings, the USB stack, the UVC descriptors), hand-written assembly
-(the Timer0 handler and par_sample), or video.c's main-loop timing code.
+## Hardware test of the all-LUCC image
+
+Image SHA-256 prefix bd9cd113: 61,490 bytes of CODE, 60,014 from LUCC,
+3,022 free, worst-case stack 44 bytes. The stick booted straight into it at
+5 Gbps with the flash-UID serial number and the same 1,675-byte
+configuration descriptor. A full-chip HID read matched, and the image
+reflashed the stick over USB with ms213x_flash (an SDCC build, then itself
+again from that build); readback matched, and settings and the saved EDID
+survived. Settings and EDID commands, 720p120, 1440p30, 1024x768 and
+1080p60 inputs (MJPEG and YUYV capture complete), a 32 s 1 kHz tone (no
+slips, largest step 0.32 samples), ten one-second audio captures of 48,000
+frames, MJPEG NO SIGNAL (byte-exact) and a 900-frame YUY2 handover all
+passed.
+
+The genlock is now LUCC code. With the Pi's KMS counter pattern at 1440p60
+(tools/pi_kms_pattern.py) captured 1:1 as 2560x1440 YUY2 at 30 fps, 900
+frames per run, the LUCC image tore 4 frames in tear-free mode (the first
+frame, then three bottom-strip tears in a row around frame 110) and 9 in
+low-latency mode (bottom strip). The SDCC build of the same sources, on the
+same stick and input, tore 4 and 4 in tear-free mode and 11 and 11 in
+low-latency mode, at the same places. Per run, LUCC counted 25-41 genlock
+outliers and 16-28 late output events against 1-3 and 3-8 for SDCC; late
+input events and the longest main-loop gap (26-28 uframes, including HID
+reads) were similar. In three MJPEG HDMI off/on handovers at 1080p60 the
+last live frame before NO SIGNAL was truncated each time (the nosig.c FID
+restart noted above, seen in 2 of 5 runs earlier and none with image
+a5bfd13b), and the first frame of one stream did not decode.
+

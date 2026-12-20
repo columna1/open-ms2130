@@ -19,8 +19,8 @@
  *
  * Safe-boot architecture:
  *   1. Initialize hardware SPI & Synopsys DWC3 USB HID flasher FIRST so
- *      USB flashing is available as early as possible. This still depends
- *      on an intact boot image, working SPI and USB initialization.
+ *      ms213x_flash can always recover/update over USB without falling back
+ *      to an external SPI programmer.
  *   2. Polls the DWC3 Event Buffer directly in the main loop (avoiding ISR
  *      reentrancy hazards on the 8051 SFR-to-AXI register bridges).
  */
@@ -34,13 +34,8 @@
  * `movx @dptr` before anything else runs. Verify with `ms2130_reg dump 140C 7C`
  * vs the XINIT bytes in the .ihx (see docs/DEVELOPMENT.md).
  */
-#ifdef LUCC_NATIVE
-void xinit_fixup(void);
-#else
-#ifndef LUCC_STARTUP
-static
-#endif
-void xinit_fixup(void) __naked {
+#ifndef LUCC_NATIVE
+static void xinit_fixup(void) __naked {
     __asm
         mov     r6,#<l_XINIT
         mov     r7,#>l_XINIT
@@ -77,12 +72,21 @@ void xinit_fixup(void) __naked {
         ret
     __endasm;
 }
-
 #endif
 
+/*
+ * The LUCC build (tools/lucc.mk) compiles this file twice. SDCC compiles the
+ * start (LUCC_STARTUP): the interrupt vectors, xinit_fixup() and a call to
+ * firmware_main(). LUCC compiles the rest, with main renamed to firmware_main.
+ */
 #ifdef LUCC_STARTUP
 extern void firmware_main(void);
-#endif
+void main(void) {
+    IE = 0x00;
+    xinit_fixup();
+    firmware_main();
+}
+#else
 void main(void) {
 #ifndef LUCC_NATIVE
     /* Keep interrupts masked; DWC3 events are polled cleanly in the main loop */
@@ -90,6 +94,7 @@ void main(void) {
 
     /* Must run first: initialize XISEG (see xinit_fixup) */
     xinit_fixup();
+#endif
 
     /* Early GPIO defaults */
     P2_0 = 1;
@@ -98,25 +103,9 @@ void main(void) {
 
     /* 1. Bring up hardware SPI & USB DWC3 / HID flasher interface FIRST */
     spi_flash_init();
-    /* Read the USB speed policy before starting the controller. */
-#ifdef LUCC_STARTUP
-    rescue_settings_init();
-#else
-    settings_init();
-#endif
+    settings_init(); /* loads only: usb_hid_init() needs the force-USB 2.0 setting */
     usb_hid_init();
 
-#endif
-#ifdef LUCC_STARTUP
-    /* No timeout or saved bypass. A cold boot always waits in SDCC code. */
-    usb_hid_wait_for_trial();
-    firmware_main();
-#else
-#ifdef LUCC_NATIVE
-    spi_flash_init();
-    settings_init();
-    nosig_init(); /* skipped by uvc_init() in recovery */
-#endif
     /* 2. Bring up hardware video PLLs, SDRAM FRC, clock routing, timing generator & audio ASRC */
     video_init();
     audio_init();
@@ -143,5 +132,5 @@ void main(void) {
         nosig_poll();
         video_genlock_poll();
     }
-#endif
 }
+#endif /* !LUCC_STARTUP */

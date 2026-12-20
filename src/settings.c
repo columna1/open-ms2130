@@ -1,17 +1,4 @@
 /* SPDX-License-Identifier: MIT */
-/* The guarded build compiles this file twice. The SDCC boot path uses
- * only the reader, with its own copy of the settings and flash geometry. */
-#ifdef RESCUE_SETTINGS
-#define settings_init rescue_settings_init
-#define settings_get rescue_settings_get
-#define settings_state rescue_settings_state
-#define settings_slots_used rescue_settings_slots_used
-#define settings_flash_capacity rescue_settings_flash_capacity
-#define settings_crc16 rescue_settings_crc16
-#define SETTINGS_STORAGE static
-#else
-#define SETTINGS_STORAGE
-#endif
 #include "settings.h"
 #include "spi_flash.h"
 #include "video.h"
@@ -50,11 +37,11 @@ static __xdata uint8_t cur[SETTINGS_NUM_FIELDS];
 static __xdata uint32_t rec_addr;
 
 /* Debug state for ms2130_reg vidstat (see docs/DEVELOPMENT.md) */
-SETTINGS_STORAGE __xdata uint8_t  settings_dbg_state;     /* SETTINGS_ST_* */
-SETTINGS_STORAGE __xdata uint16_t settings_dbg_next_slot; /* first slot after the last programmed one (0..256) */
-SETTINGS_STORAGE __xdata uint8_t  settings_dbg_erases;    /* sector erases since boot */
-SETTINGS_STORAGE __xdata uint8_t  settings_dbg_write_errs;/* slots that failed read-back verify since boot */
-SETTINGS_STORAGE __xdata uint8_t  settings_dbg_jedec[3];
+__xdata uint8_t  settings_dbg_state;     /* SETTINGS_ST_* */
+__xdata uint16_t settings_dbg_next_slot; /* first slot after the last programmed one (0..256) */
+__xdata uint8_t  settings_dbg_erases;    /* sector erases since boot */
+__xdata uint8_t  settings_dbg_write_errs;/* slots that failed read-back verify since boot */
+__xdata uint8_t  settings_dbg_jedec[3];
 
 uint16_t settings_crc16(uint16_t crc, const __xdata uint8_t *p, uint8_t n) {
     while (n--) {
@@ -86,7 +73,6 @@ static void read_slot(uint16_t slot) {
     spi_flash_read(rec_addr, rec_buf, REC_LEN);
 }
 
-#ifndef RESCUE_SETTINGS
 void settings_apply(void) {
     if (cur[SETTING_LOW_LATENCY] != SETTINGS_UNSET) video_set_low_latency(cur[SETTING_LOW_LATENCY]);
     if (cur[SETTING_PILLARBOX] != SETTINGS_UNSET) uvc_set_pillarbox(cur[SETTING_PILLARBOX]);
@@ -95,7 +81,6 @@ void settings_apply(void) {
     if (cur[SETTING_FIT] != SETTINGS_UNSET) video_set_fit(cur[SETTING_FIT]);
     if (cur[SETTING_FIRST_COPY] != SETTINGS_UNSET) video_set_first_copy(cur[SETTING_FIRST_COPY]);
 }
-#endif
 
 void settings_init(void) {
     uint16_t slot;
@@ -126,7 +111,6 @@ void settings_init(void) {
     }
 }
 
-#ifndef RESCUE_SETTINGS
 /* Program cur[] into the next free slot (erasing the sector when full) and verify it. */
 static uint8_t write_record(void) {
     uint8_t tries, i;
@@ -170,13 +154,11 @@ static uint8_t write_record(void) {
     }
     return SETTINGS_ERR_WRITE;
 }
-#endif
 
 uint8_t settings_get(uint8_t field) {
     return field < SETTINGS_NUM_FIELDS ? cur[field] : SETTINGS_UNSET;
 }
 
-#ifndef RESCUE_SETTINGS
 uint8_t settings_set(uint8_t field, uint8_t val) {
     if (settings_dbg_state == SETTINGS_ST_DISABLED) return SETTINGS_ERR_DISABLED;
     if (field >= SETTINGS_NUM_FIELDS) return SETTINGS_ERR_FIELD;
@@ -196,7 +178,6 @@ uint8_t settings_reset(void) {
     if (!any) return SETTINGS_OK; /* nothing saved: don't burn a slot */
     return write_record();
 }
-#endif
 
 uint8_t settings_state(void) {
     return settings_dbg_state;

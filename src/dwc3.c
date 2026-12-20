@@ -3,27 +3,7 @@
 #include "ms2130_regs.h"
 #include "settings.h"
 
-/*
- * The LUCC build (tools/lucc.mk) splits this file. SDCC compiles DWC3_PART_BOOT
- * (LUCC_RESCUE): core and EP0 setup, endpoint configuration and every routine the
- * recovery loop or SDCC code reaches. LUCC compiles DWC3_PART_STREAM: the video bulk
- * and audio isochronous transfer routines only the streaming drivers call. Their state
- * and two helpers are global there (DWC3_SHARED). Other builds compile both parts.
- */
-#if defined(LUCC_NATIVE)
-#define DWC3_PART_STREAM
-#define DWC3_SHARED
-#elif defined(LUCC_RESCUE)
-#define DWC3_PART_BOOT
-#define DWC3_SHARED
-#else
-#define DWC3_PART_BOOT
-#define DWC3_PART_STREAM
-#define DWC3_SHARED static
-#endif
-
 /* 1 = this boot connected High-Speed only (saved SETTING_FORCE_USB2), for USB 2.0 testing */
-#ifdef DWC3_PART_BOOT
 __xdata uint8_t dwc3_forced_hs = 0u;
 
 /*
@@ -154,29 +134,19 @@ void dwc3_ep_cmd0(uint8_t ep, uint8_t cmd) {
 }
 
 /* DEPSTARTXFER: bits 31:16 of the command (isoch start microframe), TRB address in par1 */
-DWC3_SHARED void ep_start_xfer(uint8_t ep, uint16_t cmd_hi, uint16_t trb) {
+static void ep_start_xfer(uint8_t ep, uint16_t cmd_hi, uint16_t trb) {
     dwc3_ep_cmd(ep, DWC3_DEPCMD_STARTTRANSFER | ((uint32_t)cmd_hi << 16), 0uL, (uint32_t)trb, 0uL);
 }
-#endif
-#ifndef DWC3_PART_BOOT
-DWC3_SHARED void ep_start_xfer(uint8_t ep, uint16_t cmd_hi, uint16_t trb);
-#endif
 
 /* One 16-byte TRB: buffer pointer (low), 0 (high), size, control */
-#ifdef DWC3_PART_BOOT
-DWC3_SHARED void trb_write(uint16_t at, uint16_t buf, uint16_t len, uint32_t ctrl) {
+static void trb_write(uint16_t at, uint16_t buf, uint16_t len, uint32_t ctrl) {
     dwc3_mem_write32(at, (uint32_t)buf);
     dwc3_mem_write32(at + 4u, 0uL);
     dwc3_mem_write32(at + 8u, (uint32_t)len);
     dwc3_mem_write32(at + 12u, ctrl);
 }
-#endif
-#ifndef DWC3_PART_BOOT
-DWC3_SHARED void trb_write(uint16_t at, uint16_t buf, uint16_t len, uint32_t ctrl);
-#endif
 
 /* DEPCFG + DEPXFERCFG (1 resource) for an IN endpoint, then enable it in DALEPENA */
-#ifdef DWC3_PART_BOOT
 static void ep_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint32_t p0_bits, uint32_t p1_bits) {
     uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
     cfg_p0 = ((uint32_t)mps << 3) | p0_bits;
@@ -203,50 +173,15 @@ void dwc3_ep0_cfg(uint8_t ep, uint16_t mps, uint8_t modify) {
     }
 }
 
-DWC3_SHARED __xdata uint8_t bulk_xfer_active = 0;
-#endif
-#ifndef DWC3_PART_BOOT
-extern __xdata uint8_t bulk_xfer_active;
-#endif
-
-#ifdef DWC3_PART_BOOT
-DWC3_SHARED __xdata uint8_t bulk_xfer_rsc = 0;
-#endif
-#ifndef DWC3_PART_BOOT
-extern __xdata uint8_t bulk_xfer_rsc;
-#endif
-
-#ifdef DWC3_PART_BOOT
-DWC3_SHARED __xdata uint8_t bulk_ep_ending = 0;
-#endif
-#ifndef DWC3_PART_BOOT
-extern __xdata uint8_t bulk_ep_ending;
-#endif
-
-#ifdef DWC3_PART_BOOT
+static __xdata uint8_t bulk_xfer_active = 0;
+static __xdata uint8_t bulk_xfer_rsc = 0;
+static __xdata uint8_t bulk_ep_ending = 0;
 static __xdata uint8_t bulk_clearstall_pending = 0;
 
-DWC3_SHARED __xdata uint8_t isoch_xfer_active = 0;
-#endif
-#ifndef DWC3_PART_BOOT
-extern __xdata uint8_t isoch_xfer_active;
-#endif
+static __xdata uint8_t isoch_xfer_active = 0;
+static __xdata uint8_t isoch_xfer_rsc = 0;
+static __xdata uint8_t isoch_ep_ending = 0;
 
-#ifdef DWC3_PART_BOOT
-DWC3_SHARED __xdata uint8_t isoch_xfer_rsc = 0;
-#endif
-#ifndef DWC3_PART_BOOT
-extern __xdata uint8_t isoch_xfer_rsc;
-#endif
-
-#ifdef DWC3_PART_BOOT
-DWC3_SHARED __xdata uint8_t isoch_ep_ending = 0;
-#endif
-#ifndef DWC3_PART_BOOT
-extern __xdata uint8_t isoch_ep_ending;
-#endif
-
-#ifdef DWC3_PART_BOOT
 void dwc3_ep_bulk_in_reset_state(void) {
     bulk_xfer_active = 0u;
     bulk_xfer_rsc = 0u;
@@ -318,8 +253,6 @@ void dwc3_ep_intr_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t binterval) {
     ep_in_cfg(usb_ep_num, mps, (3uL << 1) | (3uL << 17), (uint32_t)binterval_m1 << 16);
 }
 
-#endif
-#ifdef DWC3_PART_STREAM
 void dwc3_ep_bulk_in_start(uint8_t usb_ep_num, uint16_t buf_addr, uint16_t len) {
     uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
     uint32_t ctrl = DWC3_TRBCTL_NORMAL | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_LST | DWC3_TRB_CTRL_IOC;
@@ -339,8 +272,6 @@ void dwc3_ep_bulk_in_on_xfer_complete(void) {
     bulk_xfer_active = 0u;
 }
 
-#endif
-#ifdef DWC3_PART_BOOT
 void dwc3_ep_bulk_in_stop(uint8_t usb_ep_num) {
     uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
     if (!bulk_xfer_active || bulk_ep_ending) return;
@@ -374,8 +305,6 @@ void dwc3_ep_bulk_in_on_cmd_complete(uint8_t usb_ep_num) {
     }
 }
 
-#endif
-#ifdef DWC3_PART_STREAM
 void dwc3_ep_bulk_in_prepare_hw_ring(void) {
     uint16_t t0 = DWC3_DMA_BULK_TRB;
     uint16_t t1 = DWC3_DMA_BULK_TRB + 16u;
@@ -452,14 +381,10 @@ void dwc3_ep_isoch_in_stop(uint8_t usb_ep_num) {
                 0uL, 0uL, 0uL);
 }
 
-#endif
-#ifdef DWC3_PART_BOOT
 void dwc3_ep_isoch_in_on_cmd_complete(void) {
     isoch_ep_ending = 0u;
 }
 
-#endif
-#ifdef DWC3_PART_STREAM
 void dwc3_ep_isoch_in_force_end_done(void) {
     /* EPCMDCMPLT for End Transfer never arrived: drop the pending state so the
      * audio path can re-arm (see audio_watchdog_poll). */
@@ -471,8 +396,6 @@ void dwc3_ep_isoch_in_on_xfer_complete(void) {
     isoch_xfer_active = 0u;
 }
 
-#endif
-#ifdef DWC3_PART_BOOT
 void dwc3_ep0_start_trb(uint8_t ep, uint16_t buf_addr, uint16_t len, uint32_t trb_type) {
     /* Write 16-byte TRB at DWC3_DMA_EP0_TRB (0xF800) */
     uint32_t ctrl = trb_type | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_LST
@@ -604,11 +527,7 @@ void dwc3_core_init(void) {
 
     /* 5. DCFG: SuperSpeed capable (DEVSPD = 4), or High-Speed only (DEVSPD = 0) when the
      *    saved force-USB 2.0 setting is on (settings_init() has run by now) */
-#ifdef LUCC_RESCUE
-    dwc3_forced_hs = (rescue_settings_get(SETTING_FORCE_USB2) == 1u) ? 1u : 0u;
-#else
     dwc3_forced_hs = (settings_get(SETTING_FORCE_USB2) == 1u) ? 1u : 0u;
-#endif
     r = dwc3_reg_read(DWC3_DCFG);
     r = (r & ~0x07uL) | (dwc3_forced_hs ? 0x00uL : 0x04uL);
     dwc3_reg_write(DWC3_DCFG, r);
@@ -637,5 +556,3 @@ void dwc3_core_init(void) {
     r = dwc3_reg_read(DWC3_DCTL);
     dwc3_reg_write(DWC3_DCTL, r | DWC3_DCTL_RUN_STOP);
 }
-#endif
-
