@@ -115,6 +115,7 @@ void main(void) {
 #ifdef LUCC_NATIVE
     spi_flash_init();
     settings_init();
+    nosig_init(); /* skipped by uvc_init() in recovery */
 #endif
     /* 2. Bring up hardware video PLLs, SDRAM FRC, clock routing, timing generator & audio ASRC */
     video_init();

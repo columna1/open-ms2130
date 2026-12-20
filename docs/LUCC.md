@@ -74,21 +74,23 @@ Use a cold boot to return to recovery before attempting an update.
 
 LUCC generates the application entry point, video/audio initialization
 sequence, polling loop, EDID, settings (including CRC-16), SPI, HDMI colour
-decoding and the HDMI receiver driver (hdmirx.c: PHY and CDR bring-up,
-EDID RAM, hot-plug policy, lock and frame-rate tracking). SDCC supplies
+decoding, the HDMI receiver driver (hdmirx.c: PHY and CDR bring-up,
+EDID RAM, hot-plug policy, lock and frame-rate tracking) and the NO SIGNAL
+and OUT OF RANGE screens (nosig.c). SDCC supplies
 startup, interrupt vectors, the XINIT fixup, libraries (including the
 multiply and divide helpers that LUCC calls), linking and a separate SPI
 driver for early boot and the HID reflasher. LUCC preprocesses the remaining
-six drivers with SDCC headers and passes their pragmas to SDCC for code
+five drivers with SDCC headers and passes their pragmas to SDCC for code
 generation and the existing outliner. The recovery loop runs without
 executing LUCC-generated instructions. Both paths share USB code and RAM.
 In recovery, HID status pages 0, 1, 13, 15 and 16 report no HDMI input
-instead of calling the receiver driver. LUCC uses 16 bytes of SDCC's
+and no NO SIGNAL screen instead of calling LUCC code, and uvc.c skips
+nosig_init() and nosig_stream_stop() (the launch calls nosig_init()). LUCC uses 16 bytes of SDCC's
 overlay segment as scratch registers, which moves the stack start up.
 See `lucc/targets/mcs51/README.md` for the ABI and supported operations.
 
-The LUCC code area also holds the receiver's const tables, such as the
-built-in EDID, because LUCC places const objects in CODE next to the
+The LUCC code area also holds const tables, such as the built-in EDID and
+the NO SIGNAL font and JPEG headers, because LUCC places const objects in CODE next to the
 functions that read them.
 
 The controller needs the saved USB speed before launching the application.
@@ -194,3 +196,22 @@ relocked at 1080p60. A 900-frame MJPEG stream across an off/on cycle
 switched to the NO SIGNAL screen and back and delivered all 900 frames,
 each decoding cleanly. Deep colour, 4K30 and long-term stability remain
 untested.
+
+## Hardware test of the native NO SIGNAL driver
+
+Same stick and Pi source, image SHA-256 prefix 921800e0 (64,378 bytes of
+CODE, 20,416 from LUCC, 134 bytes free). The first image of this port read
+its JPEG SOF components as 0xFF: a static function's __code parameter was
+looked up under its unprefixed name and read with MOVX. With that fixed,
+MJPEG NO SIGNAL frames matched tools/nosig_jpeg.py byte for byte at
+1920x1080, 1280x720, 640x480 and 2560x1440 (90 frames each, all four
+animation phases), as did OUT OF RANGE at 1920x1080 (fit off and the
+vid_dbg_bw_* budgets lowered over HID, then restored). YUY2 NO SIGNAL
+showed the YUYV_BG background, text rows 468..551 and both indicator
+colours. Streams of 900 YUY2 frames and 600 to 900 MJPEG frames switched
+live -> NO SIGNAL -> live on HDMI off/on; YUY2 delivered every frame. In two
+of five MJPEG runs the last live frame was truncated when the input
+dropped, once appended to the first NO SIGNAL frame in the same buffer.
+nosig_stream_start() restarts the UVC FID at 0 instead of continuing the
+hardware path's FID, so this follows from the source, not the compiler.
+NO SIGNAL -> live was clean in every run.

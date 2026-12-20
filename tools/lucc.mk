@@ -21,7 +21,7 @@ $(B)/rescue_settings.rel: src/settings.c $(wildcard src/*.h) tools/lucc.mk Makef
 
 SDCC_INCLUDE ?= $(shell $(SDCC) -mmcs51 --print-search-dirs | grep -m1 "/sdcc/include$$")
 LUCC_DEPS := tools/lucc.mk $(wildcard $(LUCC)/targets/mcs51/*.lua $(LUCC)/frontend/*.lua $(LUCC)/ir/*.lua) $(LUCC)/lucc.lua
-LUCC_NATIVE_RELS := $(addprefix $(B)/,main.rel spi_flash.rel edid.rel settings.rel hdmi_info.rel hdmirx.rel)
+LUCC_NATIVE_RELS := $(addprefix $(B)/,main.rel spi_flash.rel edid.rel settings.rel hdmi_info.rel hdmirx.rel nosig.rel)
 $(LUCC_NATIVE_RELS): $(B)/%.rel: src/%.c $(wildcard src/*.h) $(LUCC_DEPS) | $(B)
 	$(LUCC_CC) -DLUCC_NATIVE=1 -Dmain=firmware_main $< -o $(B)/$*.asm
 	$(SDAS) -plosgffw $@ $(B)/$*.asm
@@ -31,6 +31,7 @@ $(B)/startup.rel: src/main.c $(wildcard src/*.h) tools/lucc.mk Makefile | $(B)
 
 LUCC_CPP_usb_hid = $(RESCUE_FLAGS)
 LUCC_CPP_dwc3 = -DLUCC_RESCUE
+LUCC_CPP_uvc = -DLUCC_RESCUE
 
 # Retain the SDCC optimizer and outliner for the remaining drivers.
 $(filter-out $(B)/rescue_settings.rel $(B)/rescue_spi.rel $(B)/startup.rel $(LUCC_NATIVE_RELS),$(RELS)): $(B)/%.rel: src/%.c $(wildcard src/*.h) $(LUCC_DEPS) Makefile tools/outline.py | $(B)

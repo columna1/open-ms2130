@@ -343,6 +343,10 @@ void uvc_init(void) {
     pu_saturation            = 128u;
     pu_hue                   = 0;
     pu_pillarbox             = 1u;
+#ifdef LUCC_RESCUE
+    /* NO SIGNAL is LUCC code: the trial launch initializes it. */
+    if (usb_hid_trial_running())
+#endif
     nosig_init();
 }
 
@@ -547,6 +551,9 @@ void uvc_stream_stop(void) {
     stream_active = 0u;
     switch_to_nosig = 0u;
     uvc_state.committed = 0u;
+#ifdef LUCC_RESCUE
+    if (usb_hid_trial_running())
+#endif
     nosig_stream_stop();
     video_stream_stop();
 }

@@ -294,10 +294,12 @@ static void put_le32(__xdata uint8_t *p, uint32_t v) {
  * host completes the control transfer. Never enter a trial mid-update. */
 enum { RESCUE_WAIT, RESCUE_PENDING, RESCUE_UPDATING, RESCUE_RUNNING };
 static __xdata uint8_t trial_state;
-/* The HDMI receiver driver is LUCC code. Report no input until a trial runs. */
-#define HDMIRX_READY (trial_state == RESCUE_RUNNING)
+uint8_t usb_hid_trial_running(void) { return trial_state == RESCUE_RUNNING; }
+/* The HDMI receiver and NO SIGNAL drivers are LUCC code. Until a trial
+ * runs, report no input and no NO SIGNAL screen instead of calling them. */
+#define LUCC_READY (trial_state == RESCUE_RUNNING)
 #else
-#define HDMIRX_READY 1
+#define LUCC_READY 1
 #endif
 
 static void hid_fill_status(uint8_t page) {
@@ -312,7 +314,7 @@ static void hid_fill_status(uint8_t page) {
     switch (page) {
         case 0u:
             i = 0u;
-            if (HDMIRX_READY) {
+            if (LUCC_READY) {
                 if (hdmirx_is_locked())    i |= 0x01u;
                 if (hdmirx_has_5v())       i |= 0x02u;
                 if (hdmirx_clk_is_stable()) i |= 0x04u;
@@ -323,14 +325,14 @@ static void hid_fill_status(uint8_t page) {
                 d[5] = hdmirx_get_colorspace();
             }
             if (uvc_is_streaming())    i |= 0x08u;
-            if (nosig_is_active())     i |= 0x10u;
+            if (LUCC_READY && nosig_is_active()) i |= 0x10u;
             if (usb_is_ss)             i |= 0x20u;
             if (audio_is_streaming())  i |= 0x40u;
             if (uvc_get_pillarbox())   i |= 0x80u;
             d[0] = i;
             break;
         case 1u:
-            if (!HDMIRX_READY) break;
+            if (!LUCC_READY) break;
             put_le32(&d[0], hdmirx_get_frame_ticks());
             put_le16(&d[4], hdmirx_get_clk_raw());
             break;
@@ -403,7 +405,7 @@ static void hid_fill_status(uint8_t page) {
             d[5] = settings_flash_capacity();
             break;
         case 13u:
-            if (!HDMIRX_READY) break;
+            if (!LUCC_READY) break;
             d[0] = hdmi_dbg_avi_q;
             d[1] = hdmi_dbg_avi_vic;
             d[2] = hdmirx_get_rgb_full_range();
@@ -417,14 +419,17 @@ static void hid_fill_status(uint8_t page) {
             d[5] = audio_get_fifo_sts();
             break;
         case 15u:
-            d[0] = HDMIRX_READY ? video_get_input_state() : VID_IN_NO_SIGNAL;
-            d[1] = (uint8_t)(video_get_fit()
-                   | ((nosig_is_active() && nosig_shown_message() == NOSIG_MSG_OUT_OF_RANGE) ? 0x02u : 0u));
+            d[0] = VID_IN_NO_SIGNAL;
+            d[1] = video_get_fit();
+            if (LUCC_READY) {
+                d[0] = video_get_input_state();
+                if (nosig_is_active() && nosig_shown_message() == NOSIG_MSG_OUT_OF_RANGE) d[1] |= 0x02u;
+            }
             put_le16(&d[2], video_get_mem_w());
             put_le16(&d[4], video_get_sdram_load());
             break;
         case 16u:
-            if (!HDMIRX_READY) break;
+            if (!LUCC_READY) break;
             hdmirx_get_raw_size(&w, &h);
             put_le16(&d[0], w);
             put_le16(&d[2], h);
