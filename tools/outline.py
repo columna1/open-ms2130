@@ -17,7 +17,10 @@ streaming keep SDCC's inline code (--keep, from OUTLINE_KEEP in the Makefile): t
 (250 us) as late, and with those functions shortened, 2-4x as many events were late and
 the output tore 3 frames in a row about once per 2,000 frames.
 
-    tools/outline.py build/file.asm [--keep "func func ..."]
+LUCC's output (tools/lucc.mk) keeps its code and helpers in the LUCC area (--area LUCC), which
+the recovery loop must never reach.
+
+    tools/outline.py build/file.asm [--keep "func func ..."] [--area AREA]
 """
 from collections import defaultdict
 from pathlib import Path
@@ -44,6 +47,7 @@ def instruction_sizes(listing):
 
 
 KEEP = set()
+AREA = 'CSEG'
 
 
 def blocks(lines, sizes):
@@ -58,7 +62,7 @@ def blocks(lines, sizes):
         if not op:
             continue
         if op.startswith('.area'):
-            code = op.split()[1] == 'CSEG'
+            code = op.split()[1] == AREA
         if (code and i in sizes and func not in KEEP and (op.split()[0] in SAFE or op.startswith('lcall\t' + PREFIX))
                 and not re.search(r'[.$]|\b_?sp\b|@r[01]', op, re.I)):
             block.append((i, op, sizes[i]))
@@ -135,7 +139,7 @@ def outline(lines, listing):
     if list(expand(instructions(lines))) != original:
         raise ValueError("Outlining changed the instruction stream")
 
-    lines.append('\t.area CSEG (CODE)\n')
+    lines.append(f'\t.area {AREA} (CODE)\n')
     for label, ops in helpers.items():
         lines.append(f'{label}:\n')
         # A final helper can return directly to our caller.
@@ -150,6 +154,8 @@ def outline(lines, listing):
 if __name__ == '__main__':
     if '--keep' in sys.argv:
         KEEP.update('_' + f for f in sys.argv[sys.argv.index('--keep') + 1].split())
+    if '--area' in sys.argv:
+        AREA = sys.argv[sys.argv.index('--area') + 1]
     asm = Path(sys.argv[1])
     PREFIX = f'__outline_{asm.stem}_'      # unique across modules for tools/stack_depth.py
     asm.write_text(outline(asm.read_text().splitlines(True),

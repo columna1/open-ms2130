@@ -22,8 +22,10 @@ $(B)/rescue_settings.rel: src/settings.c $(wildcard src/*.h) tools/lucc.mk Makef
 SDCC_INCLUDE ?= $(shell $(SDCC) -mmcs51 --print-search-dirs | grep -m1 "/sdcc/include$$")
 LUCC_DEPS := tools/lucc.mk $(wildcard $(LUCC)/targets/mcs51/*.lua $(LUCC)/frontend/*.lua $(LUCC)/ir/*.lua) $(LUCC)/lucc.lua
 LUCC_NATIVE_RELS := $(addprefix $(B)/,main.rel spi_flash.rel edid.rel settings.rel hdmi_info.rel hdmirx.rel nosig.rel)
-$(LUCC_NATIVE_RELS): $(B)/%.rel: src/%.c $(wildcard src/*.h) $(LUCC_DEPS) | $(B)
+$(LUCC_NATIVE_RELS): $(B)/%.rel: src/%.c $(wildcard src/*.h) $(LUCC_DEPS) Makefile tools/outline.py | $(B)
 	$(LUCC_CC) -DLUCC_NATIVE=1 -Dmain=firmware_main $< -o $(B)/$*.asm
+	$(SDAS) -plosgffw $@ $(B)/$*.asm
+	$(PYTHON) tools/outline.py $(B)/$*.asm --area LUCC --keep "$(OUTLINE_KEEP)"
 	$(SDAS) -plosgffw $@ $(B)/$*.asm
 
 $(B)/startup.rel: src/main.c $(wildcard src/*.h) tools/lucc.mk Makefile | $(B)

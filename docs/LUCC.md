@@ -81,7 +81,8 @@ startup, interrupt vectors, the XINIT fixup, libraries (including the
 multiply and divide helpers that LUCC calls), linking and a separate SPI
 driver for early boot and the HID reflasher. LUCC preprocesses the remaining
 five drivers with SDCC headers and passes their pragmas to SDCC for code
-generation and the existing outliner. The recovery loop runs without
+generation. tools/outline.py shares repeated code in both kinds of module,
+keeping OUTLINE_KEEP functions inline; LUCC's helpers stay in the LUCC area. The recovery loop runs without
 executing LUCC-generated instructions. Both paths share USB code and RAM.
 In recovery, HID status pages 0, 1, 13, 15 and 16 report no HDMI input
 and no NO SIGNAL screen instead of calling LUCC code, and uvc.c skips
@@ -215,3 +216,18 @@ dropped, once appended to the first NO SIGNAL frame in the same buffer.
 nosig_stream_start() restarts the UVC FID at 0 instead of continuing the
 hardware path's FID, so this follows from the source, not the compiler.
 NO SIGNAL -> live was clean in every run.
+
+## Hardware test of the smaller LUCC code
+
+Image SHA-256 prefix 5b482561: 60,985 bytes of CODE, 17,023 from LUCC,
+3,527 bytes free. It adds the register/push allocation across calls, byte
+narrowing, the new peephole rules and tools/outline.py on LUCC modules.
+With the Pi as source: 1080p60, 720p120, 1440p30 and 1024x768 locked
+(EDID presets) and 60 MJPEG plus 60 YUYV frames at 1920x1080 came through
+complete in each. A 1 kHz tone at 48 kHz played after two HDMI relocks was
+clean apart from isolated 10 ms blocks at 36-39 dB, as before. The first
+tone after the trial launch was distorted (about 17 dB) for 0.58 s and
+then clean; relocks did not reproduce it. MJPEG NO SIGNAL matched the
+reference at four sizes, OUT OF RANGE at 1080p, and YUY2 NO SIGNAL showed
+the same levels and text rows. Handovers behaved as with the previous
+image, including the truncated last live frame in 2 of 3 MJPEG runs.
