@@ -337,3 +337,32 @@ last live frame before NO SIGNAL was truncated each time (the nosig.c FID
 restart noted above, seen in 2 of 5 runs earlier and none with image
 a5bfd13b), and the first frame of one stream did not decode.
 
+
+## Hardware test of the unchanged sources (2026-12-21)
+
+Image SHA-256 prefix f76e1c9a (commit 334345e, 59,420 bytes), all of it
+compiled by LUCC from upstream main bb73c3a. It booted from LUCC's reset
+vector through SDCC's startup at 5 Gbps with the flash-UID serial number
+and the same 1,675-byte configuration descriptor. It reflashed itself over
+USB with ms213x_flash, and full-chip readbacks matched; settings and the
+saved EDID survived. 720p120, 1440p30, 1024x768 and 1080p60 inputs gave
+complete MJPEG and YUYV captures. A 32 s 1 kHz tone had no slips (largest
+step 0.32 samples) and ten one-second captures were 48,000 frames each.
+MJPEG NO SIGNAL matched the reference byte for byte at 1920x1080 and
+640x480. In three MJPEG HDMI on/off/on runs at 1080p60 the last live frame
+before NO SIGNAL was cut off once (the nosig.c FID restart).
+
+Tear test as above (Pi KMS counter at 1440p60, 2560x1440 YUY2 at 30 fps,
+900 frames per run), now with the OUTLINE_KEEP functions inline:
+
+| Run | Torn frames | Outliers | Late output events |
+|---|---|---|---|
+| Tear-free 1 | 32 (bursts at frames 259-309; one counter step of 6 where 2 is normal) | 10 | 11 |
+| Tear-free 2-5 | 1, 0, 4, 1 | 0, 0, 2, 2 | 31, 32, 15, 15 |
+| Low latency 1-2 | 10, 10 | 2, 1 | 12, 16 |
+
+The SDCC build tore 4 and 4 frames (tear-free) and 11 and 11 (low latency)
+with 1-3 outliers and 3-8 late output events per run; the earlier LUCC image
+had 25-41 outliers and 16-28 late output events. Outliers now match SDCC,
+late output events remain higher, and the first tear-free run's burst did
+not recur in four more runs.
