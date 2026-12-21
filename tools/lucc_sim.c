@@ -149,11 +149,16 @@ static void test_hdmi(unsigned avi, unsigned range, unsigned dc, unsigned q, uns
     puts("HDMI 2048 AVI combinations, DVI fallback and 16 depth codes passed");
 }
 
-// Run until the main loop reaches dest.
+// Run until the main loop reaches dest again, after dest has run. Starting at
+// dest, the first step can take a timer interrupt instead, whose RETI lands on
+// dest without having run it.
 static void advance(unsigned dest) {
+    int ran = cpu.mPC != dest;
     for (unsigned t=0;t<40000000;t++) {
+        unsigned from = cpu.mPC;
         step_cpu();
-        if (cpu.mPC == dest) return;
+        if (from == dest && cpu.mPC > dest && cpu.mPC < dest + 8) ran = 1;
+        if (ran && cpu.mPC == dest) return;
     }
     require_test(0, "timeout");
 }
