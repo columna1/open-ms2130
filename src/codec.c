@@ -76,6 +76,8 @@ static const __code regop_t audio_table[] = {
 
 __xdata uint8_t codec_dbg_present;
 static __xdata uint8_t mic_level;
+static __xdata uint8_t out_level = CODEC_OUT_MAX;
+static __xdata uint8_t out_written;     /* as the codec has it */
 
 #ifndef CODEC_TEST
 static void half_bit(void) {
@@ -113,10 +115,32 @@ static uint8_t codec_write(uint8_t reg, uint8_t val) {
     return ack;
 }
 
+/* Output 1 volume. The table sets the registers' update bits, so the right one applies both. */
+static void out_update(void) {
+    uint8_t level = out_level, ok;
+
+    if (!codec_dbg_present || level == out_written) return;
+    BUS_TAKE();
+    half_bit();
+    ok = codec_write((2u << 1) | 1u, level);
+    ok &= codec_write((3u << 1) | 1u, level);
+    BUS_GIVE();
+    out_written = ok ? level : 0xFFu; /* force retry after a partial write */
+}
+
+void codec_set_out_level(uint8_t level) {
+    out_level = (level > CODEC_OUT_MAX) ? CODEC_OUT_MAX : level;
+}
+
+uint8_t codec_get_out_level(void) {
+    return out_level;
+}
+
 void codec_init(void) {
     uint8_t i;
 
     mic_level = 0u;
+    out_written = CODEC_OUT_MAX;        /* from the table */
     codec_dbg_present = 1u;
     run_table(audio_table);
     BUS_TAKE();
@@ -125,6 +149,7 @@ void codec_init(void) {
         codec_dbg_present = codec_write(codec_table[i], codec_table[i + 1u]);
     }
     BUS_GIVE();
+    out_update();
 }
 
 /*
@@ -136,6 +161,7 @@ void codec_tick(void) {
     uint8_t level = 0u;
 
     if (!codec_dbg_present) return;
+    out_update();
     if (MIC_JACK) {
         XREG(0xF0A2) = 0x09;
         if (!audio_get_mute()) level = (uint8_t)(MIC_0DB + 2 * (int8_t)(audio_get_volume() >> 8));

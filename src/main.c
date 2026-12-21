@@ -74,6 +74,24 @@ static void xinit_fixup(void) __naked {
 }
 #endif
 
+#ifdef BOARD_MS2131
+/* The three LEDs, as the stock firmware drives them: a pin low lights its LED. The two by the HDMI
+ * ports show a locked HDMI input and a monitor on HDMI OUT, the one by the USB port an open video
+ * stream. Colours differ by board, and on U166-C-V1_2 the USB one is always on. P3.x = 0 makes the
+ * P2 pin an output. */
+__sbit __at(0xA6) LED_OUT;   /* P2.6 */
+__sbit __at(0xA7) LED_IN;    /* P2.7 */
+__sbit __at(0xB6) LED_OUT_D; /* P3.6 */
+__sbit __at(0xB7) LED_IN_D;  /* P3.7 */
+#define LED_CAPTURE P2_0
+
+static void led_poll(void) {
+    LED_IN = !hdmirx_is_locked();
+    LED_OUT = !hdmitx_has_monitor();
+    LED_CAPTURE = !uvc_is_streaming();
+}
+#endif
+
 /*
  * The LUCC build (tools/lucc.mk) compiles this file twice. SDCC compiles the
  * start (LUCC_STARTUP): the interrupt vectors, xinit_fixup() and a call to
@@ -100,6 +118,12 @@ void main(void) {
     P2_0 = 1;
     P3_0 = 0;
     P3_DIR |= 0x02;
+#ifdef BOARD_MS2131
+    LED_IN = 1;      /* LEDs off until led_poll() */
+    LED_OUT = 1;
+    LED_IN_D = 0;
+    LED_OUT_D = 0;
+#endif
 
     /* 1. Bring up hardware SPI & USB DWC3 / HID flasher interface FIRST */
     spi_flash_init();
@@ -127,6 +151,7 @@ void main(void) {
         hdmirx_poll();
 #ifdef BOARD_MS2131
         hdmitx_poll();
+        led_poll();
 #endif
         uvc_poll();
         nosig_poll();

@@ -18,6 +18,8 @@
 #define SETTING_HPD_ON_STREAM 3u      /* 1 = HPD high only while a UVC/UAC stream is open, 0 = always */
 #define SETTING_FIT           4u      /* 0 = over-budget inputs show OUT OF RANGE, 1 = fit them (default) */
 #define SETTING_FIRST_COPY    5u      /* 0 = no first-copy search at 2560x1440, 1 = search (default) */
+#define SETTING_HDR           6u      /* MS2131: 1 = pass the monitor's HDR support on to the source */
+#define SETTING_OUT_LEVEL     7u      /* MS2131 output jack level, 0..0x7F (codec.h); not a boolean */
 #define SETTINGS_NUM_FIELDS   12u
 
 /* settings_state() */

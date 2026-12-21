@@ -8,7 +8,8 @@
  *   open-ms2130-ctl [-s SERIAL | -i INDEX] [status|watch [ms]|json|list|flash|version|
  *                   latency [low|tearfree] [--save]|pillarbox [on|off] [--save]|settings [reset]|
  *                   usb2 [on|off]|hpd [always|on-stream] [--save]|fit [on|off] [--save]|
- *                   first-copy [on|off] [--save]|
+ *                   first-copy [on|off] [--save]|hdr [on|off] [--save]|
+ *                   jack-level [DB|mute] [--save]|
  *                   edid [info|get [FILE]|set PRESET|FILE [--save]|default [--save]|presets|
  *                   export PRESET FILE]|flashread ADDR LEN|backup FILE]
  */
@@ -34,6 +35,8 @@
 #define CFG_HPD_ON_STREAM 0x04 /* protocol >= 10: 1 = HPD high only while a UVC/UAC stream is open */
 #define CFG_FIT 0x05           /* protocol >= 11: 1 = fit over-budget inputs, 0 = OUT OF RANGE */
 #define CFG_FIRST_COPY 0x06    /* protocol >= 15: 1 = first-copy search at 2560x1440 (low latency) */
+#define CFG_HDR 0x07           /* MS2131: 1 = pass the monitor's HDR support on to the source */
+#define CFG_OUT_LEVEL 0x08     /* MS2131 with a codec: output jack level, 0x7F = +6 dB, 1 dB steps */
 #define CFG_SAVED 0x80       /* key | 0x80 = saved boot default (protocol >= 5) */
 #define CFG_RESET_SAVED 0xFE
 #define SAVED_UNSET 0xFF
@@ -139,6 +142,45 @@ static const char *saved_name(uint8_t v, const char *on, const char *off) {
  * latency/pillarbox: no value = show live and saved; a value sets the live setting; --save
  * also stores it (or, with no value, the current live one) as the boot default.
  */
+#define OUT_0DB 0x79
+#define OUT_MIN 0x30           /* -73 dB, mute below */
+#define OUT_MAX 0x7F           /* +6 dB */
+
+static const char *level_name(uint8_t v) {
+    static char buf[16];
+    if (v == SAVED_UNSET) return "not saved (built-in default)";
+    if (v < OUT_MIN) return "mute";
+    snprintf(buf, sizeof buf, "%+d dB", (v > OUT_MAX ? OUT_MAX : v) - OUT_0DB);
+    return buf;
+}
+
+static int jack_level_cmd(int argc, char **argv, int argi) {
+    int save = 0, set = 0, r;
+    uint8_t v = 0, sv = SAVED_UNSET;
+    for (int i = argi; i < argc; i++) {
+        char *end;
+        long db = strtol(argv[i], &end, 10);
+        if (strcmp(argv[i], "--save") == 0) save = 1;
+        else if (!set && strcmp(argv[i], "mute") == 0) set = 1;
+        else if (!set && end != argv[i] && *end == '\0' && db >= OUT_MIN - OUT_0DB && db <= OUT_MAX - OUT_0DB) {
+            set = 1;
+            v = (uint8_t)(db + OUT_0DB);
+        } else {
+            fprintf(stderr, "Level: %d to %+d (dB) or mute\n", OUT_MIN - OUT_0DB, OUT_MAX - OUT_0DB);
+            return 3;
+        }
+    }
+    if ((r = config_op(CFG_OUT_LEVEL, set, v, &v)) == 1) {
+        fprintf(stderr, "No output jack level here (needs an MS2131 card with jacks and a build that has it)\n");
+        return 3;
+    }
+    if (r != 0) return r;
+    if ((r = config_op((uint8_t)(CFG_OUT_LEVEL | CFG_SAVED), save, v, &sv)) != 0) return r;
+    printf("live : %s\n", level_name(v));
+    printf("saved: %s\n", level_name(sv));
+    return 0;
+}
+
 static int setting_cmd(uint8_t key, const char *on_word, const char *off_word, const char *on_desc,
                        const char *off_desc, int argc, char **argv, int argi) {
     const char *val = NULL;
@@ -194,6 +236,8 @@ static int usb2_cmd(int argc, char **argv, int argi) {
 #define FC_OFF_DESC "off (no search, no torn search frames with 60 fps content)"
 #define HPD_ON_DESC "on-stream (HPD only while a UVC/UAC stream is open, lowest idle power)"
 #define HPD_OFF_DESC "always (source always sees a display)"
+#define HDR_ON_DESC "on (the source sees the HDMI OUT monitor's HDR support)"
+#define HDR_OFF_DESC "off (HDR removed from the EDID, as stock)"
 
 static int settings_cmd(int argc, char **argv, int argi) {
     static const char *st[] = { "disabled (flash < 128 KB or unreadable)", "empty (built-in defaults)",
@@ -223,6 +267,10 @@ static int settings_cmd(int argc, char **argv, int argi) {
         printf("fit        : %s\n", saved_name(v, FIT_ON_DESC, FIT_OFF_DESC));
     if (config_op((uint8_t)(CFG_FIRST_COPY | CFG_SAVED), 0, 0, &v) == 0)
         printf("first-copy : %s\n", saved_name(v, FC_ON_DESC, FC_OFF_DESC));
+    if (config_op((uint8_t)(CFG_HDR | CFG_SAVED), 0, 0, &v) == 0)
+        printf("hdr        : %s\n", saved_name(v, HDR_ON_DESC, HDR_OFF_DESC));
+    if (config_op((uint8_t)(CFG_OUT_LEVEL | CFG_SAVED), 0, 0, &v) == 0)
+        printf("jack-level : %s\n", level_name(v));
     return 0;
 }
 
@@ -1060,6 +1108,14 @@ static void usage(const char *p) {
         "                At 2560x1440 with latency low: search for the first copy of a 30 fps game\n"
         "                (built-in default: on). off avoids the search frames, whose bottom lines can\n"
         "                be one input frame newer with 60 fps content\n"
+        "  hdr [on|off] [--save]\n"
+        "                MS2131: on = the source sees the HDR support of the monitor on HDMI OUT and\n"
+        "                can send HDR, which the monitor then gets with its metadata; the capture\n"
+        "                shows HDR video washed out. off = HDR removed, as stock (built-in default)\n"
+        "  jack-level [DB|mute] [--save]\n"
+        "                MS2131 cards with jacks: show or set the level of the 3.5 mm output,\n"
+        "                -73 to +6 dB (built-in default: +6, as stock). Only the jack: the USB audio\n"
+        "                and HDMI OUT stay as they are\n"
         "  hpd [always|on-stream] [--save]\n"
         "                Show or set the HPD policy: always = source always sees a display (built-in\n"
         "                default); on-stream = like stock, HPD only while a UVC/UAC stream is open\n"
@@ -1091,7 +1147,7 @@ int main(int argc, char **argv) {
         && strcmp(cmd, "flash") && strcmp(cmd, "version") && strcmp(cmd, "latency")
         && strcmp(cmd, "backup") && strcmp(cmd, "flashread") && strcmp(cmd, "pillarbox") && strcmp(cmd, "settings")
         && strcmp(cmd, "edid") && strcmp(cmd, "usb2") && strcmp(cmd, "hpd") && strcmp(cmd, "fit")
-        && strcmp(cmd, "first-copy")) {
+        && strcmp(cmd, "first-copy") && strcmp(cmd, "hdr") && strcmp(cmd, "jack-level")) {
         usage(argv[0]);
         return 1;
     }
@@ -1152,6 +1208,14 @@ int main(int argc, char **argv) {
         } else if (r == 0) {
             r = setting_cmd(CFG_FIRST_COPY, "on", "off", FC_ON_DESC, FC_OFF_DESC, argc, argv, argi + 1);
         }
+    } else if (strcmp(cmd, "hdr") == 0) {
+        r = setting_cmd(CFG_HDR, "on", "off", HDR_ON_DESC, HDR_OFF_DESC, argc, argv, argi + 1);
+        if (r == 1) {
+            fprintf(stderr, "Firmware has no HDR setting (MS2131 builds with HDR support only)\n");
+            r = 3;
+        }
+    } else if (strcmp(cmd, "jack-level") == 0) {
+        r = jack_level_cmd(argc, argv, argi + 1);
     } else if (strcmp(cmd, "usb2") == 0) {
         r = usb2_cmd(argc, argv, argi + 1);
     } else if (strcmp(cmd, "edid") == 0) {

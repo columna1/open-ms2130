@@ -10,6 +10,10 @@
 #include "video.h"
 #include "settings.h"
 #include "edid.h"
+#ifdef BOARD_MS2131
+#include "hdmitx.h"
+#include "codec.h"
+#endif
 #include "fw_version.h" /* generated into build/ by tools/gen_version.py */
 
 /*
@@ -161,9 +165,16 @@ static const __code uint8_t desc_str3[18] = {
 
 /* --- HID & UVC Protocol State --- */
 
+#define FLASH_SERIAL_ADDR 0xFC40uL /* MS2131 card serial number, see HID_OP_FLASH_ERASE */
+#define FLASH_SERIAL_LEN  8u
+
 static __xdata uint8_t flash_page_buf[SPI_PAGE_SIZE];
 static __xdata uint8_t hid_resp_buf[8];
-static __xdata uint8_t hid_cmd_buf[8];
+/* One report on the wire: Windows and Linux hidraw put the report ID in front of the
+   8 data bytes (9 in all), libusb clients send and expect the 8 data bytes alone */
+#define HID_REPORT_ID 0x01u
+static __xdata uint8_t hid_cmd_buf[9];
+static __xdata uint8_t hid_set_len; /* data stage length of the pending SET_REPORT: 8 or 9 */
 static __xdata uint8_t uvc_ctrl_buf[UVC_PROBE_LEN];
 /* Serial string descriptor built at boot from the SPI flash 128-bit UID (32 hex chars) */
 #define DESC_STR3_UID_LEN (2u + SPI_UID_LEN * 4u)
@@ -234,6 +245,8 @@ static __xdata uint8_t setup_pkt[8];
 #define HID_CFG_HPD_ON_STREAM   0x04u  /* 1 = HPD high only while a UVC/UAC stream is open (stock), 0 = always */
 #define HID_CFG_FIT             0x05u  /* 1 = fit over-budget inputs (narrower SDRAM copy), 0 = OUT OF RANGE */
 #define HID_CFG_FIRST_COPY      0x06u  /* 1 = search for the first copy of a 30 fps game (2560x1440, low latency), 0 = don't */
+#define HID_CFG_HDR             0x07u  /* MS2131: 1 = pass the monitor's HDR support on to the source */
+#define HID_CFG_OUT_LEVEL       0x08u  /* MS2131 with a codec: output jack level (codec.h), unknown otherwise */
 #define HID_CFG_SAVED           0x80u
 #define HID_CFG_RESET_SAVED     0xFEu  /* set: clear every saved default; value = settings store state */
 
@@ -481,6 +494,14 @@ static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
             if (set) video_set_first_copy(val);
             hid_resp_buf[2] = video_get_first_copy();
             return;
+#ifdef BOARD_MS2131
+        case HID_CFG_OUT_LEVEL:
+            if (set) codec_set_out_level(val);
+            hid_resp_buf[2] = codec_get_out_level();
+            hid_resp_buf[3] = codec_dbg_present;
+            return;
+        case HID_CFG_SAVED | HID_CFG_OUT_LEVEL: field = SETTING_OUT_LEVEL; break;
+#endif
         case HID_CFG_SAVED | HID_CFG_LOW_LATENCY: field = SETTING_LOW_LATENCY; break;
         case HID_CFG_FORCE_USB2:
             hid_resp_buf[2] = dwc3_forced_hs;
@@ -490,6 +511,13 @@ static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
         case HID_CFG_SAVED | HID_CFG_HPD_ON_STREAM: field = SETTING_HPD_ON_STREAM; break;
         case HID_CFG_SAVED | HID_CFG_FIT:           field = SETTING_FIT;           break;
         case HID_CFG_SAVED | HID_CFG_FIRST_COPY:    field = SETTING_FIRST_COPY;    break;
+#ifdef BOARD_MS2131
+        case HID_CFG_HDR:
+            if (set) hdmitx_set_hdr(val);
+            hid_resp_buf[2] = hdmitx_get_hdr();
+            return;
+        case HID_CFG_SAVED | HID_CFG_HDR:           field = SETTING_HDR;           break;
+#endif
         case HID_CFG_RESET_SAVED:
             /* Also drops the saved EDID; the live one stays until replug or "edid default" */
             if (set) {
@@ -670,12 +698,23 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
             }
             break;
 
-        case HID_OP_FLASH_ERASE: /* Erase the firmware image area (ms213x_flash -w) */
+        case HID_OP_FLASH_ERASE: { /* Erase the firmware image area (ms213x_flash -w) */
+            /* An MS2131 keeps the card's own serial number in this area, after the code: one
+               digit (0..9) per byte at FLASH_SERIAL_ADDR. Put it back after the erase. Anything
+               else found there (blank flash, code) is left erased. */
+            uint8_t keep = 1u;
+            spi_flash_read(FLASH_SERIAL_ADDR, flash_page_buf, FLASH_SERIAL_LEN);
+            for (uint8_t i = 0; i < FLASH_SERIAL_LEN; i++) {
+                if (flash_page_buf[i] > 9u) keep = 0u;
+            }
             /* With a settings store (flash >= 128 KB) only the 64 KB block holding the image
                (max 0x10000 bytes) is erased, so saved settings at 0x10000 survive a reflash */
             if (settings_state() != SETTINGS_ST_DISABLED) spi_flash_block_erase(0x000000uL);
             else spi_flash_chip_erase();
+            if (keep) spi_flash_write_page(FLASH_SERIAL_ADDR, flash_page_buf, FLASH_SERIAL_LEN);
+            flash_write_len = 0u; /* flash_page_buf was used here */
             break;
+        }
 
         default:
             break;
@@ -896,11 +935,18 @@ static void ep0_handle_setup(void) {
 
         if (iface == USB_IF_HID) {
             if (bReq == HID_REQ_GET_REPORT && (bmReq & USB_RT_DIR_IN)) {
-                usb_hid_handle_get_report(hid_cmd_buf);
-                EP0_SEND_X(hid_cmd_buf, 8u, wLen);
+                if (wLen > 8u) { /* host wants the report ID first (Windows, hidraw) */
+                    hid_cmd_buf[0] = HID_REPORT_ID;
+                    usb_hid_handle_get_report(&hid_cmd_buf[1]);
+                    EP0_SEND_X(hid_cmd_buf, 9u, wLen);
+                } else {
+                    usb_hid_handle_get_report(hid_cmd_buf);
+                    EP0_SEND_X(hid_cmd_buf, 8u, wLen);
+                }
                 return;
             }
             if (bReq == HID_REQ_SET_REPORT && !(bmReq & USB_RT_DIR_IN)) {
+                hid_set_len = (wLen > 8u) ? 9u : 8u;
                 ep0_pending_out = OUT_HID_SET;
                 ep0_state = EP0_DATA_OUT;
                 dwc3_ep0_start_trb(0, DWC3_DMA_EP0_DATA, out_mps, DWC3_TRBCTL_CONTROL_DATA);
@@ -1111,8 +1157,10 @@ static void handle_dwc3_event(uint32_t ev) {
                 ep0_state = EP0_STATUS3_OUT_WAIT;
             } else if (ep0_state == EP0_DATA_OUT && ep == 0u) {
                 if (ep0_pending_out == OUT_HID_SET) {
-                    dwc3_mem_read_bytes(DWC3_DMA_EP0_DATA, hid_cmd_buf, 8u);
-                    usb_hid_handle_set_report(hid_cmd_buf);
+                    dwc3_mem_read_bytes(DWC3_DMA_EP0_DATA, hid_cmd_buf, hid_set_len);
+                    /* skip a leading report ID (no op code is 0x01) */
+                    usb_hid_handle_set_report((hid_set_len > 8u && hid_cmd_buf[0] == HID_REPORT_ID)
+                                              ? &hid_cmd_buf[1] : hid_cmd_buf);
                 } else if (ep0_pending_out == OUT_UVC_PROBE || ep0_pending_out == OUT_UVC_COMMIT) {
                     uint8_t is_commit = (ep0_pending_out == OUT_UVC_COMMIT);
                     dwc3_mem_read_bytes(DWC3_DMA_EP0_DATA, uvc_ctrl_buf, UVC_PROBE_LEN);

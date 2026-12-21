@@ -14,7 +14,7 @@ static uint8_t regs[0x10000];
 /* --- the simulated bus and codec --- */
 static uint8_t SDA = 1, SCL = 1, slave_low, taken, MIC_JACK, fitted = 1;
 static uint8_t sda_old = 1, scl_old = 1;
-static int bits = -1, writes, errors;
+static int bits = -1, writes, errors, deaf;   /* deaf: writes the codec still misses (no ack) */
 static uint8_t shift, got[3];
 static uint16_t codec[128];
 
@@ -24,16 +24,17 @@ static void half_bit_sim(void) { /* runs at every wait: at most one line may hav
     CHECK(taken);
     if (scl_old && SCL && sda != sda_old) {
         if (!sda) { bits = 0; memset(got, 0, 3); }                       /* start */
+        else if (deaf) { deaf--; bits = -1; }
         else { if (bits == 27 && got[0] == 0x34 && fitted) { codec[got[1] >> 1] = (uint16_t)((got[1] & 1) << 8 | got[2]); writes++; } else if (fitted) errors++; bits = -1; } /* stop */
     } else if (!scl_old && SCL && bits >= 0 && bits < 27) {              /* rising clock: sample */
         if (bits % 9 < 8) { shift = (uint8_t)(shift << 1 | sda); if (bits % 9 == 7) got[bits / 9] = shift; }
-        else if (sda && fitted) errors++;                                /* our ack must be visible */
+        else if (sda && fitted && !deaf) errors++;                       /* our ack must be visible */
         bits++;
     }
     scl_old = SCL; sda_old = sda;
 }
 /* The codec pulls SDA low after the 8th falling edge and lets go after the 9th */
-static void scl_fell(void) { half_bit_sim(); slave_low = fitted && bits > 0 && bits % 9 == 8 && got[0] == 0x34; scl_old = 0; sda_old = line(); }
+static void scl_fell(void) { half_bit_sim(); slave_low = fitted && !deaf && bits > 0 && bits % 9 == 8 && got[0] == 0x34; scl_old = 0; sda_old = line(); }
 static uint8_t sda_in(void) { half_bit_sim(); return line(); }
 #define SDA_IN sda_in()
 #define BUS_TAKE() do { CHECK(!taken); taken = 1; } while (0)
@@ -73,7 +74,22 @@ int main(void) {
     muted = 0; volume = 0; codec_tick(); CHECK(codec[21] == 0x1C3);
     MIC_JACK = 0; codec_tick(); CHECK(codec[21] == 0x100 && regs[0xF0A2] == 8 && errors == 0);
 
+    n = writes; codec_tick(); CHECK(writes == n && codec_get_out_level() == CODEC_OUT_MAX);          /* output jack level */
+    for (int l = 0; l <= CODEC_OUT_MAX; l++) { codec_set_out_level((uint8_t)l); codec_tick(); CHECK(codec[2] == (0x100 | l) && codec[3] == codec[2]); }
+    codec_set_out_level(0xFF); n = writes; codec_tick(); CHECK(writes == n && codec_get_out_level() == CODEC_OUT_MAX && codec[2] == 0x17F);
+    CHECK(codec[21] == 0x100 && codec[10] == 0x1E8 && regs[0xF0A2] == 8 && errors == 0);
+    codec_set_out_level(0x60); memset(codec, 0xFF, sizeof codec); codec_init(); CHECK(codec[2] == 0x160 && codec[3] == 0x160);  /* saved level: set before init */
+    n = writes; codec_tick(); CHECK(writes == n);
+    codec_set_out_level(CODEC_OUT_MAX); codec_tick(); CHECK(codec[2] == 0x17F && errors == 0);
+    for (int miss = 1; miss <= 2; miss++) {                                                           /* a write the codec misses is sent again */
+        deaf = miss; codec_set_out_level((uint8_t)(0x40 + miss)); codec_tick(); CHECK(codec[2] != (0x140 | miss) || codec[3] != codec[2]);
+        codec_tick(); CHECK(!deaf && codec[2] == (0x140 | miss) && codec[3] == codec[2] && errors == 0);
+        n = writes; codec_tick(); CHECK(writes == n);
+    }
+    codec_set_out_level(CODEC_OUT_MAX); codec_tick(); CHECK(codec[2] == 0x17F && errors == 0);
+
     fitted = 0; regs[0xF0A2] = 8; codec_init(); n = writes; MIC_JACK = 1; codec_tick(); /* board without a codec */
     CHECK(!codec_dbg_present && writes == n && regs[0xF0A2] == 8);
+    codec_set_out_level(0x50); codec_init(); codec_tick(); CHECK(writes == n && out_written == CODEC_OUT_MAX);
     puts("codec: all tests passed"); return 0;
 }

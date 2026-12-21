@@ -4,6 +4,10 @@
 #include "video.h"
 #include "uvc.h"
 #include "hdmirx.h"
+#ifdef BOARD_MS2131
+#include "hdmitx.h"
+#include "codec.h"
+#endif
 
 /*
  * Persistent settings store: an append-only log of 16-byte records in one 4 KB sector.
@@ -80,6 +84,10 @@ void settings_apply(void) {
     hdmirx_set_hpd_policy(cur[SETTING_HPD_ON_STREAM] == 1u ? HDMI_HPD_ON_STREAM : HDMI_HPD_ALWAYS);
     if (cur[SETTING_FIT] != SETTINGS_UNSET) video_set_fit(cur[SETTING_FIT]);
     if (cur[SETTING_FIRST_COPY] != SETTINGS_UNSET) video_set_first_copy(cur[SETTING_FIRST_COPY]);
+#ifdef BOARD_MS2131
+    if (cur[SETTING_HDR] != SETTINGS_UNSET) hdmitx_set_hdr(cur[SETTING_HDR]);
+    if (cur[SETTING_OUT_LEVEL] != SETTINGS_UNSET) codec_set_out_level(cur[SETTING_OUT_LEVEL]);
+#endif
 }
 
 void settings_init(void) {
@@ -162,7 +170,10 @@ uint8_t settings_get(uint8_t field) {
 uint8_t settings_set(uint8_t field, uint8_t val) {
     if (settings_dbg_state == SETTINGS_ST_DISABLED) return SETTINGS_ERR_DISABLED;
     if (field >= SETTINGS_NUM_FIELDS) return SETTINGS_ERR_FIELD;
-    if (val != SETTINGS_UNSET) val = val ? 1u : 0u; /* every field so far is a boolean */
+#ifdef BOARD_MS2131
+    if (field != SETTING_OUT_LEVEL)
+#endif
+    if (val != SETTINGS_UNSET) val = val ? 1u : 0u; /* every other field is a boolean */
     if (cur[field] == val) return SETTINGS_OK; /* already saved: don't burn a slot */
     cur[field] = val;
     return write_record();

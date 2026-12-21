@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: MIT
 """Worst-case 8051 stack use of the firmware, from the SDCC .asm files in build/.
 
-The firmware has no interrupt handlers and no function pointers, so the stack holds only
-return addresses (2 B per lcall) and the push/pop pairs SDCC emits around calls. For each
-function this tracks the push level at every call and takes the deepest path from _main.
+The firmware has no function pointers, so the stack holds only return addresses (2 B per lcall)
+and the push/pop pairs SDCC emits around calls. For each function this tracks the push level at
+every call and takes the deepest path from _main. An interrupt can come at that moment, so the
+handlers in the vector table (2 B return address + their own use) are added on top.
 A call to usb_hid_poll() from inside itself only costs the guard (in_usb_poll returns at
 once); any other recursion is an error.
 
@@ -27,10 +28,16 @@ GUARD_RETURN = 4     # a guarded re-entry: call + the guard's own test, generous
 
 
 def parse(build):
-    calls, maxpush = {}, {}
+    calls, maxpush, handlers = {}, {}, set()
     for path in glob.glob(build + '/*.asm'):
         cur, lvl = None, 0
+        vectors = False
         for line in open(path, errors='replace'):
+            if line[:1] not in ' \t\n;':
+                vectors = line.startswith('__interrupt_vect:')
+            m = re.match(r'\s+ljmp\s+(_\w+)', line) if vectors else None
+            if m and m.group(1) != '__sdcc_gsinit_startup':
+                handlers.add(m.group(1))
             m = re.match(r'^(_\w+):\s*$', line)
             if m and not re.search(r'_sloc\d|_PARM_\d|_\d+_\d+$', m.group(1)):
                 cur, lvl = m.group(1), 0
@@ -50,13 +57,13 @@ def parse(build):
                 maxpush[cur] = max(maxpush[cur], lvl)
             elif s.startswith('pop'):
                 lvl -= 1
-    return calls, maxpush
+    return calls, maxpush, handlers
 
 
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     build = args[0] if args else 'build'
-    calls, maxpush = parse(build)
+    calls, maxpush, handlers = parse(build)
     memo, unknown = {}, set()
 
     def depth(fn, active):
@@ -80,6 +87,10 @@ def main():
         return best
 
     total = depth('_main', frozenset())
+    for fn in sorted(handlers):
+        use = 2 + depth(fn, frozenset())
+        total += use
+        print(f'interrupt handler {fn}: {use} bytes')
     print(f'worst-case stack: {total} bytes')
     if unknown:
         print('unknown callees, counted as', UNKNOWN, 'B:', ' '.join(sorted(unknown)))
