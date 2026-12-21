@@ -34,7 +34,6 @@
  * `movx @dptr` before anything else runs. Verify with `ms2130_reg dump 140C 7C`
  * vs the XINIT bytes in the .ihx (see docs/DEVELOPMENT.md).
  */
-#ifndef LUCC_NATIVE
 static void xinit_fixup(void) __naked {
     __asm
         mov     r6,#<l_XINIT
@@ -72,7 +71,6 @@ static void xinit_fixup(void) __naked {
         ret
     __endasm;
 }
-#endif
 
 #ifdef BOARD_MS2131
 /* The three LEDs, as the stock firmware drives them: a pin low lights its LED. The two by the HDMI
@@ -92,27 +90,12 @@ static void led_poll(void) {
 }
 #endif
 
-/*
- * The LUCC build (tools/lucc.mk) compiles this file twice. SDCC compiles the
- * start (LUCC_STARTUP): the interrupt vectors, xinit_fixup() and a call to
- * firmware_main(). LUCC compiles the rest, with main renamed to firmware_main.
- */
-#ifdef LUCC_STARTUP
-extern void firmware_main(void);
 void main(void) {
-    IE = 0x00;
-    xinit_fixup();
-    firmware_main();
-}
-#else
-void main(void) {
-#ifndef LUCC_NATIVE
     /* Keep interrupts masked; DWC3 events are polled cleanly in the main loop */
     IE = 0x00;
 
     /* Must run first: initialize XISEG (see xinit_fixup) */
     xinit_fixup();
-#endif
 
     /* Early GPIO defaults */
     P2_0 = 1;
@@ -158,4 +141,3 @@ void main(void) {
         video_genlock_poll();
     }
 }
-#endif /* !LUCC_STARTUP */

@@ -17,12 +17,6 @@ void usb_hid_handle_get_report(__xdata uint8_t *resp);
 void ep0_put(uint8_t b);
 void ep0_put16(uint16_t v);   /* little-endian */
 void ep0_put32(uint32_t v);
-/* LUCC pointers address one space: ep0_put_bytes() reads CODE there */
-#ifdef LUCC_NATIVE
-#define EP0_CODE __code
-#else
-#define EP0_CODE
-#endif
-void ep0_put_bytes(const EP0_CODE uint8_t *src, uint8_t len);
+void ep0_put_bytes(const uint8_t *src, uint8_t len);
 
 #endif /* USB_HID_H */

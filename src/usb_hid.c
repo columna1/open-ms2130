@@ -584,16 +584,6 @@ static void hid_handle_edid(const __xdata uint8_t *cmd) {
     }
 }
 
-/* One byte of CODE memory. LUCC reads CODE only through a __code parameter. */
-#ifdef LUCC_NATIVE
-static uint8_t code_byte(const __code uint8_t *p) {
-    return *p;
-}
-#define CODE_BYTE(a) code_byte((const __code uint8_t *)(uint16_t)(a))
-#else
-#define CODE_BYTE(a) (((const __code uint8_t *)0)[(uint16_t)(a)])
-#endif
-
 void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
     uint8_t op = cmd[0];
     uint16_t addr16;
@@ -655,7 +645,7 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
             hid_resp_buf[1] = cmd[1];
             hid_resp_buf[2] = cmd[2];
             for (uint8_t i = 0; i < 5u; i++) {
-                hid_resp_buf[3u + i] = CODE_BYTE(addr16 + i);
+                hid_resp_buf[3u + i] = ((const __code uint8_t *)0)[(uint16_t)(addr16 + i)];
             }
             break;
 
@@ -772,7 +762,7 @@ void ep0_put32(uint32_t v) {
     ep0_put16((uint16_t)(v >> 16));
 }
 
-void ep0_put_bytes(const EP0_CODE uint8_t *src, uint8_t len) {
+void ep0_put_bytes(const uint8_t *src, uint8_t len) {
     while (len--) ep0_put(*src++);
 }
 
@@ -791,23 +781,11 @@ static void ep0_end(void) {
 }
 
 /* Send len bytes from CODE or XDATA (a generic pointer) */
-static void ep0_send(const EP0_CODE uint8_t *src, uint8_t len, uint16_t wLength) {
+static void ep0_send(const uint8_t *src, uint8_t len, uint16_t wLength) {
     ep0_begin(wLength);
     ep0_put_bytes(src, len);
     ep0_end();
 }
-
-/* LUCC pointers address one space: a CODE and an XDATA sender (usb_hid.h) */
-#ifdef LUCC_NATIVE
-static void ep0_send_x(const __xdata uint8_t *src, uint8_t len, uint16_t wLength) {
-    ep0_begin(wLength);
-    while (len--) ep0_put(*src++);
-    ep0_end();
-}
-#define EP0_SEND_X ep0_send_x
-#else
-#define EP0_SEND_X ep0_send
-#endif
 
 #pragma save
 #pragma nogcse /* needs too much internal RAM with it, see Makefile */
@@ -842,7 +820,7 @@ static void ep0_handle_setup(void) {
                     else if (didx == 1) ep0_send(desc_str1, sizeof(desc_str1), wLen);
                     else if (didx == 2) ep0_send(desc_str2, sizeof(desc_str2), wLen);
                     else if (didx == 3) {
-                        if (flash_uid_valid) EP0_SEND_X(desc_str3_uid, DESC_STR3_UID_LEN, wLen);
+                        if (flash_uid_valid) ep0_send(desc_str3_uid, DESC_STR3_UID_LEN, wLen);
                         else                 ep0_send(desc_str3, sizeof(desc_str3), wLen);
                     }
                     else goto stall;
@@ -870,16 +848,16 @@ static void ep0_handle_setup(void) {
                 return;
             case USB_REQ_GET_CONFIG:
                 hid_cmd_buf[0] = usb_config_val;
-                EP0_SEND_X(hid_cmd_buf, 1, wLen);
+                ep0_send(hid_cmd_buf, 1, wLen);
                 return;
             case USB_REQ_GET_INTERFACE:
                 hid_cmd_buf[0] = (wIdx == USB_IF_UAC_AS) ? audio_alt : 0u;
-                EP0_SEND_X(hid_cmd_buf, 1, wLen);
+                ep0_send(hid_cmd_buf, 1, wLen);
                 return;
             case USB_REQ_GET_STATUS:
                 hid_cmd_buf[0] = 0;
                 hid_cmd_buf[1] = 0;
-                EP0_SEND_X(hid_cmd_buf, 2, wLen);
+                ep0_send(hid_cmd_buf, 2, wLen);
                 return;
             case USB_REQ_CLEAR_FEATURE:
                 if ((bmReq & USB_RT_RECIP_MASK) == USB_RT_RECIP_EP && wIdx == USB_EP_VIDEO_IN) {
@@ -938,10 +916,10 @@ static void ep0_handle_setup(void) {
                 if (wLen > 8u) { /* host wants the report ID first (Windows, hidraw) */
                     hid_cmd_buf[0] = HID_REPORT_ID;
                     usb_hid_handle_get_report(&hid_cmd_buf[1]);
-                    EP0_SEND_X(hid_cmd_buf, 9u, wLen);
+                    ep0_send(hid_cmd_buf, 9u, wLen);
                 } else {
                     usb_hid_handle_get_report(hid_cmd_buf);
-                    EP0_SEND_X(hid_cmd_buf, 8u, wLen);
+                    ep0_send(hid_cmd_buf, 8u, wLen);
                 }
                 return;
             }
@@ -966,18 +944,18 @@ static void ep0_handle_setup(void) {
                 }
                 if ((bmReq & USB_RT_DIR_IN) && (bReq == UVC_GET_CUR || bReq == UVC_GET_MIN || bReq == UVC_GET_MAX || bReq == UVC_GET_DEF)) {
                     uvc_fill_probe(uvc_ctrl_buf, bReq);
-                    EP0_SEND_X(uvc_ctrl_buf, UVC_PROBE_LEN, wLen);
+                    ep0_send(uvc_ctrl_buf, UVC_PROBE_LEN, wLen);
                     return;
                 }
                 if (bReq == UVC_GET_LEN && (bmReq & USB_RT_DIR_IN)) {
                     uvc_ctrl_buf[0] = UVC_PROBE_LEN;
                     uvc_ctrl_buf[1] = 0;
-                    EP0_SEND_X(uvc_ctrl_buf, 2u, wLen);
+                    ep0_send(uvc_ctrl_buf, 2u, wLen);
                     return;
                 }
                 if (bReq == UVC_GET_INFO && (bmReq & USB_RT_DIR_IN)) {
                     uvc_ctrl_buf[0] = 0x03; /* GET + SET supported */
-                    EP0_SEND_X(uvc_ctrl_buf, 1u, wLen);
+                    ep0_send(uvc_ctrl_buf, 1u, wLen);
                     return;
                 }
             }
@@ -997,7 +975,7 @@ static void ep0_handle_setup(void) {
                     else if (bReq == UVC_GET_RES) v = AUDIO_VOL_RES;
                     else goto stall;
                     put_le16(uvc_ctrl_buf, (uint16_t)v);
-                    EP0_SEND_X(uvc_ctrl_buf, 2u, wLen);
+                    ep0_send(uvc_ctrl_buf, 2u, wLen);
                     return;
                 }
             }
@@ -1010,7 +988,7 @@ static void ep0_handle_setup(void) {
                 }
                 if (bReq == UVC_GET_CUR && (bmReq & USB_RT_DIR_IN)) {
                     uvc_ctrl_buf[0] = audio_get_mute();
-                    EP0_SEND_X(uvc_ctrl_buf, 1u, wLen);
+                    ep0_send(uvc_ctrl_buf, 1u, wLen);
                     return;
                 }
             }
@@ -1025,7 +1003,7 @@ static void ep0_handle_setup(void) {
                 uvc_ctrl_buf[0] = 0x80u;
                 uvc_ctrl_buf[1] = 0xBBu;
                 uvc_ctrl_buf[2] = 0x00u;
-                EP0_SEND_X(uvc_ctrl_buf, 3u, wLen);
+                ep0_send(uvc_ctrl_buf, 3u, wLen);
                 return;
             }
         } else if (iface == USB_IF_UVC_VC) { /* UVC Video Control */
@@ -1044,13 +1022,13 @@ static void ep0_handle_setup(void) {
                 } else if (bmReq & USB_RT_DIR_IN) {
                     uint8_t n = uvc_pu_get(cs, bReq, uvc_ctrl_buf);
                     if (n > 0u) {
-                        EP0_SEND_X(uvc_ctrl_buf, n, wLen);
+                        ep0_send(uvc_ctrl_buf, n, wLen);
                         return;
                     }
                 }
             } else if (bReq == UVC_GET_CUR && (bmReq & USB_RT_DIR_IN)) { /* GET_CUR (e.g. error code) */
                 uvc_ctrl_buf[0] = 0x00;
-                EP0_SEND_X(uvc_ctrl_buf, 1u, wLen);
+                ep0_send(uvc_ctrl_buf, 1u, wLen);
                 return;
             }
         }

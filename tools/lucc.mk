@@ -1,35 +1,22 @@
-# Optional mixed toolchain, always separate from normal SDCC builds.
+# Optional LUCC build, always separate from normal SDCC builds: LUCC compiles the
+# firmware's C files, unchanged, as one program, and SDCC assembles and links it
+# with its library (startup, multiplication and division helpers).
 LUCC ?= ../lucc
 LUA ?= lua
 LUCC_CC = $(LUA) $(LUCC)/lucc.lua --target mcs51 -Isrc -I$(B)
 .PHONY: lucc
 lucc:
-	$(MAKE) B=build/lucc USE_LUCC=1 all
+	$(MAKE) B=$(B)/lucc USE_LUCC=1 all
 
 ifeq ($(USE_LUCC),1)
-ifneq ($(BOARD),ms2130)
-$(error The lucc port currently targets BOARD=ms2130)
-endif
-# LUCC compiles every C file. SDCC compiles what LUCC cannot: the start of main.c
-# (interrupt vectors and the XINIT fix, LUCC_STARTUP), the Timer0 interrupt handler
-# (LUCC_AUDIO_ISR) and par_sample's assembly (LUCC_VIDEO_ASM).
-LUCC_NATIVE_RELS := $(RELS)
-RELS := $(B)/startup.rel $(B)/audio_isr.rel $(B)/video_asm.rel $(RELS)
 LUCC_DEPS := tools/lucc.mk $(wildcard $(LUCC)/targets/mcs51/*.lua $(LUCC)/frontend/*.lua $(LUCC)/ir/*.lua) $(LUCC)/lucc.lua
-$(LUCC_NATIVE_RELS): $(B)/%.rel: src/%.c $(wildcard src/*.h) $(LUCC_DEPS) Makefile tools/outline.py | $(B)
-	$(LUCC_CC) -DLUCC_NATIVE=1 -Dmain=firmware_main $< -o $(B)/$*.asm
-	$(SDAS) -plosgffw $@ $(B)/$*.asm
-	$(PYTHON) tools/outline.py $(B)/$*.asm --area LUCC --keep "$(OUTLINE_KEEP)"
-	$(SDAS) -plosgffw $@ $(B)/$*.asm
+RELS := $(B)/firmware.rel
 
-$(B)/startup.rel: src/main.c $(wildcard src/*.h) tools/lucc.mk Makefile | $(B)
-	$(SDCC) $(CFLAGS) -DLUCC_STARTUP -c $< -o $@
-
-$(B)/audio_isr.rel: src/audio.c $(wildcard src/*.h) tools/lucc.mk Makefile | $(B)
-	$(SDCC) $(CFLAGS) -DLUCC_AUDIO_ISR -c $< -o $@
-
-$(B)/video_asm.rel: src/video.c $(wildcard src/*.h) tools/lucc.mk Makefile | $(B)
-	$(SDCC) $(CFLAGS) -DLUCC_VIDEO_ASM -c $< -o $@
+$(B)/firmware.rel: $(SRCS) $(wildcard src/*.h) $(B)/fw_version.h $(LUCC_DEPS) Makefile tools/outline.py | $(B)
+	$(LUCC_CC) $(BOARD_FLAGS) $(SRCS) -o $(B)/firmware.asm
+	$(SDAS) -plosgffw $@ $(B)/firmware.asm
+	$(PYTHON) tools/outline.py $(B)/firmware.asm --area LUCC --keep "$(OUTLINE_KEEP)"
+	$(SDAS) -plosgffw $@ $(B)/firmware.asm
 endif
 
 # The reconstruction checkout provides peripherals but omits its sibling CPU.

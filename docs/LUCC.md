@@ -1,18 +1,20 @@
 # Building open-ms2130 with LUCC
 
+LUCC compiles the firmware's C files as they are, with no changes for it.
 With the lucc and open-ms2130 repositories side by side, run these commands
 from open-ms2130. Both targets leave the USB device untouched.
 
 ```sh
 make lucc
 make lucc-sim
+make lucc BOARD=ms2131
 ```
 
-The first target produces `build/lucc/open_ms2130.bin`. The second builds
-it if necessary, verifies the packed checksums, reports the static stack
-estimate and runs the image in a host process. The normal SDCC build stays
-in its original location. Use `LUCC=/path/to/lucc` to override the sibling
-path. Only BOARD=ms2130 is supported by this port.
+The first target produces `build/lucc/open_ms2130.bin`, the third
+`build-ms2131/lucc/open_ms2130.bin`. The second builds the MS2130 image if
+necessary, verifies the packed checksums, reports the static stack estimate
+and runs the image in a host process. The normal SDCC builds stay in their
+original locations. Use `LUCC=/path/to/lucc` to override the sibling path.
 
 ## Requirements
 
@@ -52,34 +54,60 @@ build/lucc/open-ms2130-ctl -s SERIAL backup ../full.bin
 python3 tools/pack_fw.py --verify ../full.bin
 ```
 
-Before this build compiled everything with LUCC, an SDCC recovery loop
-guarded each boot and the application ran only after an explicit HID
-launch. The hardware tests below up to the USB streaming port used that
-guarded image.
+Earlier LUCC builds ran an SDCC recovery loop before the application and
+needed changes to the sources; the hardware tests below say which build
+each one used.
 
 ## Compiler coverage
 
-LUCC compiles every C file. SDCC compiles what LUCC cannot, 319 bytes in
-all: the start of main.c (interrupt vectors, the XINIT fixup and a call to
-firmware_main, -DLUCC_STARTUP), audio.c's Timer0 interrupt handler and tick
-counter (-DLUCC_AUDIO_ISR) and video.c's par_sample assembly
-(-DLUCC_VIDEO_ASM). LUCC has no inline assembly other than NOP and no
-interrupt handlers. SDCC also supplies the libraries (including the
-multiply and divide helpers that LUCC calls) and linking.
+`tools/lucc.mk` passes every C file of the board (`SRCS`) to LUCC at once,
+which compiles them as one program into `firmware.asm`. SDCC assembles and
+links it, with its library: the C startup (`__sdcc_gsinit_startup`: stack
+pointer, XINIT copy and memory clearing) and the multiply and divide helpers
+that LUCC calls. Nothing is compiled by SDCC.
 
-LUCC pointers address XDATA, or CODE for const objects, __code parameters
-and pointers derived from them; SDCC's plain pointers are generic. So
-usb_hid.c sends descriptors through ep0_send() and ep0_put_bytes(), which
-take __code pointers in the LUCC build, and XDATA buffers through
-ep0_send_x(). The HID CODE-read debug command reads through a __code
-parameter. tools/outline.py shares repeated code in LUCC modules, keeping
-OUTLINE_KEEP functions inline. LUCC uses 16 bytes of SDCC's overlay segment
-as scratch registers, which moves the stack start up. See
-`lucc/targets/mcs51/README.md` for the ABI and supported operations.
+- **Startup.** As SDCC does for the file that defines `main`, LUCC emits the
+  reset vector, the interrupt vectors of the handlers declared there
+  (Timer0's `aclk_t0_isr`) and the jump to `main`.
+- **Assembly.** A `__naked` function whose body is one `__asm ... __endasm`
+  block (`xinit_fixup`, `aclk_t0_isr`, `par_sample`) goes to the assembler as
+  written, in CSEG. Names of statics of the same file, such as `_par_src`,
+  become LUCC's names for them, and the SFRs they use become equates. Other
+  inline assembly is limited to `nop`.
+- **Pointers.** LUCC pointers are 16 bits and address CODE or XDATA, which
+  LUCC works out from what they point to across the whole program. A
+  function whose pointer parameter receives CODE addresses from some calls
+  and XDATA addresses from others gets one copy per combination:
+  `ep0_send` and `ep0_put_bytes` take descriptors from code memory and HID
+  and UVC buffers from XDATA, so each has a `__code1` copy. A cast to a
+  `__code` pointer, such as the HID CODE-read command's
+  `((const __code uint8_t *)0)[addr]`, reads code memory. LUCC rejects a
+  pointer that could address either space at one access, and a CODE address
+  stored to memory or returned, rather than read the wrong space.
+- **Other SDCC features.** `__bit` and `__data` variables become XDATA
+  bytes, `__sfr` and `__sbit` declarations become direct accesses, and
+  `__reentrant` is ignored: LUCC frames are static, so no function may run
+  twice at once.
+
+`tools/outline.py` shares repeated code in the LUCC area and leaves the
+OUTLINE_KEEP functions inline, static ones included, as in SDCC builds. LUCC
+uses 16 bytes of SDCC's overlay segment as scratch registers, which moves
+the stack start up. See `lucc/targets/mcs51/README.md` for the ABI and
+supported operations.
 
 The LUCC code area also holds const tables, such as the USB descriptors,
 the built-in EDID and the NO SIGNAL font and JPEG headers, because LUCC
 places const objects in CODE next to the functions that read them.
+
+The first assembly of `firmware.asm`, which only produces the listing the
+outliner reads, warns about constants truncated to 16 bits: before outlining
+the LUCC area is longer than 64 KiB. The second assembly and the link
+check the final code.
+
+| Board | SDCC image | LUCC image | LUCC free |
+|---|---|---|---|
+| MS2130 | 57,433 B | 59,420 B | 5,144 B |
+| MS2131 | 61,386 B | 64,080 B | 484 B |
 
 ## Simulation scope
 
@@ -93,7 +121,9 @@ and clears the saved EDID. It injects a bad settings CRC, fills the last
 slot, repeats an unchanged save, and tests rollover, reboot and reset. All
 simulated NOR writes are in memory.
 
-The harness then calls the linked HDMI decoders with synthetic receiver
+The harness then calls the linked HDMI decoders, if LUCC kept them as
+functions (it inlines a static function with one caller, and then skips
+this test), with synthetic receiver
 register values. It checks all 2,048 combinations of colour space,
 quantization and 7-bit VIC, the transition to DVI with no AVI header, and
 all 16 deep-colour codes. This checks the register decoding and calling
@@ -107,9 +137,15 @@ new image before boot. The later test writes also stay in memory.
 make lucc-sim FLASH_SNAPSHOT=../full.bin
 ```
 
-The simulator skips the boot ROM. It does not establish physical USB
+The simulator skips the boot ROM but runs the image from its reset vector,
+through SDCC's C startup, to main. It does not establish physical USB
 enumeration, streaming or timing. The stack report is a static call-path
 estimate.
+
+The hardware tests below used earlier builds, before LUCC compiled the
+unchanged sources: from the receiver driver to the USB streaming code, an
+SDCC recovery loop with one driver at a time compiled by LUCC; from the
+all-LUCC image on, every file but three SDCC pieces.
 
 ## Hardware test on 2026-12-20
 

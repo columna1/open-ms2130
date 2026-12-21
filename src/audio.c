@@ -7,7 +7,6 @@
 
 #define XREG(addr) (*((volatile __xdata uint8_t *)(addr)))
 
-#ifndef LUCC_AUDIO_ISR
 static __xdata uint8_t  audio_muted = 0;
 static __xdata uint8_t  audio_streaming = 0;
 static __xdata uint32_t audio_last_rate = 48000uL;
@@ -101,13 +100,6 @@ static uint32_t audio_detect_hdmi_rate(void) {
  * so readings are exact to one tick (~22 samples), which the low-pass averages out; the
  * error itself is a difference of absolute counts and doesn't accumulate readout error.
  */
-#endif /* LUCC_AUDIO_ISR */
-
-/* The LUCC build compiles the interrupt handler and its counter alone with SDCC
- * (LUCC_AUDIO_ISR, tools/lucc.mk) and the rest of this file with LUCC. */
-#ifdef LUCC_NATIVE
-extern __xdata uint32_t t0_ticks;
-#else
 __xdata uint32_t t0_ticks;  /* Timer0 interrupts; only the ISR writes it */
 
 /* The 0xF051..0xF054 timer raises the Timer0 interrupt; 0xF054 = 0 acknowledges it
@@ -144,8 +136,6 @@ void aclk_t0_isr(void) __interrupt(1) __naked {
         reti
     __endasm;
 }
-#endif
-#ifndef LUCC_AUDIO_ISR
 
 /* N, M and q = ppm x 2^20 / 10^6 relative to 64/625 (used to choose), ascending */
 static const __code uint8_t  aclk_n[] = { 43, 73, 30, 77, 47, 64, 81, 17, 89, 72 };
@@ -549,4 +539,3 @@ uint32_t audio_get_rate(void) {
 uint8_t audio_is_streaming(void) {
     return audio_streaming;
 }
-#endif /* LUCC_AUDIO_ISR */

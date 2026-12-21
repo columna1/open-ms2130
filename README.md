@@ -116,7 +116,7 @@ Measured against a stock stick (`UltraSemi` / `USB3 Video`, `bcdDevice 31.00`) o
 
 ## Toolchain
 
-For the experimental mixed LUCC and SDCC build and simulator, see [Building with LUCC](docs/LUCC.md).
+For the experimental build with the LUCC compiler and its simulator, see [Building with LUCC](docs/LUCC.md).
 
 Install **SDCC 4.2.0 or newer** (Small Device C Compiler; releases are built with 4.6.0) and Python 3; check with `sdcc --version`, and if your distribution ships an older one, use the [SDCC release](https://sourceforge.net/projects/sdcc/files/) instead:
 ```bash
@@ -154,7 +154,6 @@ Unplug and replug the stick to boot the new firmware.
 - `src/nosig.c` / `.h` — Pre-rendered DWC3 SRAM **`NO SIGNAL`** / **`OUT OF RANGE`** screen (YUY2 rows and composed MJPEG) with animated live indicator & clean EOF handover to hardware DMA
 - `tools/nosig_jpeg.py` — Byte-exact reference model of the MJPEG `NO SIGNAL` encoder (`python3 tools/nosig_jpeg.py 1920 1080 0 out.jpg [1]`, `1` = OUT OF RANGE)
 - `src/audio.c` / `.h` — HDMI RX audio extraction, ACR sample-rate detection, `0xF84x` hardware ASRC & `0xF10x` Isoch IN audio packetizer
-- `src/hdmi_info.c` — HDMI AVI colour space, RGB quantization and deep-colour decoding
 - `src/hdmirx.c` / `.h` — Built-in EDID, Synopsys DWC HDMI RX, Gen3 TMDS PHY I2C lock, hot-plug detection & live EDID reload (HPD pulse)
 - `src/edid.c` / `.h` — Live EDID upload (HID `0xA3`) and the saved boot EDID in SPI flash
 - `src/ms2130_regs.h` — MS2130 SFR & XDATA register definitions

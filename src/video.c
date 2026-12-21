@@ -7,20 +7,6 @@
 #include "audio.h"
 #include "usb_hid.h"
 
-/*
- * The LUCC build (tools/lucc.mk) compiles this file with LUCC, except par_sample's
- * assembly: SDCC compiles that alone (LUCC_VIDEO_ASM), and par_src and par_dst are
- * global there. Other builds compile the whole file.
- */
-#if defined(LUCC_NATIVE) || defined(LUCC_VIDEO_ASM)
-#define VIDEO_ASM_SHARED
-#else
-#define VIDEO_ASM_SHARED static
-#endif
-#ifdef LUCC_VIDEO_ASM
-extern __xdata uint16_t par_src, par_dst;
-#else
-
 /* Helper to write XDATA registers directly */
 #define XREG(addr) (*((volatile __xdata uint8_t *)(addr)))
 
@@ -1074,7 +1060,7 @@ static __bit par_trip;  /* the comparison is a probe result, not just two frames
 static __xdata uint16_t par_last;             /* last SAD of two output frames in a row (motion) */
 static __xdata uint16_t par_slide;            /* lines left to slide */
 static __xdata uint16_t par_room;             /* most lines a frame can lose */
-VIDEO_ASM_SHARED __xdata uint16_t par_src, par_dst;
+static __xdata uint16_t par_src, par_dst;
 static __xdata uint8_t * __xdata par_p0;
 static __xdata uint8_t * __xdata par_p1;
 static __xdata uint8_t * __xdata par_p2;
@@ -1102,11 +1088,7 @@ static void par_reset(void) {
 
 /* PAR_N bytes from USB SRAM, every 80th from par_src, to XDATA par_dst (~0.2 ms; C would take
  * several times that, and the line is only there for ~0.6 ms) */
-#endif /* !LUCC_VIDEO_ASM */
-#ifdef LUCC_NATIVE
-void par_sample(void);
-#else
-VIDEO_ASM_SHARED void par_sample(void) __naked {
+static void par_sample(void) __naked {
     __asm
         mov     dptr,#_par_src
         movx    a,@dptr
@@ -1147,8 +1129,6 @@ VIDEO_ASM_SHARED void par_sample(void) __naked {
         ret
     __endasm;
 }
-#endif
-#ifndef LUCC_VIDEO_ASM
 
 /* A comparison is complete */
 static void par_eval(void) {
@@ -2605,4 +2585,3 @@ void video_set_fit(uint8_t enabled) {
     if (video_streaming) video_update_scaler();   /* refits, then re-checks the UVC path */
     else                 uvc_on_input_changed();  /* e.g. leave OUT OF RANGE when fitting is on */
 }
-#endif /* !LUCC_VIDEO_ASM */

@@ -17,8 +17,8 @@ streaming keep SDCC's inline code (--keep, from OUTLINE_KEEP in the Makefile): t
 (250 us) as late, and with those functions shortened, 2-4x as many events were late and
 the output tore 3 frames in a row about once per 2,000 frames.
 
-LUCC's output (tools/lucc.mk) keeps its code and helpers in the LUCC area (--area LUCC), which
-the recovery loop must never reach.
+LUCC's output (tools/lucc.mk) keeps its code and helpers in the LUCC area (--area LUCC); its
+assembly functions stay in CSEG, untouched.
 
     tools/outline.py build/file.asm [--keep "func func ..."] [--area AREA]
 """
@@ -57,7 +57,8 @@ def blocks(lines, sizes):
     for i, line in enumerate(lines):
         m = re.match(r'^(_\w+):', line)
         if m:
-            func = m.group(1)
+            # LUCC names a static ___lucc_tuN_name and a copy for CODE pointers name__codeN
+            func = re.sub(r'__code[\d_]+$', '', re.sub(r'^___lucc_tu\d+_', '_', m.group(1)))
         op = line.partition(';')[0].strip()
         if not op:
             continue
