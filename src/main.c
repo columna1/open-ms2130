@@ -90,6 +90,36 @@ static void led_poll(void) {
 }
 #endif
 
+#ifdef BOARD_MS2130S
+/* 1 = this boot cleared the flash header, so the next power-up should enter the mask ROM loader */
+__xdata uint8_t trial_dbg_cleared = 0u;
+static __xdata uint8_t trial_buf[SPI_UID_LEN];
+
+/*
+ * One-shot boot: the image runs from RAM, so clear its own header magic in flash before touching
+ * USB. If USB never comes up, a replug finds no valid image and the ROM's USB loader (345f:0001)
+ * takes over, without opening the case. Only write after reading the magic: that proves the SPI
+ * path works, and spi_wait_busy() would hang on a dead one.
+ */
+static void trial_clear_header(void) {
+    uint8_t seen = 0u;
+    for (uint8_t n = 0; n < 8u; n++) {
+        spi_flash_read(0uL, trial_buf, 2u);
+        if (trial_buf[0] == 0x3Cu && trial_buf[1] == 0xC3u) {
+            seen = 1u;
+            trial_buf[0] = 0u;
+            trial_buf[1] = 0u;
+            spi_flash_write_page(0uL, trial_buf, 2u);
+        } else if (seen && trial_buf[0] == 0u && trial_buf[1] == 0u) {
+            trial_dbg_cleared = 1u;
+            return;
+        } else {
+            spi_flash_read_uid(trial_buf); /* also takes the flash out of continuous-read mode */
+        }
+    }
+}
+#endif
+
 void main(void) {
     /* Keep interrupts masked; DWC3 events are polled cleanly in the main loop */
     IE = 0x00;
@@ -101,6 +131,7 @@ void main(void) {
     /* USB recovery only. Leave the capture pipeline and HDMI pins alone
        until their clock and packetizer maps have been ported. */
     spi_flash_init();
+    trial_clear_header();
     settings_init();
     usb_hid_init();
     for (;;) usb_hid_poll();

@@ -397,12 +397,17 @@ void dwc3_ep_isoch_in_on_xfer_complete(void) {
 }
 
 void dwc3_ep0_start_trb(uint8_t ep, uint16_t buf_addr, uint16_t len, uint32_t trb_type) {
-    /* Write 16-byte TRB at DWC3_DMA_EP0_TRB (0xF800) */
     uint32_t ctrl = trb_type | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_LST
                   | DWC3_TRB_CTRL_ISP_IMI | DWC3_TRB_CTRL_IOC;
-    trb_write(DWC3_DMA_EP0_TRB, buf_addr, len, ctrl);
+#ifdef BOARD_MS2130S
+    uint16_t trb = ep ? DWC3_DMA_EP0_IN_TRB
+                 : (trb_type == DWC3_TRBCTL_CONTROL_SETUP) ? DWC3_DMA_EP0_TRB : DWC3_DMA_EP0_OUT_TRB;
+#else
+    const uint16_t trb = DWC3_DMA_EP0_TRB;
+#endif
+    trb_write(trb, buf_addr, len, ctrl);
 
-    ep_start_xfer(ep, 0u, DWC3_DMA_EP0_TRB);
+    ep_start_xfer(ep, 0u, trb);
 }
 
 /*
@@ -411,13 +416,13 @@ void dwc3_ep0_start_trb(uint8_t ep, uint16_t buf_addr, uint16_t len, uint32_t tr
  * DWC3_DMA_EP0_DATA, then the rest from DWC3_DMA_EP0_DATA2. One XferComplete at the end.
  */
 void dwc3_ep0_start_data_in_chained(uint16_t len1) {
-    trb_write(DWC3_DMA_EP0_TRB, DWC3_DMA_EP0_DATA, DWC3_DMA_EP0_MAXLEN,
+    trb_write(DWC3_DMA_EP0_CHAIN_TRB, DWC3_DMA_EP0_DATA, DWC3_DMA_EP0_MAXLEN,
               DWC3_TRBCTL_CONTROL_DATA | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_CHN | DWC3_TRB_CTRL_ISP_IMI);
-    trb_write(DWC3_DMA_EP0_TRB + 16u, DWC3_DMA_EP0_DATA2, len1,
+    trb_write(DWC3_DMA_EP0_CHAIN_TRB + 16u, DWC3_DMA_EP0_DATA2, len1,
               DWC3_TRBCTL_CONTROL_DATA | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_LST | DWC3_TRB_CTRL_ISP_IMI
               | DWC3_TRB_CTRL_IOC);
 
-    ep_start_xfer(1u, 0u, DWC3_DMA_EP0_TRB);
+    ep_start_xfer(1u, 0u, DWC3_DMA_EP0_CHAIN_TRB);
 }
 
 void dwc3_ep0_stall(void) {

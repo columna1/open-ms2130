@@ -28,6 +28,10 @@ def bridge(addr, data, base, write=False):
 def simulate(build, ss):
     symbols = (build / "open_ms2130.map").read_text()
     poll = int(re.search(r"C:\s+([\dA-Fa-f]+)\s+_usb_hid_poll\b", symbols)[1], 16)
+    cleared = int(re.search(r"D:\s+([\dA-Fa-f]+)\s+_trial_dbg_cleared\b", symbols)[1], 16)
+    listing = (build / "spi_flash.rst").read_text()
+    store = re.search(r"^ +([0-9A-F]+) F5 C9 .*mov\s+_SPIDAT,a", listing, re.M)
+    after_store = int(store[1], 16) + 2
     # 3xxx = DMA, 4xxx = register responses, 5xxx = register writes.
     cmds = ['file "open_ms2130.ihx"', 'fill xram 0 65535 0',
             f'set mem xram 0xd156 {7 if ss else 2}', f'break {poll:#x}',
@@ -35,7 +39,14 @@ def simulate(build, ss):
             'break sfr w 0xde', 'commands 3 ' + bridge(0xdd, 0xd9, 0x3000),
             'break sfr w 0xdc', 'commands 4 ' + bridge(0xdd, 0xd9, 0x3000, True),
             'break sfr w 0xd4', 'commands 5 ' + bridge(0xd5, 0xd1, 0x5000, True),
-            'run', 'dx 0xd140 0xd157', 'dx 0xf738 0xf73f',
+            # Boot-time SPI: 6000 counts bytes, 6100 holds the flash's replies, 6200 the
+            # bytes sent. The header reads as valid, then as cleared.
+            'fill xram 0x6100 0x61ff 0x5a', put(0x6104, [0x3c, 0xc3]), put(0x6113, [0, 0]),
+            f'break {after_store:#x}',
+            'commands 6 expression xram[0x6200+xram[0x6000]]=sfr[0xc9];'
+            'expression sfr[0xc9]=xram[0x6100+xram[0x6000]];'
+            'expression xram[0x6000]=xram[0x6000]+1;run',
+            'run', 'dx 0x6200 0x6217', f'dx {cleared:#x} {cleared + 7:#x}', 'dx 0xd140 0xd157', 'dx 0xf738 0xf73f',
             'dx 0x5700 0x570f', 'dx 0x3800 0x380f',
             f'set mem xram 0x470c {4 if ss else 0}']
     pos = 0
@@ -51,8 +62,13 @@ def simulate(build, ss):
         cmds.append(put(0x3b00, bytes.fromhex(setup)))
         events(0x40)  # SETUP complete
         if setup.startswith(('80', '81', 'a1')):
-            cmds.extend(['dx 0x3800 0x380f', 'dx 0x3c00 0x3c4f'])
-            events(0x42, 0x20c0, 0x40)  # IN complete, OUT status ready/complete
+            cmds.extend(['dx 0x3810 0x381f', 'dx 0x3c00 0x3c4f'])
+            events(0x42, 0x20c0)  # IN complete, OUT status ready
+            # The S core can write the old SETUP TRB back this late. It must
+            # not land on the OUT status TRB.
+            cmds.append(put(0x3800, struct.pack("<4I", 0xfb00, 0, 8, 0xc23)))
+            cmds.extend(['dx 0x3820 0x382f', 'dx 0x5800 0x581f'])
+            events(0x40)  # OUT status complete
         else:
             if data:
                 cmds.append(put(0x3c00, data))
@@ -72,17 +88,17 @@ def simulate(build, ss):
     report("b5 d1 48")
     control("a1 01 01 03 04 00 09 00")
     # Trace SPI bytes after startup. Model a NOR that is always ready.
-    listing = (build / "spi_flash.rst").read_text()
-    store = re.search(r"^ +([0-9A-F]+) F5 C9 .*mov\s+_SPIDAT,a", listing, re.M)
-    after_store = int(store[1], 16) + 2
-    cmds.extend([f'break {after_store:#x}',
-                 'commands 6 expression /x sfr[0xc9];expression sfr[0xc9]=0x5a;run'])
+    cmds.extend(['commands 6 expression /x sfr[0xc9];expression sfr[0xc9]=0x5a;run'])
     report("fe")
-    report("f8 01 01 80 30 00 04")
+    report("f8 01 00 00 00 00 06")
+    report("f8 00 3c c3 80 00 11 22")
+    report("f8 01 00 10 00 00 01")
+    report("f8 00 33")
+    report("f8 01 01 80 00 00 04")
     report("f8 00 11 22 33 44")
     report("f7 01 01 80 30 00 04")
     report("f7 00")
-    control("a1 01 01 03 04 00 09 00")
+    control("a1 01 01 03 04 00 40 00")  # ms213x_flash reads 64 bytes from an S device
     report("f8 01 01 80 30 00 04")
     events(0x101, 0x201)
     control("80 06 00 01 00 00 12 00")
@@ -102,16 +118,26 @@ def simulate(build, ss):
     rows = {}
     for addr, hexdata in re.findall(r"^0x(....) ((?:[0-9a-f]{2} ){8})", out, re.M):
         rows.setdefault(int(addr, 16), []).append(bytes.fromhex(hexdata))
+    boot = b"".join(rows[addr][0] for addr in (0x6200, 0x6208, 0x6210))
+    assert boot[:21] == bytes.fromhex(
+        "03 00 00 00 ff ff 06 02 00 00 00 00 00 05 ff 03 00 00 00 ff ff"), boot.hex()
+    assert rows[cleared][0][0] == 1
     assert rows[0xd140][0] == bytes.fromhex("20 02 00 20 00 03 00 00")
     assert rows[0xd148][0] == bytes.fromhex("64 00 00 00 00 00 00 00")
     assert rows[0xf738][0][4:6] == bytes([2, 3])
     assert rows[0xd150][0][0] == 1
     assert rows[0x5700][0][4:] == bytes.fromhex("00 00 00 80")  # DCTL.RUN_STOP
     assert rows[0x3800][0][:4] == bytes.fromhex("00 fb 00 00")  # SETUP buffer
-    lengths = [int.from_bytes(row[:4], "little") for row in rows[0x3808]]
-    assert lengths == [8, 18, 76 if ss else 70, 23, 9, 9, 18], lengths
+    lengths = [int.from_bytes(row[:4], "little") for row in rows[0x3818]]
+    assert lengths == [18, 76 if ss else 70, 23, 9, 9, 18], lengths
     responses = [b"".join(rows[addr][i] for addr in range(0x3c00, 0x3c50, 8))[:n]
-                 for i, n in enumerate(lengths[1:])]
+                 for i, n in enumerate(lengths)]
+    # DEPCMDPAR1 and the TRB size/control words for every status-OUT stage.
+    for status, out_cmd, in_cmd in zip(rows[0x3828], rows[0x5800], rows[0x5810], strict=True):
+        assert status == struct.pack("<2I", 0, 0xc43)
+        assert out_cmd[4:] == struct.pack("<I", 0xf820)
+        assert in_cmd[4:] == struct.pack("<I", 0xf810)
+    assert len(rows[0x3828]) == len(lengths)
     device, config, hid, reg, flash, reset = responses
     assert device == reset and device[8:12] == bytes.fromhex("5f 34 32 21")
     assert device[7] == (9 if ss else 64)
@@ -127,10 +153,14 @@ def simulate(build, ss):
     assert flash[:5] == bytes.fromhex("01 5a 5a 5a 5a")
     trace = bytes(int(x, 16) for x in re.findall(
         rf"^([0-9a-f]+)\n90\nSimulation started, PC=0x{after_store:06x}", out, re.M))
-    expected = bytearray.fromhex("06 d8 00 00 00 05 ff")
-    for sector in range(9):
-        expected.extend([6, 0x20, 1, sector * 16, 0, 5, 255])
-    expected.extend(bytes.fromhex("06 02 01 80 30 11 22 33 44 05 ff 03 01 80 30 ff ff ff ff"))
+    expected = bytes.fromhex(
+        "06 20 00 00 00 05 ff"                       # FE erases the header's sector only
+        "06 20 00 00 00 05 ff"                       # page 0, magic withheld
+        "06 02 00 00 00 ff ff 80 00 11 22 05 ff"
+        "06 20 00 10 00 05 ff 06 02 00 10 00 33 05 ff"
+        "06 20 01 80 00 05 ff 06 02 01 80 00 11 22 33 44 05 ff"
+        "06 02 00 00 00 3c c3 05 ff"                 # last page done: magic
+        "03 01 80 30 ff ff ff ff")
     assert trace == expected, trace.hex()
     print(("SuperSpeed" if ss else "High-Speed") + " simulated boot, EP0, SPI and reset passed")
 
