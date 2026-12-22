@@ -23,11 +23,8 @@
  * firmware that adds fields still reads older records, and "reset" is just an all-unset
  * record (no erase needed).
  *
- * The sector sits at 0x10000, right above the largest image the 64 KB 8051 code space
- * allows (header + 0xFFCC + checksums = 0x10000). It is only used on flash parts of at
- * least 128 KB (JEDEC capacity byte >= 0x11): on a 64 KB part the address would wrap onto
- * the firmware image. HID op 0xFE (ms213x_flash -w) erases only the image block, so
- * settings survive reflashing; the mask ROM recovery loader still chip-erases.
+ * Reject parts too small for both data sectors to avoid wrapping onto code.
+ * See settings.h for the per-board image reservation and JEDEC capacity.
  */
 
 #define REC_LEN        16u
@@ -101,9 +98,9 @@ void settings_init(void) {
     settings_dbg_state = SETTINGS_ST_DISABLED;
 
     spi_flash_read_jedec(settings_dbg_jedec);
-    /* Need >= 128 KB (2^17); reject absent/odd answers (00/FF manufacturer, capacity > 2^31) */
+    /* Reject absent/odd answers (00/FF manufacturer, capacity > 2^31) */
     if (settings_dbg_jedec[0] == 0x00u || settings_dbg_jedec[0] == 0xFFu
-        || settings_dbg_jedec[2] < 0x11u || settings_dbg_jedec[2] > 0x1Fu) {
+        || settings_dbg_jedec[2] < SETTINGS_MIN_CAPACITY || settings_dbg_jedec[2] > 0x1Fu) {
         return;
     }
 

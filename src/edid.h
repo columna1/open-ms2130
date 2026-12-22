@@ -3,6 +3,7 @@
 #define EDID_H
 
 #include <stdint.h>
+#include "settings.h"
 
 /*
  * Live / persistent EDID (HID op 0xA3). The host stages a 256-byte EDID in XDATA, then
@@ -10,7 +11,7 @@
  * re-reads it. Optionally it is also saved to SPI flash (EDID_FLASH_ADDR) and loaded at
  * boot instead of the built-in table. Presets live in the host tool, not here.
  */
-#define EDID_FLASH_ADDR    0x011000uL /* 4 KB sector after the settings store */
+#define EDID_FLASH_ADDR    (SETTINGS_FLASH_ADDR + 0x1000uL) /* 4 KB sector after the settings store */
 #define EDID_LEN           256u
 
 /* edid_live_source() */

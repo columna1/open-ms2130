@@ -13,6 +13,24 @@ if sys.platform.startswith("linux"):
 
 
 class FirmwareTest(unittest.TestCase):
+    def test_flat_link_in_both_banks(self):
+        header = bytes.fromhex("3cc38000") + bytes(8) + b"test" + bytes(32)
+        template = header + bytes(0x18000) + struct.pack(">HH", 0x80, 0)
+        code = b"\x02\x00\x30".ljust(0x8000, b"\x00") + b"upper"
+        with contextlib.redirect_stdout(io.StringIO()):
+            image = pack_fw.pack_ms2130s(code, template)
+            self.assertTrue(pack_fw.verify_image(image, ms2130s=True))
+            self.assertEqual(len(image), 0x18034)
+            self.assertEqual(image[:48], header)
+            self.assertEqual(image[48:0x10030], code.ljust(65536, b"\xff"))
+            self.assertEqual(image[0x8030:0x10030], image[0x10030:-4])
+            with self.assertRaises(ValueError):
+                pack_fw.pack_ms2130s(code, template + b"\x01")
+            with self.assertRaises(ValueError):
+                pack_fw.pack_ms2130s(code, template[:-1] + b"\x01")
+            with self.assertRaises(ValueError):
+                pack_fw.pack_ms2130s(bytes(0xfc01), template)
+
     def test_banked_image(self):
         header = bytes.fromhex("3cc38000") + bytes(44)
         code = bytes(0x17fff) + b"\x37"

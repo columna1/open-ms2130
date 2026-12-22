@@ -71,6 +71,22 @@ def pack_image(code: bytes) -> bytes:
     return bytes(hdr) + code + trailer
 
 
+def pack_ms2130s(code: bytes, template: bytes) -> bytes:
+    """Use one flat link and make the upper CODE window identical in both banks."""
+    if not 0 < len(code) <= 0xFC00:
+        raise ValueError("MS2130S flat link must fit in 0xFC00 bytes")
+    if not verify_image(template, ms2130s=True):
+        raise ValueError("Invalid MS2130S template")
+    if template[2:4] != b"\x80\x00":
+        raise ValueError("Unknown MS2130S header layout")
+    if any(byte != 0xff for byte in template[0x18034:0x19000]):
+        raise ValueError("Template has data in the final firmware erase sector")
+    header = template[:HEADER_LEN]
+    flat = code.ljust(0x10000, b"\xff")
+    payload = flat + flat[0x8000:]
+    return header + payload + struct.pack(">HH", calc_header_csum(header), calc_code_csum(payload))
+
+
 def verify_image(data: bytes, *, ms2130s: bool = False) -> bool:
     if len(data) < HEADER_LEN + 4 or data[0] != 0x3C or data[1] != 0xC3:
         print("ERROR: Invalid magic or truncated image", file=sys.stderr)
@@ -101,6 +117,8 @@ def main() -> int:
     mode.add_argument("--verify", action="store_true", help="Verify an existing MS2130 .bin image")
     mode.add_argument("--verify-ms2130s", action="store_true",
                       help="Check the MS2130S firmware region of a stock image or raw dump")
+    mode.add_argument("--ms2130s-template", type=Path,
+                      help="Pack a flat build using a verified MS2130S stock header")
     ap.add_argument("input", type=Path, help="Input .ihx/.bin file")
     ap.add_argument("output", type=Path, nargs="?", help="Output MS2130 .bin file")
     args = ap.parse_args()
@@ -117,7 +135,12 @@ def main() -> int:
     else:
         code = raw
 
-    img = pack_image(code)
+    if args.ms2130s_template:
+        if args.ms2130s_template.resolve() == args.output.resolve():
+            ap.error("Refusing to overwrite the template")
+        img = pack_ms2130s(code, args.ms2130s_template.read_bytes())
+    else:
+        img = pack_image(code)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_bytes(img)
     print(f"Wrote {args.output} ({len(img)} bytes)")

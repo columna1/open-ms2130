@@ -19,7 +19,7 @@
 /*
  * USB 2.0/3.0 EP0 control engine, DWC3 event dispatcher, and HID flash/register server.
  *
- * Enumerates as VID 0x345F PID 0x2130 with:
+ * Enumerates as VID 0x345F with a board-specific PID and:
  *   IF 0..1: UVC 1.10 Video Control + Video Streaming (YUY2 1080p60 / 720p120, Bulk EP 0x83)
  *   IF 2..3: UAC 1.0 Audio Control + Audio Streaming (48 kHz 16-bit stereo, Isoch EP 0x82)
  *   IF 4:    HID vendor interface (ms213x_flash / register access)
@@ -86,7 +86,9 @@
 
 /* --- USB Descriptors (stored in 8051 CODE flash) --- */
 
-#ifdef BOARD_MS2131
+#if defined(BOARD_MS2130S)
+#define USB_PID_LO 0x32
+#elif defined(BOARD_MS2131)
 #define USB_PID_LO 0x31
 #else
 #define USB_PID_LO 0x30
@@ -98,7 +100,7 @@ static const __code uint8_t desc_dev_usb2[18] = {
     0xEF, 0x02, 0x01, /* Miscellaneous / IAD */
     64,             /* bMaxPacketSize0 = 64 */
     0x5F, 0x34,     /* idVendor  = 0x345F */
-    USB_PID_LO, 0x21, /* idProduct = 0x2130 (0x2131 on the MS2131) */
+    USB_PID_LO, 0x21, /* board-specific idProduct */
     0x00, 0x21,     /* bcdDevice */
     1, 2, 3,        /* iManufacturer, iProduct, iSerialNumber */
     1               /* bNumConfigurations */
@@ -110,7 +112,7 @@ static const __code uint8_t desc_dev_usb3[18] = {
     0xEF, 0x02, 0x01, /* Miscellaneous / IAD */
     9,              /* bMaxPacketSize0 = 2^9 = 512 */
     0x5F, 0x34,     /* idVendor  = 0x345F */
-    USB_PID_LO, 0x21, /* idProduct = 0x2130 (0x2131 on the MS2131) */
+    USB_PID_LO, 0x21, /* board-specific idProduct */
     0x00, 0x31,     /* bcdDevice */
     1, 2, 3,
     1
@@ -689,6 +691,14 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
             break;
 
         case HID_OP_FLASH_ERASE: { /* Erase the firmware image area (ms213x_flash -w) */
+#ifdef BOARD_MS2130S
+            /* 0xFC40 is code on S. Erase through the sector containing
+               the trailer at 0x18030, leaving 0x19000 and above intact. */
+            spi_flash_block_erase(0);
+            for (uint8_t sector = 0; sector < 9; sector++) {
+                spi_flash_sector_erase(0x10000uL + ((uint32_t)sector << 12));
+            }
+#else
             /* An MS2131 keeps the card's own serial number in this area, after the code: one
                digit (0..9) per byte at FLASH_SERIAL_ADDR. Put it back after the erase. Anything
                else found there (blank flash, code) is left erased. */
@@ -702,7 +712,8 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
             if (settings_state() != SETTINGS_ST_DISABLED) spi_flash_block_erase(0x000000uL);
             else spi_flash_chip_erase();
             if (keep) spi_flash_write_page(FLASH_SERIAL_ADDR, flash_page_buf, FLASH_SERIAL_LEN);
-            flash_write_len = 0u; /* flash_page_buf was used here */
+#endif
+            flash_write_len = 0u;
             break;
         }
 

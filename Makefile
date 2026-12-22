@@ -6,13 +6,18 @@ MS213X_FLASH ?= ms213x_flash
 
 # make BOARD=ms2131: build for the MS2131 (own directory, so both can be built side by side)
 BOARD ?= ms2130
+VERIFY = --verify
 ifeq ($(BOARD),ms2131)
 B = build-ms2131
 BOARD_FLAGS = -DBOARD_MS2131
+else ifeq ($(BOARD),ms2130s)
+B = build-ms2130s
+BOARD_FLAGS = -DBOARD_MS2130S
+VERIFY = --verify-ms2130s
 else ifeq ($(BOARD),ms2130)
 B = build
 else
-$(error Unsupported BOARD=$(BOARD). Firmware targets are ms2130 and ms2131)
+$(error Unsupported BOARD=$(BOARD). Choose ms2130, ms2131 or ms2130s)
 endif
 
 CFLAGS = -mmcs51 --model-large --opt-code-size --std-c99 -Isrc -I$(B) $(BOARD_FLAGS)
@@ -69,14 +74,26 @@ $(B)/open_ms2130.ihx: $(RELS)
 	$(SDCC) $(LDFLAGS) $(RELS) -o $@
 
 $(B)/open_ms2130.bin: $(B)/open_ms2130.ihx tools/pack_fw.py
+ifeq ($(BOARD),ms2130s)
+	@test -n "$(MS2130S_TEMPLATE)" || { echo "Set MS2130S_TEMPLATE to a verified stock backup"; exit 1; }
+	$(PYTHON) tools/pack_fw.py --ms2130s-template "$(MS2130S_TEMPLATE)" $< $@
+else
 	$(PYTHON) tools/pack_fw.py $< $@
-	$(PYTHON) tools/pack_fw.py --verify $@
+endif
+	$(PYTHON) tools/pack_fw.py $(VERIFY) $@
 
 verify: $(B)/open_ms2130.bin
-	$(PYTHON) tools/pack_fw.py --verify $<
+	$(PYTHON) tools/pack_fw.py $(VERIFY) $<
 
+ifeq ($(BOARD),ms2130s)
+# Never reuse a header from an earlier build with a different template.
+$(B)/open_ms2130.bin: FORCE
+flash:
+	$(error MS2130S is an offline build only. USB recovery is untested)
+else
 flash: $(B)/open_ms2130.bin
 	$(MS213X_FLASH) -w $<
+endif
 
 # Host-side telemetry CLI. Linux/macOS: needs libusb-1.0 development files. Windows: no libusb,
 # it uses the Windows HID driver (hid.dll); `make ctl` in MSYS2, or cross-compile with
@@ -112,8 +129,12 @@ test: tests/hdmitx_test.c tests/codec_test.c src/hdmitx.c src/hdmitx.h src/codec
 	$(B)/hdmitx_test
 	$(B)/codec_test
 
+# Leave local research, backups and release artifacts alone.
+GENERATED = *.rel *.asm *.lst *.rst *.sym open_ms2130.ihx open_ms2130.lk open_ms2130.map \
+            open_ms2130.mem open_ms2130.bin fw_version.h open-ms2130-ctl open-ms2130-ctl.exe \
+            ctl_win_test.exe hdmitx_test codec_test
 clean:
-	rm -rf build build-ms2131
+	rm -f $(foreach dir,build build-ms2131 build-ms2130s,$(addprefix $(dir)/,$(GENERATED)))
 
 .PHONY: all verify flash ctl ctl-win ctl-win-test test clean FORCE
 FORCE:
