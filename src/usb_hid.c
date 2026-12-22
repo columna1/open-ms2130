@@ -320,6 +320,10 @@ static void hid_fill_status(uint8_t page) {
     hid_resp_buf[1] = page;
     for (i = 0; i < 6u; i++) d[i] = 0u;
 
+#ifdef BOARD_MS2130S
+    /* Video and audio are not ported: their pages would read unknown registers */
+    if ((page >= 2u && page <= 3u) || (page >= 7u && page <= 9u) || page == 14u || page == 15u) return;
+#endif
     switch (page) {
         case 0u:
             i = 0u;
@@ -600,27 +604,22 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
     uint16_t len;
 
     switch (op) {
-#ifdef BOARD_MS2130S
-        /* These commands reach HDMI and audio hardware even without a stream. */
-        case HID_OP_STATUS:
-        case HID_OP_CONFIG:
-        case HID_OP_EDID:
-            hid_resp_buf[0] = 0u;
-            break;
-#else
         case HID_OP_STATUS: /* Telemetry: A1 page -> resp[0..7] */
             hid_fill_status(cmd[1]);
             break;
 
         case HID_OP_CONFIG: /* Settings: A2 key set val -> resp = A2 key value known result */
+#ifdef BOARD_MS2130S
+            hid_resp_buf[0] = 0u; /* the settings reach video and audio hardware */
+#else
             hid_handle_config(cmd[1], cmd[2], cmd[3]);
+#endif
             break;
 
         case HID_OP_EDID: /* Live/saved EDID: A3 sub ... (see hid_handle_edid) */
             hid_handle_edid(cmd);
             break;
 
-#endif
         case HID_OP_READ_XDATA: /* Read XDATA: B5 hi lo -> resp[3] */
             addr16 = ((uint16_t)cmd[1] << 8) | cmd[2];
             hid_resp_buf[0] = HID_OP_READ_XDATA;

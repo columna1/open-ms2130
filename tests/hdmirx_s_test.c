@@ -1,0 +1,219 @@
+/* SPDX-License-Identifier: MIT */
+/* Runs the MS2130S receiver code of src/hdmirx.c against simulated registers. The simulated
+ * link follows what the test card did live (docs/MS2130S.md). */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(c) do { if (!(c)) { printf("FAILED %s:%d: %s\n", __func__, __LINE__, #c); exit(1); } } while (0)
+
+static uint8_t regs[0x10000];
+static uint8_t *simreg(unsigned addr);
+#define XREG(addr) (*simreg(addr)) /* lets the simulated hardware react before every access */
+#define __sfr extern unsigned char
+#define __sbit extern unsigned char
+#define __at(x)
+#define __asm
+#define __endasm
+#define nop
+#include "../src/hdmirx.c"
+
+/* --- the rest of the firmware --- */
+static uint32_t frames;
+static int usb_polls;
+uint32_t dwc3_reg_read(uint16_t a) { (void)a; return (frames & 0x3FFFu) << 3; }
+void usb_hid_poll(void) { usb_polls++; }
+uint8_t uvc_is_streaming(void) { return 0; }
+uint8_t audio_is_streaming(void) { return 0; }
+
+/* --- source, cable, PHY and mode detector --- */
+static struct { uint16_t clk, w, h, htot; uint8_t cd; } src;
+static uint16_t phy[256];
+static int phy_dead, phy_ops, bad_eq_mask, always_errors, hcount;
+static unsigned last_addr;
+
+static uint32_t get32(unsigned a) { return regs[a] | regs[a+1] << 8 | regs[a+2] << 16 | (uint32_t)regs[a+3] << 24; }
+static void put32(unsigned a, uint32_t v) { for (int i = 0; i < 4; i++) regs[a+i] = (uint8_t)(v >> (8 * i)); }
+
+static int eq_is_bad(void) {
+    int i = phy[0x31] == 0x111F ? 0 : phy[0x31] == 0x211F ? 1 : 2;
+    return bad_eq_mask >> i & 1;
+}
+
+static void hardware(void) {
+    /* A write to the last byte of a word completes it */
+    if (last_addr == HDMI_ICLR + 3) { put32(HDMI_ISTS, get32(HDMI_ISTS) & ~get32(HDMI_ICLR)); put32(HDMI_ICLR, 0); }
+    if (last_addr == HDMI_PHY_I2C_OP + 3 && get32(HDMI_PHY_I2C_OP)) {
+        uint8_t r = regs[HDMI_PHY_I2C_ADDR];
+        CHECK(!(regs[HDMI_ISTS + 3] & 0x70)); /* the last result must have been acknowledged */
+        phy_ops++;
+        if (!phy_dead) {
+            if (regs[HDMI_PHY_I2C_OP] == 1) phy[r] = (uint16_t)get32(HDMI_PHY_I2C_DATAI);
+            else put32(HDMI_PHY_I2C_DATAO, phy[r]);
+            regs[HDMI_ISTS + 3] |= 0x10;
+        }
+        put32(HDMI_PHY_I2C_OP, 0);
+    }
+    last_addr = 0;
+}
+
+static uint8_t *simreg(unsigned addr) {
+    CHECK(addr >= 0xD1C0 && addr < 0x10000);
+    CHECK(addr < 0xF900 || (addr < 0xFA00 ? regs[0xF062] & 0x80 : (addr & 0xFFC0) == 0xFC00));
+    CHECK(addr < 0xFC00 || addr > 0xFC20); /* the MS2130's receiver PLL is not used on the S */
+    hardware();
+    last_addr = addr;
+    return &regs[addr];
+}
+
+/* What the receiver shows after 100 ms */
+static void settle(void) {
+    int hpd = (regs[0xF063] & 8) && (regs[0xE000] & 1);
+    int on = src.clk && hpd, live;
+    hardware();
+    if (!hpd) hcount++;
+    regs[0xE003] = src.clk ? 0x0F : 0;
+    put32(HDMI_CKM_RESULT, on ? 0x30000u | src.clk : 0x10000u);
+    live = on && (regs[HDMI_VIDEO_CTRL + 3] & 0x30) == 0x10 && !phy_dead
+        && phy[0x32] == (src.clk > 34125 ? 0x4445 : 0x4444);
+    put32(HDMI_MD_STS, live ? 0x7F07 : 0);
+    put32(HDMI_STS, 0x0F000040u | (uint32_t)(live ? src.cd : 0) << 28);
+    if (live) { /* otherwise the old size stays readable, as on the card */
+        put32(0xE14C, (uint32_t)src.htot << 16);
+        put32(HDMI_MD_HACT_PX, src.w);
+        put32(HDMI_MD_VAL, src.h);
+    }
+    uint32_t e = !(regs[0xE800] & 0x10) ? 0 : live && (eq_is_bad() || always_errors) ? 0x8123 : 0x8000;
+    put32(0xE824, e << 16);
+    put32(0xE828, e << 16 | e);
+}
+
+static void run(int polls) {
+    while (polls--) {
+        settle();
+        frames += 800;
+        for (int i = 0; i < 64; i++) hdmirx_poll();
+    }
+    settle();
+}
+
+static void source(uint16_t clk, uint16_t w, uint16_t h, uint16_t htot, uint8_t cd) {
+    src.clk = clk; src.w = w; src.h = h; src.htot = htot; src.cd = cd;
+}
+
+static void boot(void) {
+    memset(regs, 0, sizeof(regs)); memset(phy, 0, sizeof(phy));
+    memset(&src, 0, sizeof(src));
+    regs[0xD1D6] = 7; phy[3] = 0x100; phy[0x32] = phy[0x52] = phy[0x72] = 0x4440;
+    phy_dead = bad_eq_mask = always_errors = hcount = 0;
+    hdmi_dbg_rx_state = 0; hdmi_dbg_acquires = 0; hdmi_dbg_eq = 0; hdmi_unlock_cnt = 0; hdmi_s_tries = 0;
+    hdmirx_init(NULL);
+    hardware();
+}
+
+static void expect_size(uint16_t w, uint16_t h) {
+    uint16_t gw = 0, gh = 0;
+    CHECK(hdmirx_is_locked() && hdmirx_get_input_size(&gw, &gh));
+    CHECK(gw == w && gh == h);
+}
+
+static void test_init(void) {
+    uint8_t sum = 0;
+    boot();
+    static const uint8_t clk[] = { 0x10, 0x02, 0, 0x20, 0, 0x02, 0, 0x01, 0x35, 0x55, 0x55, 0x05, 0, 0, 0, 0, 1 };
+    CHECK(!memcmp(&regs[0xD1C0], clk, sizeof(clk)));
+    CHECK((regs[0xF005] & 0x20) && regs[0xF00E] == 0x3F && regs[0xF014] == 0x33 && regs[0xF061] == 0x0D);
+    CHECK(get32(0xE094) == 0x0112FFF0 && get32(0xE098) == 0xFFFF0800 && get32(0xE080) == 0x30150020);
+    CHECK(get32(0xE084) == 0x3F18 && get32(0xE144) == 0x223A && get32(0xE16C) == 0xA92 && get32(0xE174) == 0x11000000);
+    CHECK(get32(0xE240) == 0x20000 && get32(0xE800) == 0x4F10 && get32(0xE2C0) == 0x50 && get32(0xE090) == 0x20000000);
+    CHECK(get32(0xEFF0) == 16);
+    CHECK(phy[2] == 0x2260 && phy[0x2A] == 0x324A && phy[8] == 0x20 && phy[0x0D] == 2);
+    CHECK(phy[0x31] == 0x111F && phy[0x32] == 0x4444 && phy[0x72] == 0x4444);
+    for (int i = 0; i < 128; i++) sum = (uint8_t)(sum + regs[0xF900 + i]);
+    CHECK(sum == 0 && regs[0xF901] == 0xFF && !(regs[0xF062] & 0x80));
+    CHECK((regs[0xF063] & 8) && (regs[0xE000] & 1));
+}
+
+static void test_modes(void) {
+    static const struct { uint16_t clk, w, h, htot; } m[] = {
+        { 4296, 640, 480, 800 }, { 11093, 1024, 768, 1344 }, { 12658, 1280, 720, 1650 },
+        { 25318, 1920, 1080, 2200 }, { 41214, 2560, 1440, 2720 }, { 50636, 3840, 2160, 4400 } };
+    boot();
+    run(5);
+    CHECK(!hdmirx_is_locked() && hdmi_dbg_acquires == 0);
+    for (unsigned i = 0; i < sizeof(m) / sizeof(m[0]); i++) { /* without a gap in the clock */
+        source(m[i].clk, m[i].w, m[i].h, m[i].htot, 0);
+        run(8);
+        expect_size(m[i].w, m[i].h);
+        CHECK(hdmirx_get_input_htot() == m[i].htot);
+    }
+    CHECK(hdmi_dbg_acquires == 6 && phy[0x32] == 0x4445 && hdmi_dbg_eq == 0);
+    run(100);
+    CHECK(hdmi_dbg_acquires == 6); /* a good link is left alone */
+}
+
+static void test_loss(void) {
+    uint16_t w, h;
+    boot();
+    source(11093, 1024, 768, 1344, 0); run(6); expect_size(1024, 768);
+    src.clk = 0; run(1);
+    CHECK(!hdmirx_is_locked() && !hdmirx_get_input_size(&w, &h)); /* the old size is still in the registers */
+    run(3);
+    CHECK(get32(0xE090) == 0x20000000 && phy[3] == 0x100 && phy[0x31] == 0x111F);
+    source(25318, 1920, 1080, 2200, 0); run(6); expect_size(1920, 1080);
+    source(25318, 1280, 720, 1650, 0); run(4); expect_size(1280, 720); /* same clock */
+    CHECK(hdmi_dbg_acquires == 2);
+}
+
+static void test_deep_colour(void) {
+    boot();
+    source(37977, 2880, 1080, 3300, 6); /* 1080p60 12-bit, sizes in TMDS clocks */
+    run(10);
+    expect_size(1920, 1080);
+    CHECK(hdmirx_get_bpc() == 12 && phy[3] == 0x140 && hdmirx_get_input_htot() == 2200);
+    source(25318, 1920, 1080, 2200, 0); run(10);
+    expect_size(1920, 1080);
+    CHECK(hdmirx_get_bpc() == 8 && phy[3] == 0x100);
+}
+
+static void test_equalizer(void) {
+    boot(); bad_eq_mask = 1;
+    source(50636, 3840, 2160, 4400, 0); run(40);
+    expect_size(3840, 2160);
+    CHECK(hdmi_dbg_eq == 1 && phy[0x31] == 0x211F && hdmi_dbg_link_err[0] == 0);
+    boot(); always_errors = 1;       /* a bad cable: give up searching, keep the picture */
+    source(50636, 3840, 2160, 4400, 0); run(200);
+    expect_size(3840, 2160);
+    CHECK(hdmi_dbg_acquires == 4 && phy[0x31] == 0x111F && hdmi_dbg_link_err[0] == 0x123);
+}
+
+static void test_dead_phy(void) {
+    int ops;
+    boot(); phy_dead = 1; usb_polls = 0;
+    hdmirx_init(NULL);
+    CHECK(hdmi_dbg_phy_err == 1 && (regs[0xF063] & 8) && usb_polls > 0);
+    ops = phy_ops; source(11093, 1024, 768, 1344, 0); run(100);
+    CHECK(!hdmirx_is_locked() && phy_ops - ops <= 4); /* one bounded wait per attempt */
+    phy_dead = 0; src.clk = 0; run(4); src.clk = 11093; run(6);
+    CHECK(hdmi_dbg_phy_err == 0);
+    expect_size(1024, 768);
+}
+
+static void test_edid(void) {
+    static uint8_t e[256];
+    boot();
+    source(11093, 1024, 768, 1344, 0); run(6);
+    memcpy(e, "\0\377\377\377\377\377\377\0", 8); e[20] = 0x5A;
+    hcount = 0; hdmirx_set_edid(e);
+    CHECK(regs[0xF900 + 20] == 0x5A && !(regs[0xF063] & 8) && hdmirx_hpd_pending());
+    run(12);
+    CHECK(hcount >= 5 && (regs[0xF063] & 8) && !hdmirx_hpd_pending());
+    expect_size(1024, 768);
+}
+
+int main(void) {
+    test_init(); test_modes(); test_loss(); test_deep_colour(); test_equalizer(); test_dead_phy(); test_edid();
+    puts("MS2130S HDMI receiver tests passed");
+    return 0;
+}

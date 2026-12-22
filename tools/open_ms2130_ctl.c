@@ -39,6 +39,7 @@
 
 #define VID 0x345f
 #define PID 0x2130
+#define PID_MS2130S 0x2132 /* make BOARD=ms2130s; the stock MS2130S firmware uses this ID too */
 #define PID_MS2131 0x2131  /* make BOARD=ms2131; the stock MS2131 firmware uses this ID too */
 #define HID_IF 4
 #define HID_GET_REPORT 0x01
@@ -330,14 +331,14 @@ static int open_device(const char *serial, int index, int list_only, int exclusi
         HIDD_ATTRIBUTES a;
         a.Size = sizeof(a);
         if (h == INVALID_HANDLE_VALUE || !HidD_GetAttributes(h, &a) || a.VendorID != VID
-            || (a.ProductID != PID && a.ProductID != PID_MS2131)) {
+            || (a.ProductID != PID && a.ProductID != PID_MS2131 && a.ProductID != PID_MS2130S)) {
             if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
             free(d);
             continue;
         }
         wchar_t w[128];
         char sn[64] = "";
-        if (a.ProductID == PID_MS2131) {   /* skip MS2131 cards still on the stock firmware */
+        if (a.ProductID != PID) {   /* skip MS2131 and MS2130S cards still on the stock firmware */
             char mf[32] = "";
             if (HidD_GetManufacturerString(h, w, sizeof(w))) utf8_of(w, mf, sizeof(mf));
             if (strcmp(mf, "open-ms2130") != 0) {
@@ -443,14 +444,14 @@ static int open_device(const char *serial, int index, int list_only, int exclusi
         libusb_device_handle *h;
         char sn[64] = "";
         if (libusb_get_device_descriptor(list[i], &dd) != 0 || dd.idVendor != VID
-            || (dd.idProduct != PID && dd.idProduct != PID_MS2131))
+            || (dd.idProduct != PID && dd.idProduct != PID_MS2131 && dd.idProduct != PID_MS2130S))
             continue;
         if (libusb_open(list[i], &h) != 0) {
             fprintf(stderr, "bus %u addr %u: cannot open (permissions?)\n",
                     libusb_get_bus_number(list[i]), libusb_get_device_address(list[i]));
             continue;
         }
-        if (dd.idProduct == PID_MS2131) {   /* skip MS2131 cards still on the stock firmware */
+        if (dd.idProduct != PID) {   /* skip MS2131 and MS2130S cards still on the stock firmware */
             char mf[32] = "";
             if (dd.iManufacturer)
                 libusb_get_string_descriptor_ascii(h, dd.iManufacturer, (unsigned char *)mf, sizeof(mf));

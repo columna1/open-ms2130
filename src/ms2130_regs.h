@@ -136,6 +136,12 @@ __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
 #define HDMI_PDEC_ACR_N         0xE394u  /* 20-bit ACR N */
 #define HDMI_PDEC_AVI_HB        0xE3A0u  /* AVI InfoFrame header (ver/len/csum) */
 #define HDMI_PDEC_AVI_PB        0xE3A4u  /* AVI InfoFrame PB1..PB4 (Y/C/Q/VIC) */
+#define HDMI_ERROR_PROTECT      0xE084u
+#define HDMI_MD_STS             0xE180u  /* mode detector: ready when (value & 0x1107) == 0x1107 */
+#define HDMI_PHY_FS_HCNT        0xE2E4u
+#define HDMI_ISTS               0xEFE0u  /* bits 30:28 = PHY I2C result (1 = done), cleared through ICLR */
+#define HDMI_ICLR               0xEFE8u
+#define HDMI_CORE_SW_RST        0xEFF0u
 #define HDMI_MISC_CTRL          0xE400u  /* bit 31 must remain 0 for live video */
 
 /* CEA-861 AVI InfoFrame Y1:Y0 color spaces (bits 6:5 of PB1) */

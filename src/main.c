@@ -101,13 +101,17 @@ void main(void) {
     xinit_fixup();
 
 #ifdef BOARD_MS2130S
-    /* USB recovery only. Leave the capture pipeline and HDMI pins alone
-       until their clock and packetizer maps have been ported. */
+    /* USB recovery and HDMI input. The capture pipeline waits until its
+       clock and packetizer maps have been ported. */
     spi_flash_init();
     flash_trial_clear_header();
     settings_init();
     usb_hid_init();
-    for (;;) usb_hid_poll();
+    hdmirx_init(edid_init());
+    for (;;) {
+        usb_hid_poll();
+        hdmirx_poll();
+    }
 #else
     /* Early GPIO defaults */
     P2_0 = 1;

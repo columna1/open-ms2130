@@ -8,6 +8,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 
 
 def put(addr, data):
@@ -26,6 +27,43 @@ def bridge(addr, data, base, write=False):
     return ";".join(commands) + ";run"
 
 
+def run_simulator(build, cmds, poll):
+    """Feed uCsim one script up to each "run", then wait until it has stopped at usb_hid_poll.
+    It reads ahead while the program runs, so one long script could dump unfinished work."""
+    stopped = re.compile(rb"^Stop at 0x%06x: .*Breakpoint" % poll, re.M)
+    out = bytearray()
+    with tempfile.TemporaryDirectory() as tmp:
+        sim = subprocess.Popen(['s51', '-q', '-b', '-c', '-'], cwd=build, stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        timer = threading.Timer(30, sim.kill)
+        timer.start()
+        try:
+            batch = []
+            for n, cmd in enumerate(cmds):
+                batch.append(cmd)
+                if cmd != 'run' and n + 1 < len(cmds):
+                    continue
+                script = Path(tmp) / f'{n}.sim'
+                script.write_text('\n'.join(batch) + '\n')
+                batch = []
+                sim.stdin.write(f'exec "{script}"\n'.encode())
+                sim.stdin.flush()
+                line = len(out)  # start of the first line not searched yet
+                while cmd == 'run' and not stopped.search(out, line):
+                    line = max(line, out.rfind(b"\n") + 1)
+                    chunk = sim.stdout.read1(65536)
+                    assert chunk, "simulator ended or timed out before returning to polling"
+                    out += chunk
+            sim.stdin.write(b'quit\n')
+            sim.stdin.close()
+            out += sim.stdout.read()
+        finally:
+            timer.cancel()
+            sim.kill()
+            sim.wait()
+    return out.decode()
+
+
 def simulate(build, ss, dead_flash=False):
     symbols = (build / "open_ms2130.map").read_text()
     poll = int(re.search(r"C:\s+([\dA-Fa-f]+)\s+_usb_hid_poll\b", symbols)[1], 16)
@@ -35,7 +73,10 @@ def simulate(build, ss, dead_flash=False):
     after_store = int(store[1], 16) + 2
     # 3xxx = DMA, 4xxx = register responses, 5xxx = register writes.
     cmds = ['file "open_ms2130.ihx"', 'fill xram 0 65535 0',
-            f'set mem xram 0xd156 {7 if ss else 2}', f'break {poll:#x}',
+            f'set mem xram 0xd156 {7 if ss else 2}',
+            # HDMI: receiver clock locked, PHY transactions complete, 5V and a stable clock
+            put(0xd1d6, [7]), put(0xefe3, [0x10]), put(0xe003, [0x0f]), put(0xe09c, [0x55, 0x2b, 3, 0]),
+            f'break {poll:#x}',
             'break sfr w 0xd6', 'commands 2 ' + bridge(0xd5, 0xd1, 0x4000),
             'break sfr w 0xde', 'commands 3 ' + bridge(0xdd, 0xd9, 0x3000),
             'break sfr w 0xdc', 'commands 4 ' + bridge(0xdd, 0xd9, 0x3000, True),
@@ -91,6 +132,8 @@ def simulate(build, ss, dead_flash=False):
 
     report("b5 d1 48")
     control("a1 01 01 03 04 00 09 00")
+    report("a1 04")
+    control("a1 01 01 03 04 00 09 00")
     # Trace SPI bytes after startup. Model a NOR that is always ready.
     cmds.extend(['commands 6 expression /x sfr[0xc9];expression sfr[0xc9]=0x5a;run'])
     report("fe")
@@ -111,12 +154,8 @@ def simulate(build, ss, dead_flash=False):
     control("00 09 01 00 00 00 00 00")
     report("f8 00 55 66 77 88")  # stale continuation must not program flash
     control("21 09 01 03 04 00 09 00", bytes([0xfe]) + bytes(8))  # invalid report ID
-    with tempfile.TemporaryDirectory() as tmp:
-        script = Path(tmp) / 'boot.sim'
-        script.write_text('\n'.join(cmds) + '\n')
-        out = subprocess.run(['s51', '-q', '-b', '-c', '-'], cwd=build,
-                             input=f'exec "{script}"\nquit\n', text=True,
-                             capture_output=True, timeout=15, check=True).stdout
+    cmds.extend(['dx 0xd1c0 0xd1d7', 'dx 0xf900 0xf907', 'dx 0xf060 0xf067', 'dx 0xe000 0xe007'])
+    out = run_simulator(build, cmds, poll)
     stops = re.findall(rf"^Stop at 0x{poll:06x}: .*Breakpoint", out, re.M)
     assert len(stops) == cmds.count('run'), "firmware did not return to polling after each event group"
     # Ignore "set mem" echoes. The dx dumps have exactly one space after
@@ -140,7 +179,7 @@ def simulate(build, ss, dead_flash=False):
     assert rows[0x5700][0][4:] == bytes.fromhex("00 00 00 80")  # DCTL.RUN_STOP
     assert rows[0x3800][0][:4] == bytes.fromhex("00 fb 00 00")  # SETUP buffer
     lengths = [int.from_bytes(row[:4], "little") for row in rows[0x3818]]
-    assert lengths == [18, 76 if ss else 70, 23, 9, 9, 18], lengths
+    assert lengths == [18, 76 if ss else 70, 23, 9, 9, 9, 18], lengths
     responses = [b"".join(rows[addr][i] for addr in range(0x3c00, 0x3c50, 8))[:n]
                  for i, n in enumerate(lengths)]
     # DEPCMDPAR1 and the TRB size/control words for every status-OUT stage.
@@ -149,7 +188,7 @@ def simulate(build, ss, dead_flash=False):
         assert out_cmd[4:] == struct.pack("<I", 0xf820)
         assert in_cmd[4:] == struct.pack("<I", 0xf810)
     assert len(rows[0x3828]) == len(lengths)
-    device, config, hid, reg, flash, reset = responses
+    device, config, hid, reg, info, flash, reset = responses
     assert device == reset and device[8:12] == bytes.fromhex("5f 34 32 21")
     assert device[7] == (9 if ss else 64)
     assert config[2:5] == bytes([len(config), 0, 5])
@@ -161,6 +200,12 @@ def simulate(build, ss, dead_flash=False):
     assert config[70:] == (bytes.fromhex("06 30 00 00 40 00") if ss else b"")
     assert hid[7:9] == bytes([0x85, 1]) and hid[-5:] == bytes.fromhex("95 08 b1 02 c0")
     assert reg[:5] == bytes.fromhex("01 b5 d1 48 64")
+    assert info[:3] == bytes.fromhex("01 a1 04") and info[3] >= 15, info.hex()
+    # HDMI receiver clock, EDID header, DDC handed back with hot-plug high
+    assert rows[0xd1c0][-1] == bytes.fromhex("10 02 00 20 00 02 00 01")
+    assert rows[0xd1c8][-1] == bytes.fromhex("35 55 55 05 00 00 00 00")
+    assert rows[0xf900][-1] == bytes.fromhex("00 ff ff ff ff ff ff 00")
+    assert rows[0xf060][-1][2:4] == bytes([0, 0x0a]) and rows[0xe000][-1][0] == 1
     assert flash[:5] == bytes.fromhex("01 5a 5a 5a 5a")
     trace = bytes(int(x, 16) for x in re.findall(
         rf"^([0-9a-f]+)\n90\nSimulation started, PC=0x{after_store:06x}", out, re.M))

@@ -97,7 +97,7 @@ test-boot: $(B)/open_ms2130.ihx
 # Never reuse a header from an earlier build with a different template.
 $(B)/open_ms2130.bin: FORCE
 flash:
-	$(error The MS2130S build boots once per flash and has no capture. See docs/MS2130S.md)
+	$(error The MS2130S build boots once per flash and has no video capture. See docs/MS2130S.md)
 else
 flash: $(B)/open_ms2130.bin
 	$(MS213X_FLASH) -w $<
@@ -130,19 +130,21 @@ ctl-win-test: tests/ctl_win_test.c tools/open_ms2130_ctl.c | $(B)
 
 # Host-side test of the HDMI OUT hot-plug / EDID code with simulated registers
 TEST_CC = $(CC) -O1 -g -Wall -Wextra -fsanitize=undefined -fsanitize-trap=all -D_FORTIFY_SOURCE=2 -D__xdata= -D__code= '-D__interrupt(n)=' -D__naked= -DBOARD_MS2131 -Isrc
-test: tests/hdmitx_test.c tests/codec_test.c src/hdmitx.c src/hdmitx.h src/codec.c src/codec.h tests/flash_update_test.c src/flash_update.c src/flash_update.h src/spi_flash.c src/spi_flash.h | $(B)
+test: tests/hdmitx_test.c tests/codec_test.c src/hdmitx.c src/hdmitx.h src/codec.c src/codec.h tests/flash_update_test.c src/flash_update.c src/flash_update.h src/spi_flash.c src/spi_flash.h tests/hdmirx_s_test.c src/hdmirx.c src/hdmirx.h src/ms2130_regs.h | $(B)
 	$(PYTHON) -m unittest discover -s tests -p 'test_*.py'
 	$(TEST_CC) tests/hdmitx_test.c -o $(B)/hdmitx_test
 	$(TEST_CC) tests/codec_test.c -o $(B)/codec_test
 	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S tests/flash_update_test.c -o $(B)/flash_update_test
+	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S -Wno-int-to-pointer-cast tests/hdmirx_s_test.c -o $(B)/hdmirx_s_test
 	$(B)/hdmitx_test
 	$(B)/codec_test
 	$(B)/flash_update_test
+	$(B)/hdmirx_s_test
 
 # Leave local research, backups and release artifacts alone.
 GENERATED = *.rel *.asm *.lst *.rst *.sym open_ms2130.ihx open_ms2130.lk open_ms2130.map \
             open_ms2130.mem open_ms2130.bin fw_version.h open-ms2130-ctl open-ms2130-ctl.exe \
-            ctl_win_test.exe hdmitx_test codec_test flash_update_test
+            ctl_win_test.exe hdmitx_test codec_test flash_update_test hdmirx_s_test
 clean:
 	rm -f $(foreach dir,build build-ms2131 build-ms2130s,$(addprefix $(dir)/,$(GENERATED)))
 

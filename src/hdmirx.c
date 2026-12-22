@@ -11,7 +11,9 @@
 #include "codec.h"
 #endif
 
+#ifndef XREG /* tests/hdmirx_s_test.c brings its own */
 #define XREG(addr) (*((volatile __xdata uint8_t *)(addr)))
+#endif
 
 /*
  * Clean open-source 256-byte EDID 1.3 + CEA-861 Extension:
@@ -245,6 +247,36 @@ static void hdmirx_phy_init(void) {
     XREG(0xF061)  = (XREG(0xF061) & (uint8_t)~0x03) | 0x01;
 }
 
+#ifdef BOARD_MS2130S
+/* 1 once a PHY transaction has failed or timed out since the last (re)initialization */
+__xdata uint8_t hdmi_dbg_phy_err;
+
+/* Completion is ISTS bits 30:28 (1 = done), cleared through ICLR. Bounded: a dead PHY must
+ * not keep the CPU away from USB, so later transactions are skipped after a failure. */
+static uint8_t dwc_phy_i2c_op(uint8_t op) {
+    uint16_t polls;
+    uint8_t st = 0u;
+    if (hdmi_dbg_phy_err) return 0u;
+    dwc_hdmi_write32(HDMI_PHY_I2C_OP, (uint32_t)op);
+    for (polls = 0u; polls < 2000u && st == 0u; polls++)
+        st = (uint8_t)(dwc_hdmi_read32(HDMI_ISTS) >> 28) & 7u;
+    dwc_hdmi_write32(HDMI_ICLR, 0x70000000uL);
+    if (st != 1u) hdmi_dbg_phy_err = 1u;
+    return st == 1u;
+}
+
+static uint16_t dwc_phy_i2c_read(uint8_t reg) {
+    dwc_hdmi_write32(HDMI_PHY_I2C_ADDR, (uint32_t)reg);
+    if (!dwc_phy_i2c_op(2u)) return 0u;
+    return (uint16_t)dwc_hdmi_read32(HDMI_PHY_I2C_DATAO);
+}
+
+static void dwc_phy_i2c_write(uint8_t reg, uint16_t val) {
+    dwc_hdmi_write32(HDMI_PHY_I2C_ADDR, (uint32_t)reg);
+    dwc_hdmi_write32(HDMI_PHY_I2C_DATAI, (uint32_t)val);
+    dwc_phy_i2c_op(1u);
+}
+#else
 static uint16_t dwc_phy_i2c_read(uint8_t reg) {
     dwc_hdmi_write32(HDMI_PHY_I2C_ADDR, (uint32_t)reg);
     dwc_hdmi_write32(HDMI_PHY_I2C_OP, 0x00000002uL); /* RD_OPERATION */
@@ -263,6 +295,14 @@ static void dwc_phy_i2c_write(uint8_t reg, uint16_t val) {
     }
 }
 
+#endif
+
+#ifdef BOARD_MS2130S
+static void dwc_phy_i2c_mod(uint8_t reg, uint16_t mask, uint16_t val) {
+    uint16_t cur = dwc_phy_i2c_read(reg);
+    dwc_phy_i2c_write(reg, (uint16_t)((cur & (uint16_t)~mask) | (val & mask)));
+}
+#else
 /* BROKEN (found 2026-12-09): the write after the read never reaches the PHY (regs 0x0D and
  * 0x32/0x52/0x72 still read their reset values, 0x0000 / 0x4440), probably because the read
  * is still running after the 600-NOP wait and the write op is ignored. Plain writes in a row
@@ -274,6 +314,9 @@ static void dwc_phy_i2c_mod(uint8_t reg, uint16_t mask, uint16_t val) {
     dwc_phy_i2c_write(reg, cur);
 }
 
+#endif
+
+#ifndef BOARD_MS2130S
 static void dwc_phy_i2c_write_rst(uint8_t reg, uint16_t val) {
     dwc_hdmi_write32(HDMI_PHY_I2C_CTRL, 0x00000042uL);
     delay_ms_approx(1u);
@@ -336,13 +379,16 @@ static void hdmirx_phy_tmds_lock(uint8_t band) {
     delay_ms_approx(2u);
     dwc_hdmi_write32(HDMI_DMI_DISABLE_IF, HDMI_DMI_RUN);
 }
+#endif
 
 static __xdata uint8_t  hdmi_locked = 0;
 static __xdata uint8_t  hdmi_dc = 0xFFu;      /* PHY colour depth programmed (0 = 8 .. 3 = 16-bit), 0xFF = none */
 static __xdata uint8_t  hdmi_dc_polls = 0;    /* consecutive polls with a different deep-colour mode */
 static __xdata uint16_t hdmi_lock_clk = 0;    /* CKM TMDS rate the PHY was last locked at */
 static __xdata uint8_t  hdmi_clk_polls = 0;   /* consecutive polls with the rate > 1/16 away from it */
+#ifndef BOARD_MS2130S
 static __xdata uint8_t  hdmi_settle_polls = 0; /* > 0: polls until the follow-up relock (see hdmirx_poll) */
+#endif
 #define HDMI_SETTLE_POLLS 25u                 /* ~2.5 s */
 static __xdata uint8_t  hdmi_stable_cnt = 0;
 static __xdata uint8_t  hdmi_unlock_cnt = 0;
@@ -371,6 +417,7 @@ static uint32_t hdmirx_read_frame_ticks(void) {
     return t;
 }
 
+#ifndef BOARD_MS2130S
 static uint32_t u32_abs_diff(uint32_t a, uint32_t b) {
     return (a >= b) ? (a - b) : (b - a);
 }
@@ -413,6 +460,7 @@ static void hdmirx_poll_framerate(uint8_t force) {
         }
     }
 }
+#endif
 
 /*
  * AVI InfoFrame (0xE3A4 = PB1..PB4): colour space Y1:Y0 (PB1 bits 6:5), RGB quantization
@@ -454,9 +502,113 @@ static void hdmirx_update_colorspace(uint8_t force) {
     if (force || cs != hdmi_last_cs || full != hdmi_last_full) {
         hdmi_last_cs = cs;
         hdmi_last_full = full;
+#ifndef BOARD_MS2130S /* the S video path is not ported yet */
         video_set_input_colorspace(cs, full);
+#endif
     }
 }
+
+#ifdef BOARD_MS2130S
+/*
+ * MS2130S receiver setup, in the order of the stock firmware (docs/MS2130S.md). The HDMI
+ * core matches the MS2130 one. The receiver clock is channel 3 of the S clock block
+ * (0xD1C0) instead of the 0xFC00 PLL, 0xE240 bit 17 has to be set, and the core needs a
+ * soft reset (bit 4) after the PHY setup.
+ */
+#define S_RX_CLK(reg) XREG(0xD1C0u + (reg))
+
+__xdata uint8_t hdmi_dbg_rx_clk;   /* 0xD1D6 after setup: 7 = locked */
+
+static void hdmirx_s_clock_init(void) {
+    uint8_t polls;
+
+    XREG(0xF005) |= 0x20;
+    XREG(0xF00E) |= 0x3F;
+    S_RX_CLK(1u) &= (uint8_t)~0x40;
+    S_RX_CLK(0u) |= 0x07;
+    XREG(0xF00E) &= (uint8_t)~0x08;
+    S_RX_CLK(1u) &= (uint8_t)~0x02;
+    S_RX_CLK(8u) = 0x35;
+    S_RX_CLK(9u) = 0x55;
+    S_RX_CLK(10u) = 0x55;
+    S_RX_CLK(11u) = 0x05;
+    S_RX_CLK(7u) |= 0x01;
+    S_RX_CLK(0u) = (S_RX_CLK(0u) & 0x0F) | 0x10;
+    S_RX_CLK(3u) = 0x20;
+    S_RX_CLK(5u) = 0x02;
+    S_RX_CLK(7u) &= (uint8_t)~0x20;
+    S_RX_CLK(15u) = 0x00;
+    S_RX_CLK(0u) &= (uint8_t)~0x07;
+    delay_ms_approx(2u);
+    XREG(0xF00E) |= 0x08;
+    S_RX_CLK(1u) |= 0x02;
+    S_RX_CLK(16u) = 0x01;
+    /* Stock carries on after 100 polls without a lock as well */
+    for (polls = 0u; polls < 100u; polls++) {
+        hdmi_dbg_rx_clk = S_RX_CLK(22u);
+        if ((hdmi_dbg_rx_clk & 0x07u) == 0x07u) break;
+        delay_ms_approx(1u);
+    }
+}
+
+static void hdmirx_s_set_channels(uint16_t v) {
+    dwc_phy_i2c_write(0x31u, v);
+    dwc_phy_i2c_write(0x51u, v);
+    dwc_phy_i2c_write(0x71u, v);
+}
+
+static void hdmirx_s_core_init(void) {
+    hdmi_dbg_phy_err = 0u;
+    hdmirx_s_clock_init();
+
+    dwc_hdmi_write32(HDMI_CORE_SW_RST, 1uL);
+    hdmirx_phy_init();
+    dwc_hdmi_write32(HDMI_MODE_RECOVER, 0x0112FFF0uL);
+    dwc_hdmi_write32(HDMI_CKM_EVLTM, 0xFFFF0800uL);
+    dwc_hdmi_write32(HDMI_SYNC_CTRL, 0x30150020uL);
+    dwc_hdmi_write32(HDMI_ERROR_PROTECT, 0x00003F18uL);
+    dwc_hdmi_mod32(HDMI_VM_CFG_CH2, 0xFF000000uL, 0x11000000uL);
+    dwc_hdmi_write32(HDMI_PDEC_CTRL, 0x0000223AuL);
+    dwc_hdmi_write32(HDMI_PDEC_ASP_CTRL, 0x00000A92uL);
+    dwc_hdmi_mod32(HDMI_AUD_FIFO_CTRL, 0x00020000uL, 0x00020000uL);
+    dwc_hdmi_mod32(HDMI_MD_HCTRL1, 0x0000001CuL, 0x00000014uL);
+    dwc_hdmi_mod32(HDMI_AUD_SAO_CTRL, 0x00000060uL, 0x00000000uL);
+    dwc_hdmi_mod32(HDMI_AUD_MUTE_CTRL, HDMI_AUD_MUTE_MASK, 0x00000000uL);
+    dwc_hdmi_mod32(HDMI_CKM_F, 0x0000003CuL, 0x00000008uL);
+    dwc_hdmi_mod32(HDMI_MD_VCTRL, 0x00000FFFuL, 0x00000FFFuL);
+    dwc_hdmi_mod32(HDMI_DMI_SW_RST, 0x00000001uL, 0x00000001uL);
+    dwc_hdmi_mod32(HDMI_DMI_DISABLE_IF, 0x00005F10uL, 0x00004F10uL);
+    XREG(0xF060) |= 0x03;
+    XREG(0xF065) |= 0x08;
+
+    dwc_hdmi_write32(0xE2E0u, 0x0018001AuL); /* PHY I2C timing for the 24 MHz reference */
+    dwc_hdmi_write32(HDMI_PHY_I2C_CTRL, 0x00000052uL);
+    delay_ms_approx(2u);
+    dwc_phy_i2c_mod(0x0Du, 0x0002u, 0x0002u);
+    dwc_phy_i2c_write(0x02u, 0x2260u);
+    dwc_phy_i2c_write(0x27u, 0x1394u);
+    dwc_phy_i2c_write(0x28u, 0x24DAu);
+    dwc_phy_i2c_write(0x29u, 0x1291u);
+    dwc_phy_i2c_write(0x2Au, 0x324Au);
+    dwc_phy_i2c_write(0x2Bu, 0x0002u);
+    dwc_phy_i2c_write(0x2Cu, 0x0100u);
+    dwc_phy_i2c_write(0x2Du, 0x0000u);
+    dwc_phy_i2c_write(0x08u, 0x0020u);
+    dwc_phy_i2c_mod(0x32u, 0x0007u, 0x0004u);
+    dwc_phy_i2c_mod(0x52u, 0x0007u, 0x0004u);
+    dwc_phy_i2c_mod(0x72u, 0x0007u, 0x0004u);
+    dwc_hdmi_write32(HDMI_PHY_I2C_CTRL, 0x00000050uL);
+    hdmirx_s_set_channels(0x111Fu);
+    dwc_hdmi_write32(HDMI_PHY_FS_HCNT, 0uL);
+    dwc_hdmi_mod32(HDMI_VIDEO_CTRL, HDMI_VIDEO_MUTE_MASK, HDMI_VIDEO_AVMUTE);
+    dwc_hdmi_write32(HDMI_CORE_SW_RST, 0x10uL);
+
+    XREG(0xF015) &= (uint8_t)~0x01;
+    XREG(0xF014) = 0x33;
+    XREG(0xF003) |= 0x40;
+    XREG(0xF00B) |= 0x40;
+}
+#endif
 
 void hdmirx_init(const __xdata uint8_t *edid) {
     hdmi_locked = 0u;
@@ -474,6 +626,9 @@ void hdmirx_init(const __xdata uint8_t *edid) {
     hdmi_cand_ticks = 0uL;
     hdmi_ticks_stable = 0u;
 
+#ifdef BOARD_MS2130S
+    hdmirx_s_core_init();
+#else
     /* 1. Enable HDMI RX clocks & DDC wrapper */
     hdmirx_phy_init();
     XREG(0xF060) |= 0x03;
@@ -510,6 +665,7 @@ void hdmirx_init(const __xdata uint8_t *edid) {
     dwc_phy_i2c_write(0x2Cu, 0x0100u);
     dwc_phy_i2c_write(0x2Du, 0x0000u);
     dwc_hdmi_write32(HDMI_PHY_I2C_CTRL, 0x00000040uL);
+#endif
 
     /* 4. Upload the EDID (saved custom one or built-in) and assert HPD high so source transmits */
     hdmirx_set_hpd(0u);
@@ -608,6 +764,174 @@ static uint8_t hdmirx_clk_moved(uint16_t clk_rate) {
     return (++hdmi_clk_polls >= 2u) ? 1u : 0u;
 }
 
+#ifdef BOARD_MS2130S
+#define S_RX_WAIT   0u   /* no usable TMDS clock */
+#define S_RX_TIMING 1u   /* link programmed, waiting for the mode detector */
+#define S_RX_READY  2u   /* locked */
+#define S_READY_POLLS   2u   /* same size this many polls in a row */
+#define S_TIMING_POLLS 10u   /* ~1 s without timing or with link errors: next equalizer setting */
+#define S_MD_READY 0x00001107uL
+
+__xdata uint8_t  hdmi_dbg_rx_state;     /* S_RX_* */
+__xdata uint8_t  hdmi_dbg_acquires;     /* link setups since boot */
+__xdata uint8_t  hdmi_dbg_eq;           /* index into the equalizer settings */
+__xdata uint16_t hdmi_dbg_link_err[3];  /* character errors per lane in the last poll, 0xFFFF = no data */
+static __xdata uint8_t hdmi_s_bad;      /* polls in a row without timing / with link errors */
+static __xdata uint8_t hdmi_s_tries;    /* equalizer settings tried on this signal */
+
+/* 0x111F is stock's default and had no errors from 640x480p60 to 2160p30 */
+static const __code uint16_t s_eq[3] = { 0x111Fu, 0x211Fu, 0x001Fu };
+
+/* Restart the decoder and its error counters. Toggle only the reset bit: on the S 0xE800
+ * bit 4 enables the counters, and writing the MS2130's HDMI_DMI_RUN cleared it. */
+static void hdmirx_s_decoder_reset(void) {
+    dwc_hdmi_mod32(HDMI_DMI_DISABLE_IF, 0x00008000uL, 0x00008000uL);
+    dwc_hdmi_mod32(HDMI_DMI_DISABLE_IF, 0x00008000uL, 0uL);
+}
+
+static void hdmirx_s_acquire(uint16_t clk_rate) {
+    /* PHY channel setup differs above 200 MHz TMDS */
+    uint16_t v = (clk_rate > 34125u) ? 0x4445u : 0x4444u;
+
+    hdmi_dbg_phy_err = 0u;
+    dwc_hdmi_mod32(HDMI_MISC_CTRL, 0x00000002uL, 0uL);
+    dwc_hdmi_write32(HDMI_CORE_SW_RST, 0x100uL);
+    dwc_phy_i2c_write(0x32u, v);
+    dwc_phy_i2c_write(0x52u, v);
+    dwc_phy_i2c_write(0x72u, v);
+    hdmirx_s_set_channels(s_eq[hdmi_dbg_eq]);
+    dwc_hdmi_write32(HDMI_PHY_FS_HCNT, 0uL);
+    hdmirx_dc_apply();
+    dwc_hdmi_mod32(HDMI_VIDEO_CTRL, HDMI_VIDEO_MUTE_MASK, HDMI_VIDEO_UNMUTE);
+    hdmirx_s_decoder_reset();
+
+    hdmi_lock_clk = clk_rate;
+    hdmi_clk_polls = 0u;
+    hdmi_locked = 0u;
+    hdmi_stable_cnt = 0u;
+    hdmi_s_bad = 0u;
+    hdmi_last_w = 0u;
+    hdmi_last_h = 0u;
+    hdmi_dbg_rx_state = S_RX_TIMING;
+    hdmi_dbg_acquires++;
+}
+
+/* Signal lost: hold the video output and put the PHY back to its idle setup */
+static void hdmirx_s_stop(void) {
+    hdmi_dbg_phy_err = 0u;
+    dwc_hdmi_mod32(HDMI_VIDEO_CTRL, HDMI_VIDEO_MUTE_MASK, HDMI_VIDEO_AVMUTE);
+    dwc_hdmi_write32(HDMI_CORE_SW_RST, 4uL);
+    dwc_phy_i2c_write(0x03u, 0x0100u);
+    dwc_hdmi_write32(HDMI_PHY_I2C_CTRL, 0x00000052uL);
+    dwc_hdmi_write32(HDMI_PHY_I2C_CTRL, 0x00000050uL);
+    hdmirx_s_set_channels(0x111Fu);
+    dwc_hdmi_write32(HDMI_PHY_FS_HCNT, 0uL);
+
+    hdmi_dbg_rx_state = S_RX_WAIT;
+    hdmi_dbg_eq = 0u;
+    hdmi_s_tries = 0u;
+    hdmi_locked = 0u;
+    hdmi_stable_cnt = 0u;
+    hdmi_unlock_cnt = 0u;
+    hdmi_dc = 0xFFu;
+    hdmi_last_cs = HDMI_CS_RGB;
+    hdmi_last_full = 0u;
+}
+
+/* Character error counters (bit 15 = valid), restarted after errors like stock does */
+static uint8_t hdmirx_s_link_errors(void) {
+    static __xdata uint32_t w;
+    uint8_t i, bad = 0u;
+    hdmi_dbg_link_err[0] = (uint16_t)(dwc_hdmi_read32(0xE824u) >> 16);
+    w = dwc_hdmi_read32(0xE828u);
+    hdmi_dbg_link_err[1] = (uint16_t)w;
+    hdmi_dbg_link_err[2] = (uint16_t)(w >> 16);
+    for (i = 0u; i < 3u; i++) {
+        if (hdmi_dbg_link_err[i] & 0x8000u) hdmi_dbg_link_err[i] &= 0x7FFFu;
+        else hdmi_dbg_link_err[i] = 0xFFFFu;
+        if (hdmi_dbg_link_err[i] != 0u) bad = 1u;
+    }
+    if (bad) hdmirx_s_decoder_reset();
+    return bad;
+}
+
+void hdmirx_poll(void) {
+    static __xdata uint32_t v;
+    uint16_t clk_rate, w, h;
+    uint8_t ready, errors;
+
+    /* ~10 Hz, by loop count or USB frame time (as on the MS2130 below) */
+    if (++hdmi_poll_div < 4000u) {
+        if ((hdmi_poll_div & 63u) != 0u) return;
+        if ((uint16_t)(((uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3) - hdmi_poll_uf) & 0x3FFFu) < 800u) return;
+    }
+    hdmi_poll_div = 0u;
+    hdmi_poll_uf = (uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3);
+
+    hdmirx_hpd_poll();
+
+    v = dwc_hdmi_read32(HDMI_SETUP_CTRL);
+    hdmi_has_5v = ((uint8_t)(v >> 24) & 0x0Fu) ? 1u : 0u;
+    v = dwc_hdmi_read32(HDMI_CKM_RESULT);
+    hdmi_clk_stable = (uint8_t)(v >> 17) & 1u;
+    clk_rate = (uint16_t)v;
+    hdmi_clk_rate = clk_rate;
+
+    if (!hdmi_has_5v || !hdmi_clk_stable || clk_rate <= 800u) {
+        hdmi_stable_cnt = 0u;
+        hdmi_locked = 0u;    /* the timing registers keep the old mode */
+        if (hdmi_dbg_rx_state != S_RX_WAIT && ++hdmi_unlock_cnt >= 2u) hdmirx_s_stop();
+        return;
+    }
+    hdmi_unlock_cnt = 0u;
+
+    if (hdmi_dbg_rx_state == S_RX_WAIT) {
+        if (++hdmi_stable_cnt >= 2u) hdmirx_s_acquire(clk_rate);
+        return;
+    }
+    if (hdmirx_clk_moved(clk_rate)
+        || (hdmirx_read_dc() != hdmi_dc ? ++hdmi_dc_polls : (hdmi_dc_polls = 0u)) >= 2u) {
+        hdmi_dbg_eq = 0u;
+        hdmi_s_tries = 0u;
+        hdmirx_s_acquire(clk_rate);
+        return;
+    }
+
+    ready = ((dwc_hdmi_read32(HDMI_MD_STS) & S_MD_READY) == S_MD_READY) ? 1u : 0u;
+    errors = hdmirx_s_link_errors();
+    hdmirx_get_raw_size(&w, &h);
+    if (!ready || w < 50u || h < 50u) {
+        hdmi_locked = 0u;
+        hdmi_stable_cnt = 0u;
+        hdmi_dbg_rx_state = S_RX_TIMING;
+    } else {
+        if (w != hdmi_last_w || h != hdmi_last_h) {
+            hdmi_last_w = w;
+            hdmi_last_h = h;
+            hdmi_stable_cnt = 0u;
+            hdmi_locked = 0u;
+            hdmi_dbg_rx_state = S_RX_TIMING;
+        }
+        if (hdmi_stable_cnt < S_READY_POLLS && ++hdmi_stable_cnt == S_READY_POLLS) {
+            hdmi_dbg_rx_state = S_RX_READY;
+            hdmi_locked = 1u;
+        }
+        if (hdmi_locked) hdmirx_update_colorspace(0u);
+    }
+
+    /* Try each equalizer setting once per signal, then stay on the default */
+    if (ready && !errors) {
+        hdmi_s_bad = 0u;
+    } else if (++hdmi_s_bad >= S_TIMING_POLLS) {
+        hdmi_s_bad = 0u;
+        if (hdmi_s_tries < 3u) {
+            hdmi_s_tries++;
+            hdmi_dbg_eq = (hdmi_s_tries < 3u) ? hdmi_s_tries : 0u;
+            hdmirx_s_acquire(clk_rate);
+        }
+    }
+}
+#else
 void hdmirx_poll(void) {
     uint32_t ckm;
     uint16_t clk_rate;
@@ -784,6 +1108,7 @@ void hdmirx_poll(void) {
         }
     }
 }
+#endif
 
 uint8_t hdmirx_is_locked(void) {
     return hdmi_locked;
