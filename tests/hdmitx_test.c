@@ -51,8 +51,8 @@ uint16_t hdmirx_get_clk_raw(void) { return clk_now; }
 
 /* --- the simulated monitor, PHY and packet memory --- */
 static uint16_t phy[256];
-static uint8_t packet[3][32], fifo[64];   /* AVI, audio, DRM */
-static int fifo_n, phy_dead, phy_on_writes, drm_sends;
+static uint8_t packet[4][32], fifo[64];   /* AVI, audio, DRM, vendor (VSIF) */
+static int fifo_n, phy_dead, phy_on_writes, drm_sends, vsif_sends;
 static unsigned last_addr;
 
 static uint8_t monitor[256];
@@ -64,8 +64,9 @@ static void hardware(void) {
     if (last_addr == TX_PACKET_DATA && fifo_n < 64) fifo[fifo_n++] = regs[TX_PACKET_DATA];
     if (last_addr == TX_PACKET) fifo_n = 0;
     if (last_addr == TX_PACKET_DATA && fifo_n == regs[TX_PACKET + 2] + 1) {
-        uint8_t type = regs[TX_PACKET + 1], *p = packet[type == 0x84 ? 1 : type == 0x87 ? 2 : 0];
+        uint8_t type = regs[TX_PACKET + 1], *p = packet[type == 0x84 ? 1 : type == 0x87 ? 2 : type == 0x81 ? 3 : 0];
         drm_sends += type == 0x87;
+        vsif_sends += type == 0x81;
         memcpy(p, &regs[TX_PACKET], 3); memcpy(p + 3, fifo, (size_t)fifo_n);
     }
     last_addr = 0;
@@ -106,8 +107,9 @@ static void reset(void) {
     nack = dead = flip = bursts = applies = 0;
     live_src = EDID_SRC_BUILTIN;
     tx_crc = 0;
-    locked = cs_now = 0; bpc_now = 8; clk_now = 0; phy_dead = phy_on_writes = fifo_n = drm_sends = 0; last_addr = 0;
+    locked = cs_now = 0; bpc_now = 8; clk_now = 0; phy_dead = phy_on_writes = fifo_n = drm_sends = vsif_sends = 0; last_addr = 0;
     tx_hdr = 0; tx_stale = 0; tx_held = 0; rx_drm_left = 0; memset(tx_drm, 0, sizeof tx_drm);
+    rx_vsif_left = 0; memset(tx_vsif, 0, sizeof tx_vsif);
     memset(phy, 0, sizeof phy); memset(packet, 0, sizeof packet);
     hdmitx_init();
     plug(0);
@@ -503,6 +505,58 @@ static void test_drm_mode_change(void) {
     for (int i = 0; i < 12; i++) { run(1); CHECK(!drm_out() && drm_sends == 2); }
 }
 
+/* TEST (LLDV): a VSIF from the source (OUI and PB4.. in hex), with length and checksum, "received" set */
+static void vsif_source(const char *oui, int len, const char *pb) {
+    uint8_t o[3] = {0}, b[24] = {0}, s;
+    put(o, oui); put(b, pb);
+    memcpy(&regs[RX_VSI_HB], o, 3); regs[RX_VSI_HB + 4] = (uint8_t)len;
+    memcpy(&regs[RX_VSI_PB], b, 24);
+    s = (uint8_t)(0x81 + 1 + len + o[0] + o[1] + o[2]);
+    for (int i = 0; i < len - 3 && i < 24; i++) s = (uint8_t)(s + b[i]);
+    regs[RX_VSI_HB + 3] = (uint8_t)-s;
+    regs[RX_PKT_STS + 1] |= 0x80;
+}
+
+#define DOLBY "46 d0 00"
+#define LLDV "03 8f 2a 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5a" /* low latency + metadata */
+static void dv_source(void) { vsif_source(DOLBY, 27, LLDV); }
+static void hf_source(void) { vsif_source("d8 5d c4", 5, "01 02"); }                /* HDMI Forum (ALLM) */
+static int vsif_out(void) { return (regs[0xFB0F] & 1) != 0; }
+static int vsif_is_rx(void) {
+    int len = regs[RX_VSI_HB + 4] & 31;
+    return packet[3][0] == 1 && packet[3][1] == 0x81 && packet[3][2] == len && packet[3][3] == regs[RX_VSI_HB + 3]
+        && !memcmp(&packet[3][4], &regs[RX_VSI_HB], 3) && !memcmp(&packet[3][7], &regs[RX_VSI_PB], (size_t)(len - 3));
+}
+
+/* The source's Dolby Vision VSIF goes out while it keeps coming, and stops when it stops */
+static void test_vsif(void) {
+    reset(); make_monitor(); plug(1); source(RAW(248875), AVI_1440P60); run(8);
+    CHECK(hdmitx_dbg_out == OUT_ON && !vsif_out() && vsif_sends == 0);
+    dv_source(); run(1);
+    CHECK(vsif_out() && vsif_is_rx() && vsif_sends == 1 && (regs[0xFB0E] & 0x60) == 0x60);
+    CHECK(!(regs[RX_PKT_STS + 1] & 0x80) && !drm_out());                  /* "received" cleared, no DRM */
+    for (int i = 0; i < 20; i++) { regs[RX_PKT_STS + 1] |= 0x80; run(1); CHECK(vsif_out()); }
+    CHECK(vsif_sends == 1);                                                /* the same one: sent once */
+    regs[RX_VSI_PB + 2] ^= 0x10; regs[RX_PKT_STS + 1] |= 0x80; run(1);     /* bad checksum: keep the last */
+    CHECK(vsif_out() && vsif_sends == 1 && packet[3][7 + 2] != regs[RX_VSI_PB + 2]);
+    for (int i = 0; i < 5; i++) { hf_source(); run(1); CHECK(vsif_out() && vsif_sends == 1); } /* other VSIF in the slot */
+    hf_source(); run(1); CHECK(!vsif_out());                               /* no Dolby one for ~0.6 s: off */
+    dv_source(); run(1); CHECK(vsif_out() && vsif_is_rx() && vsif_sends == 2);
+    run(5); CHECK(vsif_out());                                             /* the source stopped... */
+    run(1); CHECK(!vsif_out());                                            /* ...~0.6 s later it's off */
+    run(10); CHECK(!vsif_out() && vsif_sends == 2);                        /* the stale copy stays unsent */
+    vsif_source(DOLBY, 31, LLDV); run(3); CHECK(!vsif_out() && vsif_sends == 2); /* length past PB27: ignored */
+    dv_source(); drm_source(DRM_PQ); run(1);                               /* both at once, each cleared once */
+    CHECK(vsif_out() && drm_out() && vsif_sends == 3 && drm_sends == 1 && !(regs[RX_PKT_STS + 1] & 0x80)
+          && !(regs[RX_PKT_STS + 3] & 0x40));
+    source(RAW(148500), "00", "00"); run(1); dv_source(); run(3);          /* DVI output: no InfoFrames */
+    CHECK(hdmitx_dbg_out == OUT_ON && (regs[0xFB03] & 1) && !vsif_out());
+    source(RAW(248875), AVI_1440P60); run(1); dv_source();
+    for (int i = 0; i < 3; i++) { regs[RX_PKT_STS + 1] |= 0x80; run(1); } /* the output restarts, the source keeps sending */
+    CHECK(hdmitx_dbg_out == OUT_ON && vsif_out() && vsif_is_rx() && vsif_sends == 4);
+    dv_source(); locked = 0; run(1); CHECK(is_off() && !vsif_out());       /* input lost */
+}
+
 static void show(const char *name, const uint8_t *e) {
     printf("%s: CTA flags %02x\n  DTDs (10 kHz):", name, e[131]);
     for (int i = 54; i < 126; i += 18) if (e[i] | e[i + 1]) printf(" %d", e[i] | e[i + 1] << 8);
@@ -528,7 +582,7 @@ int main(int argc, char **argv) {
     }
     test_forward(); test_bad_links(); test_replug(); test_simple_monitors(); test_audio_block(); test_random(); test_output();
     test_output_changes();
-    test_hdr_edid(); test_dv_edid(); test_hdr_off_sticks(); test_drm(); test_drm_mode_change();
+    test_hdr_edid(); test_dv_edid(); test_hdr_off_sticks(); test_drm(); test_drm_mode_change(); test_vsif();
     printf("hdmitx: all tests passed\n");
     return 0;
 }

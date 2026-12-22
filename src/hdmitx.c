@@ -51,6 +51,17 @@
 #define DRM_LEN         26u
 #define DRM_TICKS       6u      /* ~0.6 s without one = the source stopped sending HDR */
 
+/* TEST (LLDV): the Dolby Vision VSIF (CTA-861 type 0x81, OUI 00-D0-46), passed on like the DRM
+ * InfoFrame. Receiver side as EvoSems measured it on an MS2130S (#32): the OUI (PB1..PB3), the
+ * checksum (PB0) and the length (bits 4:0) at 0xE3E0, PB4.. from 0xE368, RX_PKT_STS bit 15 set
+ * while fresh ones arrive; the registers keep the last one after the source stops. Transmitter
+ * side from libre213x's notes: a vendor InfoFrame goes through the same packet window, enabled by
+ * 0xFB0F bit 0. Whether the MS2131 sends a Dolby one through it is what the test is for. */
+#define RX_VSI_HB       0xE3E0u /* OUI, checksum, length */
+#define RX_VSI_PB       0xE368u /* PB4 .. PB27 */
+#define TX_VSIF_EN      0xFB0Fu /* bit 0 */
+#define VSIF_MAX        27u
+
 #define HPD_TICKS       3u      /* ~0.3 s stable before a plug or unplug counts */
 #define RETRY_TICKS     5u      /* ~0.5 s: some monitors answer late after a hot-plug */
 #define READ_TRIES      6u
@@ -95,6 +106,8 @@ static __xdata uint8_t  tx_stale;    /* the EDID passed on was made with the oth
 static __xdata uint8_t  tx_held;     /* hdmitx_edid holds the monitor's EDID, limited */
 static __xdata uint8_t  tx_drm[DRM_LEN + 1u]; /* PB0..PB26 of the last DRM InfoFrame read */
 static __xdata uint8_t  rx_drm_left; /* ticks the last DRM InfoFrame still counts */
+static __xdata uint8_t  tx_vsif[VSIF_MAX + 1u]; /* PB0..PB27 of the last Dolby VSIF read */
+static __xdata uint8_t  rx_vsif_left;
 
 /*
  * Register sequences. From the order and the values the
@@ -125,6 +138,7 @@ static const __code regop_t init_table[] = {
 
 static const __code regop_t off_table[] = {
     REG_CLR(TX_PACKET_EN,      0x64),
+    REG_CLR(TX_VSIF_EN,        0x01),
     REG_CLR(0xFD00,            0x05), /* output off */
     REG_CLR(0xFD01,            0x03), /* hold in reset */
     REG_MOD(TX_PHY_CONF,       0x0B, 0x01), /* PHY power-down */
@@ -283,15 +297,20 @@ static void out_tick(void) {
  * read whose checksum fails is skipped, and the last good one stays on. One received before the
  * output (re)started doesn't count: a source may have gone to SDR with the mode change.
  */
+/* 1 = a packet of this kind came in since the last look (RX_PKT_STS byte i, bit); clears it */
+static uint8_t rx_fresh(uint8_t i, uint8_t bit) {
+    uint8_t k;
+
+    (void)XREG(RX_PKT_STS);                       /* byte 0 latches the word */
+    if (!(XREG(RX_PKT_STS + i) & bit)) return 0u;
+    for (k = 0u; k < 4u; k++) XREG(RX_PKT_CLR + k) = (k == i) ? bit : 0u; /* the last byte writes the word */
+    return 1u;
+}
+
 static void drm_tick(void) {
     uint8_t i, v, sum, changed;
 
-    (void)XREG(RX_PKT_STS);                       /* byte 0 latches the word */
-    if (XREG(RX_PKT_STS + 3u) & 0x40u) {
-        XREG(RX_PKT_CLR) = 0u;
-        XREG(RX_PKT_CLR + 1u) = 0u;
-        XREG(RX_PKT_CLR + 2u) = 0u;
-        XREG(RX_PKT_CLR + 3u) = 0x40u;            /* the last byte writes the word */
+    if (rx_fresh(3u, 0x40u)) {
         rx_drm_left = DRM_TICKS;
     } else if (rx_drm_left != 0u) {
         rx_drm_left--;
@@ -314,6 +333,42 @@ static void drm_tick(void) {
     packet_begin(TX_PACKET_DRM, 0x87, 1u, DRM_LEN);
     for (i = 0u; i <= DRM_LEN; i++) XREG(TX_PACKET_DATA) = tx_drm[i];
     XREG(TX_PACKET_EN) |= TX_PACKET_DRM;
+}
+
+/* TEST (LLDV): the same for a Dolby Vision VSIF. Only a fresh Dolby one keeps it going: the
+ * receiver has one VSIF slot, so another vendor's (HDMI 1.4, HDMI Forum) can be in it for a while,
+ * and then the last Dolby one stays on. */
+static void vsif_tick(void) {
+    uint8_t i, v, sum, changed, len = XREG(RX_VSI_HB + 4u) & 0x1Fu;
+    uint8_t dolby = (len >= 4u && len <= VSIF_MAX && XREG(RX_VSI_HB) == 0x46u && XREG(RX_VSI_HB + 1u) == 0xD0u
+                     && XREG(RX_VSI_HB + 2u) == 0x00u) ? 1u : 0u;
+
+    if (rx_fresh(1u, 0x80u) && dolby) {
+        rx_vsif_left = DRM_TICKS;
+    } else if (rx_vsif_left != 0u) {
+        rx_vsif_left--;
+    }
+    if (hdmitx_dbg_out != OUT_ON) rx_vsif_left = 0u;
+    if (rx_vsif_left == 0u || (XREG(0xFB03) & 0x01)) {
+        XREG(TX_VSIF_EN) &= (uint8_t)~0x01u;      /* none, or a DVI output */
+        return;
+    }
+    if (!dolby) return;
+    sum = (uint8_t)(0x81u + 1u + len);
+    changed = (XREG(TX_VSIF_EN) & 0x01u) ? 0u : 1u;
+    for (i = 0u; i <= len; i++) {
+        v = (i == 0u) ? XREG(RX_VSI_HB + 3u) : (i < 4u) ? XREG(RX_VSI_HB + i - 1u) : XREG(RX_VSI_PB + i - 4u);
+        sum = (uint8_t)(sum + v);
+        if (v != tx_vsif[i]) changed = 1u;
+        tx_vsif[i] = v;
+    }
+    if (sum != 0u || !changed) return;
+    XREG(TX_VSIF_EN) &= (uint8_t)~0x01u;
+    XREG(TX_PACKET) = 1u;
+    XREG(TX_PACKET + 1u) = 0x81u;
+    XREG(TX_PACKET + 2u) = len;
+    for (i = 0u; i <= len; i++) XREG(TX_PACKET_DATA) = tx_vsif[i];
+    XREG(TX_VSIF_EN) |= 0x01u;
 }
 
 void hdmitx_init(void) {
@@ -404,6 +459,7 @@ void hdmitx_tick(void) {
     }
     out_tick();
     drm_tick();
+    vsif_tick();
 }
 
 static uint8_t checksums_ok(void) {
@@ -482,7 +538,7 @@ static uint8_t vic_too_fast(uint8_t v) {
  *     (washed out), so it's off by default and dropped as stock does. HDR10+ blocks are always
  *     dropped.
  *   - TEST (LLDV): the Dolby Vision block goes through with hdr on too, so a source can pick
- *     low-latency Dolby Vision. The output doesn't forward the Dolby InfoFrame yet.
+ *     low-latency Dolby Vision, and the output passes the Dolby InfoFrame on (vsif_tick()).
  */
 static uint8_t limit_block(uint8_t r, uint8_t n) {
     uint8_t tag = hdmitx_edid[r] >> 5;
