@@ -97,6 +97,14 @@ void main(void) {
     /* Must run first: initialize XISEG (see xinit_fixup) */
     xinit_fixup();
 
+#ifdef BOARD_MS2130S
+    /* USB recovery only. Leave the capture pipeline and HDMI pins alone
+       until their clock and packetizer maps have been ported. */
+    spi_flash_init();
+    settings_init();
+    usb_hid_init();
+    for (;;) usb_hid_poll();
+#else
     /* Early GPIO defaults */
     P2_0 = 1;
     P3_0 = 0;
@@ -140,4 +148,5 @@ void main(void) {
         nosig_poll();
         video_genlock_poll();
     }
+#endif
 }

@@ -250,6 +250,24 @@ void uvc_put_config(void) {
     uint8_t ss = usb_hid_is_superspeed();
     ep0_put(9u);
     ep0_put(0x02u);
+#ifdef BOARD_MS2130S
+    /* ms213x_flash addresses interface 4. Reserve 0..3 as endpoint-free
+       vendor interfaces so no capture driver starts the unported engines. */
+    ep0_put16(ss ? 76u : 70u);
+    ep0_put_bytes(cfg_head, sizeof(cfg_head));
+    ep0_put(ss ? 62u : 250u);
+    for (uint8_t i = 0; i < 4u; i++) {
+        ep0_put(9u);
+        ep0_put(4u);
+        ep0_put(i);
+        ep0_put16(0u);
+        ep0_put(0xFFu);
+        ep0_put16(0u);
+        ep0_put(0u);
+    }
+    /* Skip the 7-byte audio class endpoint preceding HID in cfg_hid. */
+    ep0_put_bytes(cfg_hid + 7, sizeof(cfg_hid) - 7);
+#else
     ep0_put16(ss ? UVC_CFG_SS_LEN : UVC_CFG_HS_LEN);
     ep0_put_bytes(cfg_head, sizeof(cfg_head));
     ep0_put(ss ? 62u : 250u);                        /* 496 mA @ 8 mA, 500 mA @ 2 mA */
@@ -270,6 +288,7 @@ void uvc_put_config(void) {
     ep0_put_bytes(cfg_uac, sizeof(cfg_uac));
     if (ss) ep0_put_bytes(cfg_comp_82, sizeof(cfg_comp_82));
     ep0_put_bytes(cfg_hid, sizeof(cfg_hid));
+#endif
     if (ss) ep0_put_bytes(cfg_comp_84, sizeof(cfg_comp_84));
 }
 

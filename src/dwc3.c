@@ -437,6 +437,48 @@ static void delay_short(uint16_t loops) {
     }
 }
 
+#ifdef BOARD_MS2130S
+#define S_REG(addr) (*((volatile __xdata uint8_t *)(addr)))
+
+/* The S clock generator has a 0x40-byte stride. See docs/MS2130S.md
+ * for the stock channel 1 trace and the assumed 24 MHz reference. */
+static void ms2130s_usb_clock_init(void) {
+    S_REG(0xF003) |= 0xFCu;
+    S_REG(0xF004) |= 0x6Fu;
+    REG_CLK_USB1 |= 0xFCu;
+    S_REG(0xF00C) |= 0x7Bu;
+    S_REG(0xF050) &= 0xFEu;
+
+    S_REG(0xD141) &= 0xBFu;
+    S_REG(0xD140) |= 7u;
+    REG_PLL_GATE &= 0xFDu;
+    S_REG(0xD141) &= 0xFDu;
+
+    S_REG(0xD148) = 100u;
+    S_REG(0xD149) = 0u;
+    S_REG(0xD14A) = 0u;
+    S_REG(0xD14B) = 0u;
+    S_REG(0xD147) &= 0xFEu;
+    S_REG(0xD140) = (S_REG(0xD140) & 0x0Fu) | 0x20u;
+    S_REG(0xD143) = 0x20u;
+    S_REG(0xD145) = 3u;
+    S_REG(0xD147) &= 0xDFu;
+    S_REG(0xD14F) = 0u;
+
+    S_REG(0xD140) &= 0xF8u;
+    delay_short(200u);
+    REG_PLL_GATE |= 2u;
+    S_REG(0xD141) |= 2u;
+    S_REG(0xD150) = 1u;
+    /* The stock loop is bounded. On a live link we also saw 2 and 3. */
+    for (uint8_t n = 0; n < 100u; n++) {
+        if ((S_REG(0xD156) & 7u) == 7u) break;
+        delay_short(200u);
+    }
+    REG_CLK_USB0 &= 0xBFu;
+    REG_CLK_USB1 |= 3u;
+}
+#else
 static void ms2130_usb_pll1_init(void) {
     /*
      * Bring up PLL #1 (250 MHz USB3 clock, base 0xD110).
@@ -485,9 +527,16 @@ static void ms2130_dwc3_sram_init(void) {
     }
 }
 
+#endif
+
 void dwc3_core_init(void) {
     uint32_t r;
 
+#ifdef BOARD_MS2130S
+retry_reset:
+    ms2130s_usb_clock_init();
+    S_REG(0xF73D) |= 3u; /* stock 0x5BDA, before the PHY writes */
+#else
     /* 1. Power up & lock USB3 250 MHz PLL1, enable USB3 clocks & PHY wrappers */
     ms2130_usb_pll1_init();
     REG_CLK_SYS0 &= (uint8_t)~0x04;
@@ -495,6 +544,7 @@ void dwc3_core_init(void) {
     REG_CLK_USB1 |= 0x03;
 
     ms2130_dwc3_sram_init();
+#endif
 
     REG_USBPHY_09 = 0x02;
     REG_USBPHY_21 = 0x03;
@@ -502,8 +552,16 @@ void dwc3_core_init(void) {
     /* 2. Device Core Soft Reset (DCTL.CSFTRST) */
     r = dwc3_reg_read(DWC3_DCTL);
     dwc3_reg_write(DWC3_DCTL, r | DWC3_DCTL_CSFTRST);
+#ifdef BOARD_MS2130S
+    /* Retry clock and core setup if reset never completes. Never configure
+       endpoints while CSFTRST is asserted. */
+    for (uint16_t n = 0; dwc3_reg_read(DWC3_DCTL) & DWC3_DCTL_CSFTRST; n++) {
+        if (n == 50000u) goto retry_reset;
+    }
+#else
     while (dwc3_reg_read(DWC3_DCTL) & DWC3_DCTL_CSFTRST) {
     }
+#endif
 
     /* 3. Configure Event Buffer 0 at DMA RAM 0xFA00 (256 bytes) */
     dwc3_reg_write(DWC3_GEVNTADRLO0, (uint32_t)DWC3_DMA_EVT_BUF);
@@ -550,7 +608,12 @@ void dwc3_core_init(void) {
 
     REG_USB_MISC  = 0x00;
     REG_USBPHY_15 = 0x01;
+#ifdef BOARD_MS2130S
+    S_REG(0xF72A) = 0u;
+    S_REG(0xF73C) |= 2u;
+#else
     REG_VPLL_2A   = 0x00;
+#endif
 
     /* 10. Connect to host (DCTL.RUN_STOP) */
     r = dwc3_reg_read(DWC3_DCTL);

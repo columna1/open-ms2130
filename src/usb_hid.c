@@ -147,7 +147,13 @@ static const __code uint8_t desc_str1[24] = {
     24, 0x03,
     'o',0,'p',0,'e',0,'n',0,'-',0,'m',0,'s',0,'2',0,'1',0,'3',0,'0',0
 };
-#ifdef BOARD_MS2131
+#ifdef BOARD_MS2130S
+static const __code uint8_t desc_str2[] = {
+    34, 0x03,
+    'M',0,'S',0,'2',0,'1',0,'3',0,'0',0,'S',0,' ',0,
+    'R',0,'e',0,'c',0,'o',0,'v',0,'e',0,'r',0,'y',0
+};
+#elif defined(BOARD_MS2131)
 /* Product name: many programs show it after the manufacturer's */
 static const __code uint8_t desc_str2[30] = {
     30, 0x03,
@@ -593,6 +599,14 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
     uint16_t len;
 
     switch (op) {
+#ifdef BOARD_MS2130S
+        /* These commands reach HDMI and audio hardware even without a stream. */
+        case HID_OP_STATUS:
+        case HID_OP_CONFIG:
+        case HID_OP_EDID:
+            hid_resp_buf[0] = 0u;
+            break;
+#else
         case HID_OP_STATUS: /* Telemetry: A1 page -> resp[0..7] */
             hid_fill_status(cmd[1]);
             break;
@@ -605,6 +619,7 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
             hid_handle_edid(cmd);
             break;
 
+#endif
         case HID_OP_READ_XDATA: /* Read XDATA: B5 hi lo -> resp[3] */
             addr16 = ((uint16_t)cmd[1] << 8) | cmd[2];
             hid_resp_buf[0] = HID_OP_READ_XDATA;
@@ -851,8 +866,10 @@ static void ep0_handle_setup(void) {
                 audio_alt = 0u;
                 if (usb_config_val == 1u) {
                     dwc3_ep_start_cfg();
+#ifndef BOARD_MS2130S
                     dwc3_ep_bulk_in_cfg(DWC3_EP_BULK_IN_NUM, usb_is_ss ? 1024u : 512u, usb_is_ss ? 15u : 0u);
                     dwc3_ep_isoch_in_cfg(DWC3_EP_ISOCH_IN_NUM, 192u, 4u);
+#endif
                     dwc3_ep_intr_in_cfg(DWC3_EP_HID_IN_NUM, 64u, 16u);
                 }
                 ep0_state = EP0_STATUS2_IN_WAIT;
@@ -871,6 +888,9 @@ static void ep0_handle_setup(void) {
                 ep0_send(hid_cmd_buf, 2, wLen);
                 return;
             case USB_REQ_CLEAR_FEATURE:
+#ifdef BOARD_MS2130S
+                if ((bmReq & USB_RT_RECIP_MASK) == USB_RT_RECIP_EP && wIdx != USB_EP_HID_IN) goto stall;
+#endif
                 if ((bmReq & USB_RT_RECIP_MASK) == USB_RT_RECIP_EP && wIdx == USB_EP_VIDEO_IN) {
                     uvc_stream_stop();
                     dwc3_ep_bulk_in_clear_halt(DWC3_EP_BULK_IN_NUM);
@@ -888,6 +908,11 @@ static void ep0_handle_setup(void) {
                 ep0_state = EP0_STATUS2_IN_WAIT;
                 return;
             case USB_REQ_SET_INTERFACE:
+#ifdef BOARD_MS2130S
+                if (wVal || wIdx > USB_IF_HID) goto stall;
+                ep0_state = EP0_STATUS2_IN_WAIT;
+                return;
+#else
                 if (wIdx == USB_IF_UAC_AS) {
                     uint8_t new_alt = (uint8_t)(wVal & 0xFFu);
                     audio_alt = new_alt;
@@ -903,6 +928,7 @@ static void ep0_handle_setup(void) {
                 }
                 ep0_state = EP0_STATUS2_IN_WAIT;
                 return;
+#endif
             case USB_REQ_SET_FEATURE:
             case USB_REQ_SET_ISOCH_DELAY:
                 ep0_state = EP0_STATUS2_IN_WAIT;
@@ -922,6 +948,11 @@ static void ep0_handle_setup(void) {
         uint8_t iface = (uint8_t)(wIdx & 0xFFu);
         uint8_t cs    = (uint8_t)(wVal >> 8);
 
+#ifdef BOARD_MS2130S
+        if (wIdx != USB_IF_HID) goto stall;
+        if ((bReq == HID_REQ_GET_REPORT || bReq == HID_REQ_SET_REPORT) &&
+            (wVal != 0x0301u || (wLen != 8u && wLen != 9u))) goto stall;
+#endif
         if (iface == USB_IF_HID) {
             if (bReq == HID_REQ_GET_REPORT && (bmReq & USB_RT_DIR_IN)) {
                 if (wLen > 8u) { /* host wants the report ID first (Windows, hidraw) */
@@ -1059,8 +1090,13 @@ static void handle_dwc3_event(uint32_t ev) {
             ep7_start_pending = 0u;
             ep5_start_pending = 0u;
             audio_alt = 0u;
+#ifdef BOARD_MS2130S
+            /* A page transfer must not span two host sessions. */
+            flash_write_len = 0u;
+#else
             uvc_stream_stop();
             audio_stream_stop();
+#endif
             dwc3_ep_bulk_in_reset_state();
             dwc3_ep_isoch_in_reset_state();
             dwc3_set_address(0u);
@@ -1080,6 +1116,7 @@ static void handle_dwc3_event(uint32_t ev) {
         uint8_t ev_type = (uint8_t)((ev >> 6) & 0x0Fu);
         uint8_t ev_status = (uint8_t)((ev >> 12) & 0x0Fu);
 
+#ifndef BOARD_MS2130S
         if (ep == DWC3_EP_ISOCH_IN_PHYS) { /* Isoch IN EP 0x82 (UAC Audio) */
             if (ev_type == DWC3_DEPEVT_EPCMDCMPLT) {
                 uint8_t cmd_type = (uint8_t)((ev >> 24) & 0x0Fu);
@@ -1135,6 +1172,7 @@ static void handle_dwc3_event(uint32_t ev) {
             }
             return;
         }
+#endif
         if (ep > 1u) return;
 
         if (ev_type == DWC3_DEPEVT_XFERCOMPLETE) {
@@ -1147,9 +1185,16 @@ static void handle_dwc3_event(uint32_t ev) {
             } else if (ep0_state == EP0_DATA_OUT && ep == 0u) {
                 if (ep0_pending_out == OUT_HID_SET) {
                     dwc3_mem_read_bytes(DWC3_DMA_EP0_DATA, hid_cmd_buf, hid_set_len);
+#ifdef BOARD_MS2130S
+                    /* Ignore invalid IDs instead of treating them as flash opcodes. */
+                    if (hid_set_len == 8u || hid_cmd_buf[0] == HID_REPORT_ID) {
+                        usb_hid_handle_set_report(&hid_cmd_buf[hid_set_len - 8u]);
+                    }
+#else
                     /* skip a leading report ID (no op code is 0x01) */
                     usb_hid_handle_set_report((hid_set_len > 8u && hid_cmd_buf[0] == HID_REPORT_ID)
                                               ? &hid_cmd_buf[1] : hid_cmd_buf);
+#endif
                 } else if (ep0_pending_out == OUT_UVC_PROBE || ep0_pending_out == OUT_UVC_COMMIT) {
                     uint8_t is_commit = (ep0_pending_out == OUT_UVC_COMMIT);
                     dwc3_mem_read_bytes(DWC3_DMA_EP0_DATA, uvc_ctrl_buf, UVC_PROBE_LEN);
@@ -1200,7 +1245,9 @@ void usb_hid_init(void) {
     usb_is_ss = 0;
     usb_config_val = 0;
     build_serial_from_uid(); /* before dwc3_core_init(): the host reads iSerial during enumeration */
+#ifndef BOARD_MS2130S
     uvc_init();
+#endif
     dwc3_core_init();
 }
 

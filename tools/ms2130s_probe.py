@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Read HDMI timing registers from stock MS2130S firmware via Linux hidraw."""
+"""Read HDMI timing or USB clock registers from stock MS2130S firmware via Linux hidraw."""
 import argparse
 import fcntl
 from pathlib import Path
@@ -42,10 +42,17 @@ def read32(fd, addr):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", nargs="?", type=Path, help="/dev/hidrawN if multiple cards")
+    parser.add_argument("--usb", action="store_true", help="dump stock USB clock and wrapper bytes")
     args = parser.parse_args()
     try:
         node = find_device(args.device)
         with node.open("r+b", buffering=0) as fd:
+            if args.usb:
+                for base in (0xD140, 0xD144, 0xD148, 0xD14C, 0xD150, 0xD154,
+                             0xF004, 0xF008, 0xF00C, 0xF080, 0xF208, 0xF214, 0xF220, 0xF728, 0xF73C):
+                    values = read32(fd, base).to_bytes(4, "little")
+                    print(f"0x{base:04X}  {values.hex(' ')}")
+                return
             htotal = read32(fd, 0xE14C) >> 16
             hact = read32(fd, 0xE150) & 0xffff
             vact = read32(fd, 0xE168) & 0xffff

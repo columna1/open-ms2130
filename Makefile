@@ -86,6 +86,11 @@ verify: $(B)/open_ms2130.bin
 	$(PYTHON) tools/pack_fw.py $(VERIFY) $<
 
 ifeq ($(BOARD),ms2130s)
+# Exercise the linked image without a stock header or physical hardware.
+.PHONY: test-boot
+test-boot: $(B)/open_ms2130.ihx
+	$(PYTHON) tests/ms2130s_boot.py $(B)
+
 # Never reuse a header from an earlier build with a different template.
 $(B)/open_ms2130.bin: FORCE
 flash:
