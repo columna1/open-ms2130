@@ -97,7 +97,7 @@ test-boot: $(B)/open_ms2130.ihx
 # Never reuse a header from an earlier build with a different template.
 $(B)/open_ms2130.bin: FORCE
 flash:
-	$(error MS2130S is an offline build only. USB recovery is untested)
+	$(error The MS2130S build boots once per flash and has no capture. See docs/MS2130S.md)
 else
 flash: $(B)/open_ms2130.bin
 	$(MS213X_FLASH) -w $<
