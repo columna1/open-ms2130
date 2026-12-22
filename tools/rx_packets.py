@@ -5,13 +5,15 @@ does, then diff them.
 
   rx_packets.py save FILE      read 0xE300-0xE5FF and the packet status 0xEF80-0xEF8F
   rx_packets.py diff A B       the 32-bit words that differ between two snapshots
-  rx_packets.py find FILE      InfoFrame OUIs in a snapshot (Dolby, HDMI 1.4, HDMI Forum, HDR10+)
+  rx_packets.py find FILE      InfoFrame OUIs in a snapshot (Dolby, HDMI 1.4, HDMI Forum, HDR10+),
+                               and the vendor InfoFrame the receiver holds, decoded if it's Dolby's
 
 Read-only: HID op 0xB5, one byte at a time, as one script at a time. The receiver's HDCP
 registers (0xE0C0-0xE0FF) are outside the ranges read. Take snapshots with a signal locked: with
 no signal the firmware resets the receiver every few seconds, and reads during a reset are junk.
 The receiver keeps the last InfoFrame of each kind, so a snapshot can show one from an earlier
-source; the diff is what tells."""
+source; the diff is what tells. Where the vendor InfoFrame (VSIF) lands and that 0xEF80 bit 15
+marks a fresh one: EvoSems' measurements on an MS2130S."""
 import fcntl
 import glob
 import os
@@ -21,7 +23,8 @@ RANGES = [(0xE300, 0xE600), (0xEF80, 0xEF90)]
 OUIS = {"Dolby": b"\x46\xd0\x00", "HDMI 1.4": b"\x03\x0c\x00", "HDMI Forum": b"\xd8\x5d\xc4",
         "HDR10+": b"\x8b\x84\x90"}
 KNOWN = [(0xE3A0, 0xE3B0, "AVI InfoFrame"), (0xE4C0, 0xE4E0, "DRM (HDR) InfoFrame"),
-         (0xEF80, 0xEF84, "packet status (bit 30 = DRM)")]
+         (0xE3E0, 0xE3E8, "VSIF OUI, checksum, length"), (0xE368, 0xE380, "VSIF PB4..PB27"),
+         (0xEF80, 0xEF84, "packet status (bit 15 = VSIF, 18 = AVI, 30 = DRM)")]
 
 
 def ioc(nr, size):  # _IOC(READ|WRITE, 'H', nr, size): HIDIOCSFEATURE / HIDIOCGFEATURE
@@ -119,6 +122,28 @@ def find(name):
             while i >= 0:
                 print(f"{what} OUI at {lo + i:04X}  (bytes around: {data[max(0, i - 4):i + 8].hex(' ')})")
                 i = data.find(oui, i + 1)
+    vsif(snap)
+
+
+def byte(snap, a):
+    return snap[a & ~3][a & 3]
+
+
+def vsif(snap):
+    """The VSIF in the receiver: OUI (PB1..PB3), checksum (PB0) and length at 0xE3E0, PB4.. at 0xE368"""
+    oui = bytes(byte(snap, 0xE3E0 + i) for i in range(3))
+    n = byte(snap, 0xE3E4) & 0x1F
+    if not 4 <= n <= 27:
+        print(f"VSIF slot: length {n}, nothing to decode")
+        return
+    pb = [byte(snap, 0xE3E3)] + list(oui) + [byte(snap, 0xE368 + i) for i in range(n - 3)]
+    ok = (0x81 + 1 + n + sum(pb)) & 0xFF == 0
+    fresh = byte(snap, 0xEF81) & 0x80
+    name = next((w for w, o in OUIS.items() if o == oui), oui[::-1].hex("-"))
+    print(f"VSIF slot: {name}, length {n}, checksum {'ok' if ok else 'BAD'}, "
+          f"{'fresh (0xEF80 bit 15 set)' if fresh else 'old (0xEF80 bit 15 clear: maybe left from before)'}")
+    if name == "Dolby":  # PB4: bit 1 = Dolby Vision signal, bit 0 = low latency
+        print(f"  Dolby Vision signal: {pb[4] >> 1 & 1}, low latency: {pb[4] & 1}, PB4..: {bytes(pb[4:]).hex(' ')}")
 
 
 if __name__ == "__main__":
