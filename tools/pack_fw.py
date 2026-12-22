@@ -8,6 +8,7 @@ from pathlib import Path
 
 HEADER_LEN = 0x30
 MAX_CODE_LEN = 0x10000 - HEADER_LEN - 4
+MS2130S_CODE_LEN = 0x18000
 
 
 def parse_ihex(text: str) -> bytes:
@@ -70,11 +71,13 @@ def pack_image(code: bytes) -> bytes:
     return bytes(hdr) + code + trailer
 
 
-def verify_image(data: bytes) -> bool:
+def verify_image(data: bytes, *, ms2130s: bool = False) -> bool:
     if len(data) < HEADER_LEN + 4 or data[0] != 0x3C or data[1] != 0xC3:
         print("ERROR: Invalid magic or truncated image", file=sys.stderr)
         return False
-    code_len = (data[2] << 8) | data[3]
+    # MS2130S stock images have a fixed banked payload. The 16-bit
+    # length in the header alone would locate the trailer 64 KiB early.
+    code_len = MS2130S_CODE_LEN if ms2130s else int.from_bytes(data[2:4], "big")
     expected_len = HEADER_LEN + code_len + 4
     if len(data) < expected_len:
         print(f"ERROR: Truncated image ({len(data)} < {expected_len})", file=sys.stderr)
@@ -94,13 +97,16 @@ def verify_image(data: bytes) -> bool:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Pack/verify MS2130 SPI flash images")
-    ap.add_argument("--verify", action="store_true", help="Verify an existing MS2130 .bin image")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--verify", action="store_true", help="Verify an existing MS2130 .bin image")
+    mode.add_argument("--verify-ms2130s", action="store_true",
+                      help="Check the MS2130S firmware region of a stock image or raw dump")
     ap.add_argument("input", type=Path, help="Input .ihx/.bin file")
     ap.add_argument("output", type=Path, nargs="?", help="Output MS2130 .bin file")
     args = ap.parse_args()
 
-    if args.verify:
-        return 0 if verify_image(args.input.read_bytes()) else 1
+    if args.verify or args.verify_ms2130s:
+        return 0 if verify_image(args.input.read_bytes(), ms2130s=args.verify_ms2130s) else 1
 
     if not args.output:
         ap.error("output path required unless --verify is set")
