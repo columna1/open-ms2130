@@ -3,6 +3,7 @@
 #include "dwc3.h"
 #include "ms2130_regs.h"
 #include "spi_flash.h"
+#include "flash_update.h"
 #include "uvc.h"
 #include "audio.h"
 #include "hdmirx.h"
@@ -192,32 +193,6 @@ static __xdata uint8_t desc_str3_uid[DESC_STR3_UID_LEN];
 static __xdata uint32_t flash_write_addr = 0;
 static __xdata uint16_t flash_write_len = 0;
 static __xdata uint16_t flash_write_pos = 0;
-#ifdef BOARD_MS2130S
-#define S_IMAGE_LAST_PAGE  0x018000uL  /* holds the checksums */
-#define S_IMAGE_ERASE_END  0x019000uL
-static __xdata uint8_t flash_updating = 0;   /* between HID 0xFE and the last image page */
-static __xdata uint8_t flash_magic[2];
-
-/* ms213x_flash gives up on a control transfer after 300 ms, less than erasing the 100 KB image
- * takes. So during an update each sector is erased just before its first page is written, and
- * the header magic is written last: an interrupted update never leaves a bootable header. */
-static void flash_update_page(void) {
-    if (flash_updating && flash_write_addr < S_IMAGE_ERASE_END) {
-        if (((uint16_t)flash_write_addr & 0x0FFFu) == 0u) spi_flash_sector_erase(flash_write_addr);
-        if (flash_write_addr == 0uL) {
-            flash_magic[0] = flash_page_buf[0];
-            flash_magic[1] = flash_page_buf[1];
-            flash_page_buf[0] = 0xFFu;
-            flash_page_buf[1] = 0xFFu;
-        }
-    }
-    spi_flash_write_page(flash_write_addr, flash_page_buf, flash_write_len);
-    if (flash_updating && flash_write_addr == S_IMAGE_LAST_PAGE) {
-        spi_flash_write_page(0uL, flash_magic, 2u);
-        flash_updating = 0u;
-    }
-}
-#endif
 
 /* --- DWC3 Event Ring & EP0 State --- */
 
@@ -726,7 +701,7 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
                 }
                 if (flash_write_len > 0 && flash_write_pos >= flash_write_len) {
 #ifdef BOARD_MS2130S
-                    flash_update_page();
+                    flash_update_page(flash_write_addr, flash_page_buf, flash_write_len);
 #else
                     spi_flash_write_page(flash_write_addr, flash_page_buf, flash_write_len);
 #endif
@@ -737,12 +712,7 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
 
         case HID_OP_FLASH_ERASE: { /* Erase the firmware image area (ms213x_flash -w) */
 #ifdef BOARD_MS2130S
-            /* Only the header's sector now, the others as they are written (flash_update_page).
-               0xFC40 is code on S, and 0x19000 and above stay intact. */
-            spi_flash_sector_erase(0uL);
-            flash_magic[0] = 0xFFu;
-            flash_magic[1] = 0xFFu;
-            flash_updating = 1u;
+            flash_update_begin();
 #else
             /* An MS2131 keeps the card's own serial number in this area, after the code: one
                digit (0..9) per byte at FLASH_SERIAL_ADDR. Put it back after the erase. Anything
@@ -1124,7 +1094,7 @@ static void handle_dwc3_event(uint32_t ev) {
 #ifdef BOARD_MS2130S
             /* A page transfer must not span two host sessions. */
             flash_write_len = 0u;
-            flash_updating = 0u;
+            flash_update_abort();
 #else
             uvc_stream_stop();
             audio_stream_stop();

@@ -27,6 +27,9 @@ SRCS = src/main.c src/spi_flash.c src/dwc3.c src/uvc.c src/video.c src/audio.c s
 ifeq ($(BOARD),ms2131)
 SRCS += src/hdmitx.c src/codec.c
 endif
+ifeq ($(BOARD),ms2130s)
+SRCS += src/flash_update.c
+endif
 # The flash is nearly full, so each file gets the optimizations that make it smallest, as far as the
 # direct-addressed internal RAM allows: SDCC's spill locations (sloc) for gcse / loop invariants go in DSEG
 # (0x08..0x7F, ~110 B left after bits/overlay), which the linker must fit. Picked by trying all 16 combinations
@@ -64,7 +67,7 @@ $(B)/fw_version.h: FORCE | $(B)
 $(B)/usb_hid.rel: $(B)/fw_version.h
 
 .DELETE_ON_ERROR:
-$(B)/%.rel: src/%.c Makefile tools/outline.py src/ms2130_regs.h src/spi_flash.h src/dwc3.h src/uvc.h src/video.h src/audio.h src/nosig.h src/hdmirx.h src/settings.h src/edid.h src/usb_hid.h src/hdmitx.h src/codec.h | $(B)
+$(B)/%.rel: src/%.c Makefile tools/outline.py src/ms2130_regs.h src/spi_flash.h src/dwc3.h src/uvc.h src/video.h src/audio.h src/nosig.h src/hdmirx.h src/settings.h src/edid.h src/usb_hid.h src/hdmitx.h src/codec.h src/flash_update.h | $(B)
 	$(SDCC) $(CFLAGS) $(NOOPT_$*) -S $< -o $(B)/$*.asm
 	$(SDAS) -plosgffw $@ $(B)/$*.asm
 	$(PYTHON) tools/outline.py $(B)/$*.asm --keep "$(OUTLINE_KEEP)"
@@ -127,17 +130,19 @@ ctl-win-test: tests/ctl_win_test.c tools/open_ms2130_ctl.c | $(B)
 
 # Host-side test of the HDMI OUT hot-plug / EDID code with simulated registers
 TEST_CC = $(CC) -O1 -g -Wall -Wextra -fsanitize=undefined -fsanitize-trap=all -D_FORTIFY_SOURCE=2 -D__xdata= -D__code= '-D__interrupt(n)=' -D__naked= -DBOARD_MS2131 -Isrc
-test: tests/hdmitx_test.c tests/codec_test.c src/hdmitx.c src/hdmitx.h src/codec.c src/codec.h | $(B)
+test: tests/hdmitx_test.c tests/codec_test.c src/hdmitx.c src/hdmitx.h src/codec.c src/codec.h tests/flash_update_test.c src/flash_update.c src/flash_update.h src/spi_flash.c src/spi_flash.h | $(B)
 	$(PYTHON) -m unittest discover -s tests -p 'test_*.py'
 	$(TEST_CC) tests/hdmitx_test.c -o $(B)/hdmitx_test
 	$(TEST_CC) tests/codec_test.c -o $(B)/codec_test
+	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S tests/flash_update_test.c -o $(B)/flash_update_test
 	$(B)/hdmitx_test
 	$(B)/codec_test
+	$(B)/flash_update_test
 
 # Leave local research, backups and release artifacts alone.
 GENERATED = *.rel *.asm *.lst *.rst *.sym open_ms2130.ihx open_ms2130.lk open_ms2130.map \
             open_ms2130.mem open_ms2130.bin fw_version.h open-ms2130-ctl open-ms2130-ctl.exe \
-            ctl_win_test.exe hdmitx_test codec_test
+            ctl_win_test.exe hdmitx_test codec_test flash_update_test
 clean:
 	rm -f $(foreach dir,build build-ms2131 build-ms2130s,$(addprefix $(dir)/,$(GENERATED)))
 

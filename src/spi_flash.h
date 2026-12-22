@@ -7,6 +7,11 @@
 #define SPI_PAGE_SIZE 256
 #define SPI_UID_LEN   16u
 
+#ifdef BOARD_MS2130S
+/* Nonzero if the last operation got no answer from the flash or the flash stayed busy */
+extern __xdata uint8_t spi_flash_error;
+#endif
+
 void spi_flash_init(void);
 void spi_flash_read(uint32_t addr, __xdata uint8_t *buf, uint16_t len);
 void spi_flash_write_page(uint32_t addr, const __xdata uint8_t *buf, uint16_t len);

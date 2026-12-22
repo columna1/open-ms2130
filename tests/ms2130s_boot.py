@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Run the linked MS2130S firmware in uCsim with synthetic DWC3 events."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import re
 import struct
@@ -25,7 +26,7 @@ def bridge(addr, data, base, write=False):
     return ";".join(commands) + ";run"
 
 
-def simulate(build, ss):
+def simulate(build, ss, dead_flash=False):
     symbols = (build / "open_ms2130.map").read_text()
     poll = int(re.search(r"C:\s+([\dA-Fa-f]+)\s+_usb_hid_poll\b", symbols)[1], 16)
     cleared = int(re.search(r"D:\s+([\dA-Fa-f]+)\s+_trial_dbg_cleared\b", symbols)[1], 16)
@@ -41,10 +42,13 @@ def simulate(build, ss):
             'break sfr w 0xd4', 'commands 5 ' + bridge(0xd5, 0xd1, 0x5000, True),
             # Boot-time SPI: 6000 counts bytes, 6100 holds the flash's replies, 6200 the
             # bytes sent. The header reads as valid, then as cleared.
-            'fill xram 0x6100 0x61ff 0x5a', put(0x6104, [0x3c, 0xc3]), put(0x6113, [0, 0]),
+            # With dead_flash everything after the first header read answers FF.
+            f'fill xram 0x6100 0x61ff {0xff if dead_flash else 0x5a}', put(0x6104, [0x3c, 0xc3]),
+            *([] if dead_flash else [put(0x6113, [0, 0])]),
             f'break {after_store:#x}',
             'commands 6 expression xram[0x6200+xram[0x6000]]=sfr[0xc9];'
             'expression sfr[0xc9]=xram[0x6100+xram[0x6000]];'
+            f'expression xram[0x6100+xram[0x6000]]={0xff if dead_flash else 0x5a};'
             'expression xram[0x6000]=xram[0x6000]+1;run',
             'run', 'dx 0x6200 0x6217', f'dx {cleared:#x} {cleared + 7:#x}', 'dx 0xd140 0xd157', 'dx 0xf738 0xf73f',
             'dx 0x5700 0x570f', 'dx 0x3800 0x380f',
@@ -90,10 +94,12 @@ def simulate(build, ss):
     # Trace SPI bytes after startup. Model a NOR that is always ready.
     cmds.extend(['commands 6 expression /x sfr[0xc9];expression sfr[0xc9]=0x5a;run'])
     report("fe")
-    report("f8 01 00 00 00 00 06")
-    report("f8 00 3c c3 80 00 11 22")
-    report("f8 01 00 10 00 00 01")
-    report("f8 00 33")
+    # The first page, then a short last one: this must not complete the header.
+    # tests/flash_update_test.c covers whole images.
+    page = bytes.fromhex("3c c3") + bytes(range(2, 256))
+    report("f8 01 00 00 00 01 00")
+    for i in range(0, 256, 6):
+        report("f8 00 " + page[i:i+6].hex())
     report("f8 01 01 80 00 00 04")
     report("f8 00 11 22 33 44")
     report("f7 01 01 80 30 00 04")
@@ -118,6 +124,11 @@ def simulate(build, ss):
     rows = {}
     for addr, hexdata in re.findall(r"^0x(....) ((?:[0-9a-f]{2} ){8})", out, re.M):
         rows.setdefault(int(addr, 16), []).append(bytes.fromhex(hexdata))
+    if dead_flash:
+        assert rows[cleared][0][0] == 0
+        assert rows[0x5700][0][4:] == bytes.fromhex("00 00 00 80")  # DCTL.RUN_STOP
+        print("Simulated boot with a dead flash reached USB")
+        return
     boot = b"".join(rows[addr][0] for addr in (0x6200, 0x6208, 0x6210))
     assert boot[:21] == bytes.fromhex(
         "03 00 00 00 ff ff 06 02 00 00 00 00 00 05 ff 03 00 00 00 ff ff"), boot.hex()
@@ -155,16 +166,15 @@ def simulate(build, ss):
         rf"^([0-9a-f]+)\n90\nSimulation started, PC=0x{after_store:06x}", out, re.M))
     expected = bytes.fromhex(
         "06 20 00 00 00 05 ff"                       # FE erases the header's sector only
-        "06 20 00 00 00 05 ff"                       # page 0, magic withheld
-        "06 02 00 00 00 ff ff 80 00 11 22 05 ff"
-        "06 20 00 10 00 05 ff 06 02 00 10 00 33 05 ff"
-        "06 20 01 80 00 05 ff 06 02 01 80 00 11 22 33 44 05 ff"
-        "06 02 00 00 00 3c c3 05 ff"                 # last page done: magic
+        "06 02 00 00 00 ff ff" + page[2:].hex() +    # page 0, magic withheld
+        "05 ff"
         "03 01 80 30 ff ff ff ff")
     assert trace == expected, trace.hex()
     print(("SuperSpeed" if ss else "High-Speed") + " simulated boot, EP0, SPI and reset passed")
 
 
 if __name__ == "__main__":
-    for ss in (False, True):
-        simulate(Path(sys.argv[1] if len(sys.argv) > 1 else 'build-ms2130s'), ss)
+    build = Path(sys.argv[1] if len(sys.argv) > 1 else 'build-ms2130s')
+    with ThreadPoolExecutor() as pool:  # each run waits for its own simulator process
+        for run in [pool.submit(simulate, build, *args) for args in ((False,), (True,), (True, True))]:
+            run.result()
