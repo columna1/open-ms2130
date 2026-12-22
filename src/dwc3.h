@@ -142,6 +142,11 @@ void     dwc3_ep0_start_trb(uint8_t ep, uint16_t buf_addr, uint16_t len, uint32_
 /* EP0 IN data stage longer than one buffer: TRB0 = 1 KB at DWC3_DMA_EP0_DATA (CHN), TRB1 = len1 at DWC3_DMA_EP0_DATA2 */
 void dwc3_ep0_start_data_in_chained(uint16_t len1);
 void     dwc3_ep0_stall(void);
+#ifdef BOARD_MS2130S
+/* One 256-byte page between XDATA and DWC3 SRAM, without the 32-bit shifting */
+void     dwc3_mem_read_page(uint16_t addr, __xdata uint8_t *dst);
+void     dwc3_mem_write_page(uint16_t addr, const __xdata uint8_t *src);
+#endif
 void     dwc3_set_address(uint8_t addr);
 void     dwc3_core_init(void);
 

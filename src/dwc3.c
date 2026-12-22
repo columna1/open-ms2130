@@ -73,6 +73,42 @@ void dwc3_mem_read_bytes(uint16_t addr, __xdata uint8_t *dst, uint16_t len) {
     }
 }
 
+#ifdef BOARD_MS2130S
+void dwc3_mem_read_page(uint16_t addr, __xdata uint8_t *dst) {
+    uint8_t ea_save = EA;
+    uint8_t hi = (uint8_t)(addr >> 8);
+    uint8_t lo = 0u;
+    EA = 0;
+    do {
+        DWC3_MEM_ADDR_L = lo;
+        DWC3_MEM_ADDR_H = hi;
+        *dst++ = DWC3_MEM_D0;
+        *dst++ = DWC3_MEM_D1;
+        *dst++ = DWC3_MEM_D2;
+        *dst++ = DWC3_MEM_D3;
+        lo += 4u;
+    } while (lo != 0u);
+    EA = ea_save;
+}
+
+void dwc3_mem_write_page(uint16_t addr, const __xdata uint8_t *src) {
+    uint8_t ea_save = EA;
+    uint8_t hi = (uint8_t)(addr >> 8);
+    uint8_t lo = 0u;
+    EA = 0;
+    do {
+        DWC3_MEM_ADDR_L = lo;
+        DWC3_MEM_ADDR_H = hi;
+        DWC3_MEM_D0 = *src++;
+        DWC3_MEM_D1 = *src++;
+        DWC3_MEM_D2 = *src++;
+        DWC3_MEM_D3 = *src++;
+        lo += 4u;
+    } while (lo != 0u);
+    EA = ea_save;
+}
+#endif
+
 void dwc3_mem_write_bytes(uint16_t addr, const uint8_t *src, uint16_t len) {
     uint16_t i = 0;
     while (i < len) {

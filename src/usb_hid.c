@@ -32,7 +32,9 @@
 #define USB_RT_TYPE_MASK        0x60u
 #define USB_RT_TYPE_STD         0x00u
 #define USB_RT_TYPE_CLASS       0x20u
+#define USB_RT_TYPE_VENDOR      0x40u
 #define USB_RT_RECIP_MASK       0x1Fu
+#define USB_RT_RECIP_IF         0x01u
 #define USB_RT_RECIP_EP         0x02u
 
 #define USB_REQ_GET_STATUS      0x00u
@@ -213,7 +215,8 @@ enum {
     OUT_UVC_COMMIT,
     OUT_UVC_PU,
     OUT_UAC_MUTE,
-    OUT_UAC_VOLUME
+    OUT_UAC_VOLUME,
+    OUT_FLASH_PAGE
 };
 
 static __xdata uint8_t evt_pos = 0;
@@ -708,7 +711,7 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
                 }
                 if (flash_write_len > 0 && flash_write_pos >= flash_write_len) {
 #ifdef BOARD_MS2130S
-                    flash_update_page(flash_write_addr, flash_page_buf, flash_write_len);
+                    flash_update_page(flash_write_addr, flash_page_buf, flash_write_len, 0u);
 #else
                     spi_flash_write_page(flash_write_addr, flash_page_buf, flash_write_len);
 #endif
@@ -819,6 +822,64 @@ static void ep0_send(const uint8_t *src, uint8_t len, uint16_t wLength) {
     ep0_put_bytes(src, len);
     ep0_end();
 }
+
+#ifdef BOARD_MS2130S
+/*
+ * Fast flash access for open-ms2130-flash: vendor requests to the HID interface that move whole
+ * pages instead of 6 or 8 bytes per HID report. wValue is the page number (address / 256).
+ *   BEGIN  OUT, no data   start an update (erases the header's sector)
+ *   WRITE  OUT, 256 bytes the next page in order; stalls on any other page and after an error
+ *   READ   IN, 256..1024  whole pages
+ *   STATUS IN, 8 bytes    'O' 'F' version state next_lo next_hi 0 0
+ */
+#define FLASH_REQ_BEGIN  1u
+#define FLASH_REQ_WRITE  2u
+#define FLASH_REQ_READ   3u
+#define FLASH_REQ_STATUS 4u
+#define FLASH_REQ_VERSION 1u
+
+/* Returns 0 to stall */
+static uint8_t ep0_flash_request(uint8_t in, uint8_t bReq, uint16_t page, uint16_t wLen) {
+    static __xdata uint16_t off;
+
+    if (bReq == FLASH_REQ_BEGIN && !in && wLen == 0u) {
+        flash_write_len = 0u;
+        flash_update_begin();
+        ep0_state = EP0_STATUS2_IN_WAIT;
+        return 1u;
+    }
+    if (bReq == FLASH_REQ_WRITE && !in && wLen == SPI_PAGE_SIZE) {
+        if (flash_update_state != FLASH_UPDATE_ACTIVE || page != flash_update_next) return 0u;
+        ep0_pending_out = OUT_FLASH_PAGE;
+        ep0_state = EP0_DATA_OUT;
+        /* A TRB of whole packets: 256 bytes are a short 512-byte packet or exactly 4 x 64 */
+        dwc3_ep0_start_trb(0, DWC3_DMA_EP0_DATA, usb_is_ss ? 512u : 256u, DWC3_TRBCTL_CONTROL_DATA);
+        return 1u;
+    }
+    if (bReq == FLASH_REQ_READ && in && wLen != 0u && wLen <= DWC3_DMA_EP0_MAXLEN && (uint8_t)wLen == 0u) {
+        for (off = 0u; off < wLen; off += SPI_PAGE_SIZE, page++) {
+            spi_flash_read_page_fast((uint32_t)page << 8, flash_page_buf);
+            if (spi_flash_error) return 0u;
+            dwc3_mem_write_page(DWC3_DMA_EP0_DATA + off, flash_page_buf);
+        }
+        ep0_state = EP0_DATA_IN;
+        dwc3_ep0_start_trb(1, DWC3_DMA_EP0_DATA, wLen, DWC3_TRBCTL_CONTROL_DATA);
+        return 1u;
+    }
+    if (bReq == FLASH_REQ_STATUS && in) {
+        hid_cmd_buf[0] = 'O';
+        hid_cmd_buf[1] = 'F';
+        hid_cmd_buf[2] = FLASH_REQ_VERSION;
+        hid_cmd_buf[3] = flash_update_state;
+        put_le16(&hid_cmd_buf[4], flash_update_next);
+        hid_cmd_buf[6] = 0u;
+        hid_cmd_buf[7] = 0u;
+        ep0_send(hid_cmd_buf, 8u, wLen);
+        return 1u;
+    }
+    return 0u;
+}
+#endif
 
 #pragma save
 #pragma nogcse /* needs too much internal RAM with it, see Makefile */
@@ -949,6 +1010,14 @@ static void ep0_handle_setup(void) {
                 goto stall;
         }
     }
+
+#ifdef BOARD_MS2130S
+    if ((bmReq & USB_RT_TYPE_MASK) == USB_RT_TYPE_VENDOR) {
+        if ((bmReq & USB_RT_RECIP_MASK) != USB_RT_RECIP_IF || wIdx != USB_IF_HID
+            || !ep0_flash_request(bmReq & USB_RT_DIR_IN, bReq, wVal, wLen)) goto stall;
+        return;
+    }
+#endif
 
     /* --- Class-Specific Interface Requests (UVC IF 0/1, UAC IF 2/EP 0x82 & HID IF 4) --- */
     if ((bmReq & USB_RT_TYPE_MASK) == USB_RT_TYPE_CLASS) {
@@ -1203,6 +1272,12 @@ static void handle_dwc3_event(uint32_t ev) {
                     /* skip a leading report ID (no op code is 0x01) */
                     usb_hid_handle_set_report((hid_set_len > 8u && hid_cmd_buf[0] == HID_REPORT_ID)
                                               ? &hid_cmd_buf[1] : hid_cmd_buf);
+#endif
+#ifdef BOARD_MS2130S
+                } else if (ep0_pending_out == OUT_FLASH_PAGE) {
+                    /* a reset in between ends the update, which refuses the page */
+                    dwc3_mem_read_page(DWC3_DMA_EP0_DATA, flash_page_buf);
+                    flash_update_page((uint32_t)flash_update_next << 8, flash_page_buf, SPI_PAGE_SIZE, 1u);
 #endif
                 } else if (ep0_pending_out == OUT_UVC_PROBE || ep0_pending_out == OUT_UVC_COMMIT) {
                     uint8_t is_commit = (ep0_pending_out == OUT_UVC_COMMIT);

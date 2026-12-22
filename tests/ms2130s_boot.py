@@ -106,7 +106,7 @@ def simulate(build, ss, dead_flash=False):
     def control(setup, data=b''):
         cmds.append(put(0x3b00, bytes.fromhex(setup)))
         events(0x40)  # SETUP complete
-        if setup.startswith(('80', '81', 'a1')):
+        if setup.startswith(('80', '81', 'a1', 'c1')):
             cmds.extend(['dx 0x3810 0x381f', 'dx 0x3c00 0x3c4f'])
             events(0x42, 0x20c0)  # IN complete, OUT status ready
             # The S core can write the old SETUP TRB back this late. It must
@@ -116,6 +116,7 @@ def simulate(build, ss, dead_flash=False):
             events(0x40)  # OUT status complete
         else:
             if data:
+                cmds.append('dx 0x3828 0x382b')  # OUT data TRB length
                 cmds.append(put(0x3c00, data))
                 events(0x40)
             events(0x20c2, 0x42)
@@ -148,6 +149,11 @@ def simulate(build, ss, dead_flash=False):
     report("f7 01 01 80 30 00 04")
     report("f7 00")
     control("a1 01 01 03 04 00 40 00")  # ms213x_flash reads 64 bytes from an S device
+    # Whole-page requests: start, page 0 as one transfer, status, then read two pages
+    control("41 01 00 00 04 00 00 00")
+    control("41 02 00 00 04 00 00 01", page)
+    control("c1 04 00 00 04 00 08 00")
+    control("c1 03 00 00 04 00 00 02")
     report("f8 01 01 80 30 00 04")
     events(0x101, 0x201)
     control("80 06 00 01 00 00 12 00")
@@ -179,7 +185,7 @@ def simulate(build, ss, dead_flash=False):
     assert rows[0x5700][0][4:] == bytes.fromhex("00 00 00 80")  # DCTL.RUN_STOP
     assert rows[0x3800][0][:4] == bytes.fromhex("00 fb 00 00")  # SETUP buffer
     lengths = [int.from_bytes(row[:4], "little") for row in rows[0x3818]]
-    assert lengths == [18, 76 if ss else 70, 23, 9, 9, 9, 18], lengths
+    assert lengths == [18, 76 if ss else 70, 23, 9, 9, 9, 8, 512, 18], lengths
     responses = [b"".join(rows[addr][i] for addr in range(0x3c00, 0x3c50, 8))[:n]
                  for i, n in enumerate(lengths)]
     # DEPCMDPAR1 and the TRB size/control words for every status-OUT stage.
@@ -188,7 +194,7 @@ def simulate(build, ss, dead_flash=False):
         assert out_cmd[4:] == struct.pack("<I", 0xf820)
         assert in_cmd[4:] == struct.pack("<I", 0xf810)
     assert len(rows[0x3828]) == len(lengths)
-    device, config, hid, reg, info, flash, reset = responses
+    device, config, hid, reg, info, flash, status, _, reset = responses
     assert device == reset and device[8:12] == bytes.fromhex("5f 34 32 21")
     assert device[7] == (9 if ss else 64)
     assert config[2:5] == bytes([len(config), 0, 5])
@@ -206,6 +212,11 @@ def simulate(build, ss, dead_flash=False):
     assert rows[0xd1c8][-1] == bytes.fromhex("35 55 55 05 00 00 00 00")
     assert rows[0xf900][-1] == bytes.fromhex("00 ff ff ff ff ff ff 00")
     assert rows[0xf060][-1][2:4] == bytes([0, 0x0a]) and rows[0xe000][-1][0] == 1
+    assert status == bytes.fromhex("4f 46 01 01 01 00 00 00")  # version 1, active, page 1 next
+    # Every OUT data TRB takes whole packets. The page is one short packet or exactly four.
+    sizes = {int.from_bytes(bytes.fromhex(x), "little") for x in
+             re.findall(r"^0x3828 ((?:[0-9a-f]{2} ){4})(?![0-9a-f]{2} )", out, re.M)}
+    assert sizes == ({512} if ss else {64, 256}), sizes
     assert flash[:5] == bytes.fromhex("01 5a 5a 5a 5a")
     trace = bytes(int(x, 16) for x in re.findall(
         rf"^([0-9a-f]+)\n90\nSimulation started, PC=0x{after_store:06x}", out, re.M))
@@ -213,7 +224,9 @@ def simulate(build, ss, dead_flash=False):
         "06 20 00 00 00 05 ff"                       # FE erases the header's sector only
         "06 02 00 00 00 ff ff" + page[2:].hex() +    # page 0, magic withheld
         "05 ff"
-        "03 01 80 30 ff ff ff ff")
+        "03 01 80 30 ff ff ff ff"
+        # whole-page requests; the 256 queued data bytes don't pass spi_xfer()
+        "06 20 00 00 00 05 ff" "06 02 00 00 00 05 ff" "03 00 00 00" "03 00 01 00")
     assert trace == expected, trace.hex()
     print(("SuperSpeed" if ss else "High-Speed") + " simulated boot, EP0, SPI and reset passed")
 

@@ -39,7 +39,7 @@ The header is programmed after the data, so a torn save leaves no valid header a
 * `P2.2` (SFR bit `0xA2`): SPI `CS#` (0 = active, 1 = idle).
 * `SFR 0xC8` (`SPICON`): bit 7 (`0xCF` = `SPIF`) set when transfer completes; **write 1 to clear (`SETB 0xCF`)**.
 * `SFR 0xC9` (`SPIDAT`): SPI shift/FIFO data register (write starts shift, read returns RX byte).
-* `SFR 0xCA` (`SPICFG`): bits 7:6 enable 4-byte burst mode; clear (`&= 0x3F`) for single-byte mode.
+* `SFR 0xCA` (`SPICFG`): bits 7:6 enable 4-byte burst mode; clear (`&= 0x3F`) for single-byte mode. In burst mode four `SPIDAT` writes start one 32-bit transfer, `SPIF` rises once (clear with `SPICON = 0xC0`), and four `SPIDAT` reads return the answer. Switch inside the transaction, after opcode and address, and toggle `SPI_CTRL2` (`0xC7`) bit 6 low then `|= 0xD0` at each switch, as stock does. Used by the MS2130S build.
 
 ## System PLLs (`0xD110`–`0xD156`, `0xF00E`, `0xF026`–`0xF028`)
 * `0xF026` (`PLL_PWR0`), `0xF027` (`PLL_PWR1`), `0xF028` (`PLL_RST`): bit 0 = PLL1 (USB3), bit 1 = PLL2 (SDRAM/Video), bit 2 = PLL3/VPLL.
@@ -264,6 +264,7 @@ Both report framings are accepted. libusb clients send and read the 8 data bytes
 | `0xC6` | Set | Write 8051 SFR: `C6 <sfr> <val>` |
 | `0xF7` | Set/Get | SPI flash read: `F7 01 <a2> <a1> <a0> <len_hi> <len_lo>`, then `F7 00 00 00 00 <off_hi> <off_lo> 00` |
 | `0xF8` | Set | SPI flash write: `F8 01 <a2> <a1> <a0> <len_hi> <len_lo>`, then `F8 00 <6 bytes>` chunks |
+| — | Vendor | *MS2130S build only:* whole-page flash access for `open-ms2130-flash`, as vendor requests to interface 4 (`bmRequestType` `0x41`/`0xC1`, `wValue` = address / 256). `1` OUT, no data: start an update. `2` OUT, 256 bytes: the next page in order, stalls otherwise. `3` IN, 256–1024 bytes: read whole pages. `4` IN, 8 bytes: `4F 46 01 <state> <next_lo> <next_hi> 0 0`, state `0` idle, `1` active, `2` done, `3` failed |
 | `0xFE` | Set | SPI flash erase before `ms213x_flash -w`. open-ms2130 block-erases (`0xD8`) only `0x000000..0x00FFFF` (the largest possible image) when the flash is ≥ 128 KB, so the settings and saved-EDID sectors at `0x10000`/`0x11000` survive; smaller parts get a chip erase (`0xC7`). Stock firmware and the mask ROM loader always chip-erase |
 | `0xD5` | Set+Get | *open-ms2130 debug, read-only:* DWC3 core register `D5 <hi> <lo>` → response `[D5, hi, lo, b0, b1, b2, b3]` (32-bit LE) |
 | `0xD9` | Set+Get | *open-ms2130 debug, read-only:* DWC3 SRAM word `D9 <hi> <lo>` (e.g. TRB rings `0xF830`/`0xF860`, event buffer `0xFA00`) → same layout as `0xD5` |

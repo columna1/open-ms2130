@@ -44,21 +44,26 @@ void flash_trial_clear_header(void) {
     }
 }
 
-static __xdata uint16_t next_page = NO_UPDATE; /* the only page the update accepts now */
+__xdata uint16_t flash_update_next = NO_UPDATE; /* the only page the update accepts now */
+__xdata uint8_t flash_update_state = FLASH_UPDATE_IDLE;
 static __xdata uint16_t header_sum, code_sum;
 
 void flash_update_abort(void) {
-    next_page = NO_UPDATE;
+    flash_update_next = NO_UPDATE;
+    flash_update_state = FLASH_UPDATE_IDLE;
 }
 
 /* ms213x_flash gives up on a control transfer after 300 ms, less than erasing the whole image
  * takes: erase only the header's sector now, the others just before their first page. */
 void flash_update_begin(void) {
-    next_page = NO_UPDATE;
+    flash_update_next = NO_UPDATE;
     header_sum = 0u;
     code_sum = 0u;
+    flash_update_state = FLASH_UPDATE_FAILED;
     spi_flash_sector_erase(0uL);
-    if (!spi_flash_error) next_page = 0u;
+    if (spi_flash_error) return;
+    flash_update_next = 0u;
+    flash_update_state = FLASH_UPDATE_ACTIVE;
 }
 
 /* Add a page to the running checksums. Returns 0 if its magic or checksums are wrong. */
@@ -80,8 +85,8 @@ static uint8_t page_check(uint16_t page, const __xdata uint8_t *buf) {
     return 1u;
 }
 
-void flash_update_page(uint32_t addr, __xdata uint8_t *buf, uint16_t len) {
-    uint16_t page = next_page;
+void flash_update_page(uint32_t addr, __xdata uint8_t *buf, uint16_t len, uint8_t fast) {
+    uint16_t page = flash_update_next;
 
     if (addr >= ERASE_END) { /* not part of the image */
         spi_flash_write_page(addr, buf, len);
@@ -89,7 +94,8 @@ void flash_update_page(uint32_t addr, __xdata uint8_t *buf, uint16_t len) {
     }
     /* Anything but the next whole page ends the update, without the magic. The host has to
        start over with an erase. */
-    next_page = NO_UPDATE;
+    flash_update_next = NO_UPDATE;
+    flash_update_state = FLASH_UPDATE_FAILED;
     if (page == NO_UPDATE || len != SPI_PAGE_SIZE || addr != ((uint32_t)page << 8)) return;
     if (!page_check(page, buf)) return;
     if (page == 0u) {
@@ -99,13 +105,16 @@ void flash_update_page(uint32_t addr, __xdata uint8_t *buf, uint16_t len) {
         spi_flash_sector_erase(addr);
         if (spi_flash_error) return;
     }
-    spi_flash_write_page(addr, buf, SPI_PAGE_SIZE);
+    if (fast) spi_flash_write_page_fast(addr, buf);
+    else      spi_flash_write_page(addr, buf, SPI_PAGE_SIZE);
     if (spi_flash_error) return;
     if (page == LAST_PAGE) {
         buf[0] = MAGIC0;
         buf[1] = MAGIC1;
         spi_flash_write_page(0uL, buf, 2u);
+        if (!spi_flash_error) flash_update_state = FLASH_UPDATE_DONE;
         return;
     }
-    next_page = page + 1u;
+    flash_update_next = page + 1u;
+    flash_update_state = FLASH_UPDATE_ACTIVE;
 }

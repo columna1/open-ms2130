@@ -142,6 +142,71 @@ void spi_flash_write_page(uint32_t addr, const __xdata uint8_t *buf, uint16_t le
     }
 }
 
+#ifdef BOARD_MS2130S
+/* SPICFG bits 7:6 make SPIDAT a queue: four writes start one 32-bit transfer, then SPIF rises
+ * once and four reads return the answer. Opcode and address still go out byte by byte, with the
+ * queue switched on inside the transaction. Stock toggles SPI_CTRL2 bit 6 at both switches. */
+static void spi_queue(uint8_t on) {
+    if (on) SPICFG |= 0xC0;
+    else    SPICFG &= 0x3F;
+    SPI_CTRL2 &= 0xBFu;
+    SPI_CTRL2 |= 0xD0u;
+}
+
+static void spi_queue_wait(void) {
+    for (uint16_t t = 0; t < 30000u; t++) {
+        if (SPIF) {
+            SPICON = 0xC0;
+            return;
+        }
+    }
+    spi_flash_error = 1u;
+}
+
+static void spi_page_cmd(uint8_t op, uint32_t addr) {
+    SPI_CS = 0;
+    spi_xfer(op);
+    spi_xfer((uint8_t)(addr >> 16));
+    spi_xfer((uint8_t)(addr >> 8));
+    spi_xfer((uint8_t)addr);
+    spi_queue(1u);
+}
+
+void spi_flash_read_page_fast(uint32_t addr, __xdata uint8_t *buf) {
+    SPI_OP_BEGIN();
+    spi_page_cmd(SPI_CMD_READ_DATA, addr);
+    for (uint8_t n = 64u; n != 0u && !spi_flash_error; n--) {
+        SPIDAT = 0xFF;
+        SPIDAT = 0xFF;
+        SPIDAT = 0xFF;
+        SPIDAT = 0xFF;
+        spi_queue_wait();
+        *buf++ = SPIDAT;
+        *buf++ = SPIDAT;
+        *buf++ = SPIDAT;
+        *buf++ = SPIDAT;
+    }
+    SPI_CS = 1;
+    spi_queue(0u);
+}
+
+void spi_flash_write_page_fast(uint32_t addr, const __xdata uint8_t *buf) {
+    SPI_OP_BEGIN();
+    spi_write_enable();
+    spi_page_cmd(SPI_CMD_PAGE_PROG, addr);
+    for (uint8_t n = 64u; n != 0u && !spi_flash_error; n--) {
+        SPIDAT = *buf++;
+        SPIDAT = *buf++;
+        SPIDAT = *buf++;
+        SPIDAT = *buf++;
+        spi_queue_wait();
+    }
+    SPI_CS = 1;
+    spi_queue(0u);
+    spi_wait_busy();
+}
+#endif
+
 void spi_flash_chip_erase(void) {
     SPI_OP_BEGIN();
     spi_write_enable();

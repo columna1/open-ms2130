@@ -37,6 +37,7 @@ endif
 # Check: the link (DSEG must fit) and tools/stack_depth.py vs. the stack space in build/open_ms2130.mem.
 NOOPT_dwc3      = --noinvariant --nogcse
 NOOPT_edid      = --noinvariant
+NOOPT_flash_update = --noinvariant --nogcse
 NOOPT_nosig     = --noinvariant
 NOOPT_spi_flash = --noinvariant
 NOOPT_uvc       = --noinvariant --noinduction
@@ -118,6 +119,11 @@ ctl-win: $(B)/open-ms2130-ctl.exe
 $(B)/open-ms2130-ctl: tools/open_ms2130_ctl.c | $(B)
 	$(CC) -O2 -Wall -Wextra $< -o $@ $$(pkg-config --cflags --libs libusb-1.0)
 
+# Our own flasher, MS2130S only for now (Linux/macOS, libusb-1.0)
+flash-tool: $(B)/open-ms2130-flash
+$(B)/open-ms2130-flash: tools/open_ms2130_flash.c | $(B)
+	$(CC) -O2 -Wall -Wextra $< -o $@ $$(pkg-config --cflags --libs libusb-1.0)
+
 $(B)/open-ms2130-ctl.exe: tools/open_ms2130_ctl.c | $(B)
 	$(WIN_CC) -O2 -Wall -Wextra -static $< -o $@ -lsetupapi -lhid
 
@@ -144,9 +150,10 @@ test: tests/hdmitx_test.c tests/codec_test.c src/hdmitx.c src/hdmitx.h src/codec
 # Leave local research, backups and release artifacts alone.
 GENERATED = *.rel *.asm *.lst *.rst *.sym open_ms2130.ihx open_ms2130.lk open_ms2130.map \
             open_ms2130.mem open_ms2130.bin fw_version.h open-ms2130-ctl open-ms2130-ctl.exe \
-            ctl_win_test.exe hdmitx_test codec_test flash_update_test hdmirx_s_test
+            ctl_win_test.exe hdmitx_test codec_test flash_update_test hdmirx_s_test \
+            open-ms2130-flash
 clean:
 	rm -f $(foreach dir,build build-ms2131 build-ms2130s,$(addprefix $(dir)/,$(GENERATED)))
 
-.PHONY: all verify flash ctl ctl-win ctl-win-test test clean FORCE
+.PHONY: all verify flash flash-tool ctl ctl-win ctl-win-test test clean FORCE
 FORCE:

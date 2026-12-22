@@ -36,8 +36,37 @@ static uint8_t *cs_pin(void) { /* called for each assignment: ends a transaction
     pos = 0;
     return &cs;
 }
-static uint8_t *data_reg(void) { sent = 1; return &dat; }
+static uint8_t SPI_CTRL2, SPICFG, SPICON;
+static uint8_t queue[4];
+static unsigned queued, answers;
+static int fast;
+/* Queue mode: four writes, then for a read command four reads. The hook sees no difference
+ * between them, so it goes by the command. */
+static uint8_t *data_reg(void) {
+    if (SPICFG & 0xC0) {
+        CHECK((SPICFG & 0xC0) == 0xC0 && (SPI_CTRL2 & 0xD0) == 0xD0 && pos >= 4);
+        if (answers) return &queue[4 - answers--];
+        CHECK(queued < 4);
+        return &queue[queued++];
+    }
+    CHECK(!queued && !answers);
+    sent = 1;
+    return &dat;
+}
+static void shift(void);
 static uint8_t *spif_bit(void) {
+    if (queued) {
+        CHECK(queued == 4);
+        CHECK(SPICON == 0xC0);     /* the last completion was cleared */
+        for (int i = 0; i < 4; i++) { dat = queue[i]; sent = 1; shift(); queue[i] = dat; }
+        queued = 0;
+        answers = cmd[0] == 0x03 ? 4 : 0;
+        SPICON = 0x40;
+    }
+    shift();
+    return &spif;
+}
+static void shift(void) {
     if (sent) {
         uint8_t in = dat;
         sent = 0; xfers++;
@@ -52,9 +81,8 @@ static uint8_t *spif_bit(void) {
         pos++;
         spif = !failing(DEAD);
     }
-    return &spif;
 }
-static uint8_t P2, P3, SPI_CTRL2, SPICFG, SPICON, REG_SPI_MUX;
+static uint8_t P2, P3, REG_SPI_MUX;
 #define SPI_CS (*cs_pin())
 #define SPIDAT (*data_reg())
 #define SPIF   (*spif_bit())
@@ -66,11 +94,12 @@ static uint8_t image[(IMAGE_LEN + 255) & ~255u];
 static void reset(void) {
     memset(erases, 0, sizeof erases);
     writes = 0; fault = OK; fail_at = 0; busy = 0; wren = 0; xfers = 0;
+    queued = answers = 0; SPICFG = 0; SPICON = 0xC0; SPI_CTRL2 = 0xD0; pos = 0; cs = 1;
 }
 static void put_page(unsigned page) {
     uint8_t buf[256];
     memcpy(buf, &image[page * 256], 256);
-    flash_update_page(page * 256u, buf, 256);
+    flash_update_page(page * 256u, buf, 256, fast);
 }
 static void update(unsigned from, unsigned to) { for (unsigned p = from; p < to; p++) put_page(p); }
 static int bootable(void) { return flash[0] == 0x3C && flash[1] == 0xC3; }
@@ -97,8 +126,15 @@ static void test_update(void) {
     memset(flash, 0x55, sizeof flash);
     reset(); flash_update_begin(); update(0, 0x180);
     CHECK(!bootable() && flash[0] == 0xFF);
+    CHECK(flash_update_state == FLASH_UPDATE_ACTIVE && flash_update_next == 0x180);
     put_page(0x180);
+    CHECK(flash_update_state == FLASH_UPDATE_DONE && flash_update_next == 0xFFFF);
     CHECK(!memcmp(flash, image, IMAGE_LEN));
+    for (unsigned p = 0; p < 0x181; p++) {
+        uint8_t b[256];
+        spi_flash_read_page_fast(p * 256u, b);
+        CHECK(!spi_flash_error && !memcmp(b, flash + p * 256, 256) && cs == 1 && !(SPICFG & 0xC0));
+    }
     for (unsigned s = 0; s < FLASH_SIZE / 4096; s++) CHECK(erases[s] == (s < 0x19));
     CHECK(flash[0x19000] == 0x55);
     put_page(0);                             /* finished: the image area is closed again */
@@ -113,7 +149,7 @@ static void test_refused(void) {
     flash_update_begin(); update(0, 8); update(7, 0x181); CHECK(!bootable());
     flash_update_begin(); update(1, 0x181); CHECK(!bootable());
     flash_update_begin(); update(0, 0x180);
-    memcpy(buf, image + 0x18000, 256); flash_update_page(0x18000, buf, 4); CHECK(!bootable());
+    memcpy(buf, image + 0x18000, 256); flash_update_page(0x18000, buf, 4, fast); CHECK(!bootable());
     put_page(0x180); CHECK(!bootable());
     flash_update_begin(); update(0, 0x100); flash_update_abort(); update(0x100, 0x181); CHECK(!bootable());
     for (unsigned i = 0; i < 4; i++) {       /* magic, header, code, trailer */
@@ -132,7 +168,7 @@ static void test_faults(void) {
         memset(flash, 0x55, sizeof flash);
         reset(); fault = k; fail_at = at[i];
         flash_update_begin(); update(0, 0x181);
-        CHECK(!bootable());
+        CHECK(!bootable() && flash_update_state == FLASH_UPDATE_FAILED);
         reset(); flash_update_begin(); update(0, 0x181);   /* the flash answers again: retry works */
         CHECK(!memcmp(flash, image, IMAGE_LEN));
     }
@@ -147,9 +183,11 @@ int main(void) {
     for (unsigned i = 0x30; i < IMAGE_LEN - 4; i++) c += image[i];
     image[0x18030] = h >> 8; image[0x18031] = h; image[0x18032] = c >> 8; image[0x18033] = c;
     test_trial();
-    test_update();
-    test_refused();
-    test_faults();
+    for (fast = 0; fast < 2; fast++) {
+        test_update();
+        test_refused();
+        test_faults();
+    }
     puts("flash_update_test passed");
     return 0;
 }
