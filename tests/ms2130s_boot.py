@@ -199,7 +199,7 @@ def simulate(build, ss, dead_flash=False):
     assert config[63:70] == bytes.fromhex("07 05 84 03 40 00 10")
     assert config[70:] == (bytes.fromhex("06 30 00 00 40 00") if ss else b"")
     assert hid[7:9] == bytes([0x85, 1]) and hid[-5:] == bytes.fromhex("95 08 b1 02 c0")
-    assert reg[:5] == bytes.fromhex("01 b5 d1 48 64")
+    assert reg == bytes.fromhex("01 b5 d1 48 64 00 00 00 00")
     assert info[:3] == bytes.fromhex("01 a1 04") and info[3] >= 15, info.hex()
     # HDMI receiver clock, EDID header, DDC handed back with hot-plug high
     assert rows[0xd1c0][-1] == bytes.fromhex("10 02 00 20 00 02 00 01")

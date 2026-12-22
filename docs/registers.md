@@ -258,7 +258,7 @@ Both report framings are accepted. libusb clients send and read the 8 data bytes
 
 | Cmd | Direction | Meaning |
 | :--- | :--- | :--- |
-| `0xB5` | Set+Get | Read XDATA: `B5 <hi> <lo>` → response byte 3 |
+| `0xB5` | Set+Get | Read XDATA: `B5 <hi> <lo>` → response byte 3. The MS2130S build answers with four consecutive bytes (3..6) like stock, and loads the HDMI core's 32-bit latch from the right register first, so one command reads a whole `0xE000`–`0xEFFF` register consistently |
 | `0xB6` | Set | Write XDATA: `B6 <hi> <lo> <val>` |
 | `0xC5` | Set+Get | Read 8051 SFR: `C5 <sfr>` → response byte 2 |
 | `0xC6` | Set | Write 8051 SFR: `C6 <sfr> <val>` |

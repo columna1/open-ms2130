@@ -625,7 +625,15 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
             hid_resp_buf[0] = HID_OP_READ_XDATA;
             hid_resp_buf[1] = cmd[1];
             hid_resp_buf[2] = cmd[2];
+#ifdef BOARD_MS2130S
+            /* Four bytes, like stock. HDMI core registers share one 32-bit read latch that
+             * byte 0 loads, so load it from the register asked for first. */
+            if ((cmd[1] & 0xF0u) == 0xE0u) (void)xdata_read(addr16 & 0xFFFCu);
+            for (uint8_t i = 0u; i < 4u; i++) hid_resp_buf[3u + i] = xdata_read(addr16 + i);
+            hid_resp_buf[7] = 0u;
+#else
             hid_resp_buf[3] = xdata_read(addr16);
+#endif
             break;
 
         case HID_OP_WRITE_XDATA: /* Write XDATA: B6 hi lo val */
