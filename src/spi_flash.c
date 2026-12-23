@@ -36,7 +36,9 @@
 #define SPI_BUSY_POLLS     500000uL
 #define SPI_NO_ANSWER      255u
 __xdata uint8_t spi_flash_error = 0u;
-#define SPI_OP_BEGIN()     do { spi_flash_error = 0u; SPICFG &= 0x3F; } while (0)
+static __xdata uint8_t spi_erasing = 0u;   /* spi_flash_erase_start() not finished yet */
+static void spi_op_begin(void);
+#define SPI_OP_BEGIN()     spi_op_begin()
 #else
 #define SPI_OP_BEGIN()     SPICFG &= 0x3F
 #endif
@@ -73,6 +75,17 @@ static void spi_wait_busy(void) {
         if (silent == SPI_NO_ANSWER) break;
     }
     spi_flash_error = 1u;
+}
+
+/* An operation during a background erase waits for the erase first */
+static void spi_op_begin(void) {
+    spi_flash_error = 0u;
+    SPICFG &= 0x3F;
+    if (spi_erasing) {
+        spi_erasing = 0u;
+        spi_wait_busy();
+        spi_flash_error = 0u;
+    }
 }
 #else
 static void spi_wait_busy(void) {
@@ -215,6 +228,33 @@ void spi_flash_chip_erase(void) {
     SPI_CS = 1;
     spi_wait_busy();
 }
+
+#ifdef BOARD_MS2130S
+/* Sector erase without the wait, which can take longer than the main loop should stand still */
+void spi_flash_erase_start(uint32_t addr) {
+    SPI_OP_BEGIN();
+    spi_write_enable();
+    SPI_CS = 0;
+    spi_xfer(SPI_CMD_SECTOR_ERASE);
+    spi_xfer((uint8_t)(addr >> 16));
+    spi_xfer((uint8_t)(addr >> 8));
+    spi_xfer((uint8_t)addr);
+    SPI_CS = 1;
+    spi_erasing = 1u;
+}
+
+uint8_t spi_flash_erase_busy(void) {
+    uint8_t st;
+    if (!spi_erasing) return 0u;
+    SPI_CS = 0;
+    spi_xfer(SPI_CMD_READ_SR);
+    st = spi_xfer(0xFF);
+    SPI_CS = 1;
+    if (!spi_flash_error && (st & SPI_SR_WIP)) return 1u;
+    spi_erasing = 0u;
+    return 0u;
+}
+#endif
 
 static void spi_erase_cmd(uint8_t op, uint32_t addr) {
     SPI_OP_BEGIN();

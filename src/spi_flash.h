@@ -13,6 +13,8 @@ extern __xdata uint8_t spi_flash_error;
 /* Whole-page transfers through the controller's 4-byte queue, like stock */
 void spi_flash_read_page_fast(uint32_t addr, __xdata uint8_t *buf);
 void spi_flash_write_page_fast(uint32_t addr, const __xdata uint8_t *buf);
+void spi_flash_erase_start(uint32_t addr);  /* 4 KB sector, in the background */
+uint8_t spi_flash_erase_busy(void);
 #endif
 
 void spi_flash_init(void);

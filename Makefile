@@ -97,8 +97,8 @@ test-boot: $(B)/open_ms2130.ihx
 
 # Never reuse a header from an earlier build with a different template.
 $(B)/open_ms2130.bin: FORCE
-flash:
-	$(error The MS2130S build boots once per flash. Use open-ms2130-flash, see docs/MS2130S.md)
+flash: $(B)/open_ms2130.bin $(B)/open-ms2130-flash
+	$(B)/open-ms2130-flash $<
 else
 flash: $(B)/open_ms2130.bin
 	$(MS213X_FLASH) -w $<

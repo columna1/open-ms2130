@@ -6,6 +6,9 @@
 #include "uvc.h"
 #include "usb_hid.h"
 #include "dwc3.h"
+#ifdef BOARD_MS2130S
+#include "flash_update.h"
+#endif
 #ifdef BOARD_MS2131
 #include "hdmitx.h"
 #include "codec.h"
@@ -933,6 +936,7 @@ void hdmirx_poll(void) {
     hdmi_poll_div = 0u;
     hdmi_poll_uf = (uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3);
 
+    flash_trial_tick(usb_hid_is_configured());
     hdmirx_s_poll();
     if (hdmi_locked != hdmi_s_told) {
         hdmi_s_told = hdmi_locked;

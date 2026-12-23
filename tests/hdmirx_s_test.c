@@ -224,8 +224,13 @@ static void test_edid(void) {
     expect_size(1024, 768);
 }
 
+static unsigned trial_calls;
+uint8_t usb_hid_is_configured(void) { return 1; }
+void flash_trial_tick(uint8_t configured) { CHECK(configured == 1); trial_calls++; }
+
 int main(void) {
     test_init(); test_modes(); test_loss(); test_deep_colour(); test_equalizer(); test_dead_phy(); test_edid();
+    CHECK(trial_calls > 20);               /* the header restore gets its 10 Hz tick */
     puts("MS2130S HDMI receiver tests passed");
     return 0;
 }

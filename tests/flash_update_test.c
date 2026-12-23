@@ -87,6 +87,10 @@ static uint8_t P2, P3, REG_SPI_MUX;
 #define SPIDAT (*data_reg())
 #define SPIF   (*spif_bit())
 
+static uint8_t code[0x1000];        /* the running program */
+#define CODE_BYTE(a) (*code_at(a))
+static const uint8_t *code_at(unsigned a) { CHECK(a < 0x1000 - 0x30); return &code[a]; }
+
 #include "../src/spi_flash.c"
 #include "../src/flash_update.c"
 
@@ -120,6 +124,65 @@ static void test_trial(void) {
     reset(); memset(flash, 0, 16); trial_dbg_cleared = 0;
     flash_trial_clear_header();              /* never saw a magic: claim and write nothing */
     CHECK(!trial_dbg_cleared && !writes);
+}
+
+/* A valid magic always stands on a whole image, whenever the power goes */
+static int steps(int n) {
+    int i = 0;
+    for (; i < n && trial_dbg_state != TRIAL_DONE && trial_dbg_state != TRIAL_FAILED; i++) {
+        unsigned w = writes;
+        flash_trial_poll();
+        CHECK(writes - w <= 2);              /* one page per main loop pass, the magic with the last */
+        CHECK(!bootable() || !memcmp(flash, image, IMAGE_LEN));
+    }
+    return i;
+}
+static void boot(void) {
+    reset(); memcpy(flash, image, IMAGE_LEN); flash_update_abort();
+    trial_dbg_cleared = 0; trial_dbg_state = TRIAL_OFF; trial_ticks = 0; spi_erasing = 0;
+    flash_trial_clear_header();
+    CHECK(trial_dbg_state == TRIAL_WAIT && !bootable());
+}
+static void configured(void) { for (int i = 0; i < 30; i++) flash_trial_tick(1); CHECK(trial_dbg_state == TRIAL_CHECK); }
+
+static void test_restore(void) {
+    unsigned total, ops;
+    boot(); steps(100); CHECK(writes == 1);              /* no host, no write */
+    for (int i = 0; i < 100; i++) flash_trial_tick(i % 30 != 29); /* never 3 s in one go */
+    steps(100); CHECK(writes == 1 && trial_dbg_state == TRIAL_WAIT);
+    flash_trial_tick(0); configured();
+    flash_trial_tick(0);                                 /* once begun it carries on */
+    total = steps(1000); ops = writes;
+    CHECK(trial_dbg_state == TRIAL_DONE && bootable() && !memcmp(flash, image, IMAGE_LEN));
+    CHECK(erases[0] == 1 && ops == 1 + 1 + 16 + 1);
+    for (unsigned s = 1; s < FLASH_SIZE / 4096; s++) CHECK(!erases[s]);
+    flash_trial_tick(1); flash_trial_poll(); CHECK(writes == ops);
+
+    /* flash holds something else than the running program: nothing is erased */
+    static const unsigned at[] = { 0x08, 0x30, 0x123, 0xFFF, 0x18030, 0x18031 };
+    for (unsigned i = 0; i < sizeof at / sizeof *at; i++) {
+        boot(); flash[at[i]] ^= 1; configured(); steps(1000);
+        CHECK(trial_dbg_state == TRIAL_FAILED && writes == 1 && !bootable());
+    }
+    /* another flash operation during the erase waits for it */
+    boot(); configured();
+    while (trial_dbg_state != TRIAL_ERASE) flash_trial_poll();
+    CHECK(busy);
+    uint8_t b[4]; spi_flash_read(0x5000, b, 4);
+    CHECK(!busy && !memcmp(b, image + 0x5000, 4));
+    steps(1000); CHECK(trial_dbg_state == TRIAL_DONE && !memcmp(flash, image, IMAGE_LEN));
+    /* an update at any point wins */
+    for (unsigned n = 0; n <= total; n++) {
+        boot(); configured(); steps(n);
+        flash_update_begin(); steps(5); update(0, 0x100); steps(5); CHECK(!bootable());
+        update(0x100, 0x181); steps(100);
+        CHECK(flash_update_state == FLASH_UPDATE_DONE && !memcmp(flash, image, IMAGE_LEN));
+    }
+    /* the flash fails somewhere */
+    for (unsigned k = DEAD; k <= STUCK; k++) for (unsigned w = 1; w < ops; w++) {
+        boot(); configured(); fault = k; fail_at = w; steps(300);
+        CHECK(!bootable() && trial_dbg_state != TRIAL_DONE);
+    }
 }
 
 static void test_update(void) {
@@ -182,7 +245,9 @@ int main(void) {
     for (unsigned i = 2; i < 0x30; i++) if (i < 0xC || i > 0xF) h += image[i];
     for (unsigned i = 0x30; i < IMAGE_LEN - 4; i++) c += image[i];
     image[0x18030] = h >> 8; image[0x18031] = h; image[0x18032] = c >> 8; image[0x18033] = c;
+    memcpy(code, image + 0x30, sizeof code);
     test_trial();
+    test_restore();
     for (fast = 0; fast < 2; fast++) {
         test_update();
         test_refused();

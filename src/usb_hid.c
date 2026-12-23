@@ -155,9 +155,8 @@ static const __code uint8_t desc_str1[24] = {
 };
 #ifdef BOARD_MS2130S
 static const __code uint8_t desc_str2[] = {
-    34, 0x03,
-    'M',0,'S',0,'2',0,'1',0,'3',0,'0',0,'S',0,' ',0,
-    'R',0,'e',0,'c',0,'o',0,'v',0,'e',0,'r',0,'y',0
+    32, 0x03,
+    'M',0,'S',0,'2',0,'1',0,'3',0,'0',0,'S',0,' ',0,'C',0,'a',0,'p',0,'t',0,'u',0,'r',0,'e',0
 };
 #elif defined(BOARD_MS2131)
 /* Product name: many programs show it after the manufacturer's */
@@ -1328,6 +1327,12 @@ void usb_hid_init(void) {
 uint8_t usb_hid_audio_alt(void) {
     return audio_alt;
 }
+
+#ifdef BOARD_MS2130S
+uint8_t usb_hid_is_configured(void) {
+    return usb_config_val == 1u;
+}
+#endif
 
 #ifdef BOARD_MS2130S
 /*

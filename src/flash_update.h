@@ -4,8 +4,18 @@
 
 #include <stdint.h>
 
-/* MS2130S only: one-shot boot and HID firmware update (docs/MS2130S.md) */
-void flash_trial_clear_header(void);
+/* MS2130S only: trial boot and HID firmware update (docs/MS2130S.md) */
+void flash_trial_clear_header(void);                /* before USB */
+void flash_trial_tick(uint8_t configured);          /* ~10 Hz */
+void flash_trial_poll(void);                        /* main loop */
+#define TRIAL_OFF    0u /* header not cleared by this boot, or an update took over */
+#define TRIAL_WAIT   1u /* cleared, waiting for USB */
+#define TRIAL_CHECK  2u
+#define TRIAL_ERASE  3u
+#define TRIAL_WRITE  4u
+#define TRIAL_DONE   5u /* header valid again */
+#define TRIAL_FAILED 6u /* the next power-up enters the ROM loader */
+extern __xdata uint8_t trial_dbg_state;
 void flash_update_begin(void);                      /* HID 0xFE */
 void flash_update_abort(void);                      /* USB reset */
 /* A completed HID 0xF8 write. May change the first two bytes of buf. */
