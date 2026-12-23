@@ -6,6 +6,7 @@
 
 void usb_hid_init(void);
 void usb_hid_poll(void);
+void usb_hid_collect(void);   /* MS2130S: empty the event buffer during a blocking wait */
 uint8_t usb_hid_audio_alt(void);
 uint8_t usb_hid_is_superspeed(void); /* 1 = SuperSpeed link, 0 = High-Speed */
 

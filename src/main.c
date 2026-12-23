@@ -101,12 +101,15 @@ void main(void) {
     xinit_fixup();
 
 #ifdef BOARD_MS2130S
-    /* USB recovery first, then video and HDMI input. No audio yet. */
+    /* USB recovery first, then video, audio and HDMI input. */
+    *(volatile __xdata uint8_t *)REG_AUD_PKT_CTRL = AUD_PKT_STOP;   /* still running after a watchdog restart */
+    *(volatile __xdata uint8_t *)REG_VID_PKT_CTRL = VID_PKT_STOP;
     spi_flash_init();
     flash_trial_clear_header();
     settings_init();
     usb_hid_init();
     video_init();
+    audio_init();
     hdmirx_init(edid_init());
     for (;;) {
         usb_hid_poll();

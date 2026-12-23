@@ -65,6 +65,7 @@ static void put16(uint16_t a, uint16_t v) {
 
 static void wait_ms(uint8_t ms) {
     while (ms--) {
+        usb_hid_collect();
         for (uint16_t i = 0u; i < 2000u; i++) {
             __asm nop __endasm;
         }
@@ -334,49 +335,56 @@ static const __code uint8_t jpeg_qtab_q75[128] = {
 
 #define JPEG_ENGINES 8u
 
+/* The encoder takes a write with its pixel clock, down to 4 MHz at 640x480 and 10 fps. Back to
+ * back, writes got lost below about 30 fps: the SOF0 width lost its high byte (640 became 128).
+ * The loop is more than ten times as long as the gap that failed. */
+static void jpeg_put(uint16_t reg, uint8_t v) {
+    uint8_t n;
+    XREG(reg) = v;
+    for (n = 40u; n; n--) { __asm nop __endasm; }
+}
+
 /* Once per start, before the pipeline runs: done again on a running bridge, as stock does,
  * the SOF0 marker had a height or width of 0. */
 static void jpeg_configure(uint16_t w, uint16_t h) {
     uint16_t reg = 0xFE04u, count;
     uint16_t rows = h >> 3;
     uint8_t cols = (uint8_t)(w >> 4);
-    uint8_t rem = cols & 7u, i, ea = EA;
+    uint8_t rem = cols & 7u, i;
 
-    EA = 0;
-    XREG(0xFE20) = 0x02u;
-    __asm nop __endasm; __asm nop __endasm; __asm nop __endasm; __asm nop __endasm;
-    __asm nop __endasm; __asm nop __endasm; __asm nop __endasm; __asm nop __endasm;
-    XREG(0xFE20) = 0u;
-    XREG(0xFE20) = 0x01u;                 /* 7:6 = 0: eight engines */
-    for (i = 0u; i < 4u; i++) XREG(0xFE00u + i) = 0u;
+    jpeg_put(0xFE20, 0x02u);
+    jpeg_put(0xFE20, 0u);
+    jpeg_put(0xFE20, 0x01u);                 /* 7:6 = 0: eight engines */
+    for (i = 0u; i < 4u; i++) jpeg_put(0xFE00u + i, 0u);
     cols >>= 3;
     for (i = 0u; i < JPEG_ENGINES; i++) {
         count = rows * (uint8_t)(cols + (i < rem ? 1u : 0u)) - 1u;
-        XREG(reg) = (uint8_t)(h >> 8);
-        XREG(reg + 1u) = (uint8_t)h;
-        XREG(reg + 2u) = 0x01u;
-        XREG(reg + 3u) = 0xE6u;           /* the MS2130's 0xE2 + restart markers */
-        XREG(reg + 4u) = 0u;
-        XREG(reg + 5u) = 0u;
-        XREG(reg + 6u) = (uint8_t)(count >> 8);
-        XREG(reg + 7u) = (uint8_t)count;
+        jpeg_put(reg, (uint8_t)(h >> 8));
+        jpeg_put(reg + 1u, (uint8_t)h);
+        jpeg_put(reg + 2u, 0x01u);
+        jpeg_put(reg + 3u, 0xE6u);           /* the MS2130's 0xE2 + restart markers */
+        jpeg_put(reg + 4u, 0u);
+        jpeg_put(reg + 5u, 0u);
+        jpeg_put(reg + 6u, (uint8_t)(count >> 8));
+        jpeg_put(reg + 7u, (uint8_t)count);
         reg = i ? reg + 8u : 0xFE30u;
     }
-    XREG(0xFE0C) = (uint8_t)(w >> 8);
-    XREG(0xFE0D) = (uint8_t)w;
+    jpeg_put(0xFE0C, (uint8_t)(w >> 8));
+    jpeg_put(0xFE0D, (uint8_t)w);
     for (i = 0u; i < 18u; i++) {
         static const __code uint8_t comp[18] = {  /* 4:2:2 */
             0, 0, 0, 0, 0x21, 0x10, 0, 0, 0x11, 0x07, 0, 0, 0x11, 0x07, 0, 0, 0, 1
         };
-        XREG(0xFE0Eu + i) = comp[i];
+        jpeg_put(0xFE0Eu + i, comp[i]);
     }
-    XREG(0xFE26) = 0u;
-    for (i = 0u; i < 128u; i++) XREG(0xFE27) = jpeg_qtab_q75[i];
-    put16(0xFE21u, w);
-    put16(0xFE23u, h);
-    for (i = 0u; i < 3u; i++) XREG(0xFE00u + i) = 0u;
-    XREG(0xFE03) = 0x01u;
-    EA = ea;
+    jpeg_put(0xFE26, 0u);
+    for (i = 0u; i < 128u; i++) jpeg_put(0xFE27, jpeg_qtab_q75[i]);
+    jpeg_put(0xFE21u, (uint8_t)w);        /* low byte first here */
+    jpeg_put(0xFE22u, (uint8_t)(w >> 8));
+    jpeg_put(0xFE23u, (uint8_t)h);
+    jpeg_put(0xFE24u, (uint8_t)(h >> 8));
+    for (i = 0u; i < 3u; i++) jpeg_put(0xFE00u + i, 0u);
+    jpeg_put(0xFE03, 0x01u);
 }
 
 static void timing_configure(const __code vmode_t *m, uint8_t fps, uint8_t is_mjpeg) {
@@ -522,8 +530,8 @@ void video_stream_stop(void) {
     if (video_streaming) {
         video_streaming = 0u;
         XREG(REG_VID_PKT_CTRL) = VID_PKT_STOP;
-        XREG(0xFE03) = 0u;             /* encoder off */
-        XREG(0xFE20) = 0x02u;
+        jpeg_put(0xFE03, 0u);          /* encoder off */
+        jpeg_put(0xFE20, 0x02u);
         pipeline_stop();
     }
     dwc3_ep_bulk_in_stop(DWC3_EP_BULK_IN_NUM);

@@ -136,18 +136,20 @@ ctl-win-test: tests/ctl_win_test.c tools/open_ms2130_ctl.c | $(B)
 
 # Host-side test of the HDMI OUT hot-plug / EDID code with simulated registers
 TEST_CC = $(CC) -O1 -g -Wall -Wextra -fsanitize=undefined -fsanitize-trap=all -D_FORTIFY_SOURCE=2 -D__xdata= -D__code= '-D__interrupt(n)=' -D__naked= -DBOARD_MS2131 -Isrc
-test: tests/hdmitx_test.c tests/codec_test.c src/hdmitx.c src/hdmitx.h src/codec.c src/codec.h tests/flash_update_test.c src/flash_update.c src/flash_update.h src/spi_flash.c src/spi_flash.h tests/hdmirx_s_test.c tests/video_s_test.c src/video_s.c src/hdmirx.c src/hdmirx.h src/ms2130_regs.h | $(B)
+test: tests/hdmitx_test.c tests/codec_test.c src/hdmitx.c src/hdmitx.h src/codec.c src/codec.h tests/flash_update_test.c src/flash_update.c src/flash_update.h src/spi_flash.c src/spi_flash.h tests/hdmirx_s_test.c tests/video_s_test.c tests/audio_s_test.c src/watchdog.h src/video_s.c src/audio.c src/audio.h src/hdmirx.c src/hdmirx.h src/ms2130_regs.h | $(B)
 	$(PYTHON) -m unittest discover -s tests -p 'test_*.py'
 	$(TEST_CC) tests/hdmitx_test.c -o $(B)/hdmitx_test
 	$(TEST_CC) tests/codec_test.c -o $(B)/codec_test
 	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S tests/flash_update_test.c -o $(B)/flash_update_test
 	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S -Wno-int-to-pointer-cast tests/hdmirx_s_test.c -o $(B)/hdmirx_s_test
 	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S -Wno-int-to-pointer-cast tests/video_s_test.c -o $(B)/video_s_test
+	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S -Wno-int-to-pointer-cast -fno-sanitize=shift tests/audio_s_test.c -o $(B)/audio_s_test
 	$(B)/hdmitx_test
 	$(B)/codec_test
 	$(B)/flash_update_test
 	$(B)/hdmirx_s_test
 	$(B)/video_s_test
+	$(B)/audio_s_test
 
 # Leave local research, backups and release artifacts alone.
 GENERATED = *.rel *.asm *.lst *.rst *.sym open_ms2130.ihx open_ms2130.lk open_ms2130.map \

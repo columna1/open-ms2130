@@ -16,12 +16,14 @@ static uint8_t *simreg(unsigned addr);
 #define __at(x)
 #define __asm
 #define __endasm
-#define nop
+#define nop pace++                  /* counts the delay loops */
+static unsigned pace;
 #include "../src/video_s.c"
 
 unsigned char EA = 1;
 static uint8_t qt[128];
-static unsigned qn, jpeg_on, jpeg_early;
+static unsigned qn, jpeg_on;
+static unsigned collects;
 static unsigned last_addr;
 static uint32_t phase_mask, ticks;
 static int flushed;                 /* 1 = held in reset while running, 2 = released */
@@ -40,7 +42,6 @@ static void hardware(void) {
     if (last_addr == 0xF72A) flushed = (regs[0xF72A] == 0x80 && regs[0xF720] == 0x89) ? 1 : flushed ? 2 : 0;
     if (last_addr == 0xFE27) { CHECK(qn < 128); qt[qn++] = regs[0xFE27]; }
     if (last_addr == 0xFE26) qn = regs[0xFE26];
-    if (last_addr >= 0xFE00 && last_addr < 0xFE70 && last_addr != 0xFE03 && EA && regs[0xFE20] == 1) jpeg_early = 1;   /* not masked */
     if (last_addr == 0xFE03 && regs[0xFE03] == 1) {
         jpeg_on++;                                /* before any video, out of reset */
         CHECK(regs[0xFE20] == 1 && !(regs[0xF007] & 0x80) && !(regs[0xF04C] & 1) && !(regs[0xF050] & 1));
@@ -57,6 +58,10 @@ static uint8_t *simreg(unsigned addr) {
     CHECK(addr < 0xF120 || addr >= 0xF130 || addr == 0xF11B); /* the MS2130's packetizer */
     hardware();
     if (addr == 0xF620 && (regs[0xF04C] | regs[0xF007])) regs[0xF620] &= 0xFE;
+    if (addr >= 0xFE00 && addr < 0xFE70) {            /* the encoder loses writes that come too fast */
+        CHECK(pace >= 40);
+        pace = 0;
+    }
     last_addr = addr;
     return &regs[addr];
 }
@@ -73,11 +78,15 @@ void dwc3_ep_bulk_in_stop(uint8_t ep) { CHECK(ep == 3 && regs[0xF720] == 0x80); 
 
 static void start(uint16_t w, uint16_t h, uint32_t ival) {
     kicked = output_seen = ran_before_output = flushed = 0;
+    unsigned before = collects;
     video_stream_start(w, h, ival, 0);
     CHECK(kicked == 1 && ran_before_output && vid_dbg_latch != 0xFFFF);
+    CHECK(collects - before >= 100);                        /* USB events are fetched while it waits */
     CHECK(vid_dbg_clk2 == 7 && vid_dbg_clk3 == 7);
     CHECK(!(regs[0xFCB9] & 1) && !(regs[0xFC80] & 1));       /* picture on, unsharpened */
 }
+
+void usb_hid_collect(void) { collects++; }
 
 int main(void) {
     phase_mask = 0xFFF00FFFu; ticks = 400000;
@@ -154,10 +163,10 @@ int main(void) {
     static const uint16_t js[][4] = {{640, 480, 299, 299}, {1360, 768, 1055, 959}, {1920, 1080, 2024, 2024}, {720, 576, 431, 359}};
     for (unsigned i = 0; i < 4; i++) {
         unsigned w = js[i][0], h = js[i][1], rem = w / 16 % 8, sum = 0;
-        jpeg_on = jpeg_early = 0;
+        jpeg_on = 0;
         kicked = output_seen = ran_before_output = flushed = 0;
         video_stream_start(w, h, 166666, 1);
-        CHECK(jpeg_on == 1 && !jpeg_early && EA == 1 && (regs[0xF04C] & 3) == 3 && ran_before_output);
+        CHECK(jpeg_on == 1 && EA == 1 && (regs[0xF04C] & 3) == 3 && ran_before_output);
         for (unsigned g = 0; g < 8; g++) {
             const uint8_t *r = &regs[g ? 0xFE30 + (g - 1) * 8 : 0xFE04];
             unsigned n = r[6] << 8 | r[7];

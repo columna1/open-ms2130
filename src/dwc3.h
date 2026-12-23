@@ -84,8 +84,15 @@
 #else
 #define DWC3_DMA_VID_BUF1   0x7800u  /* 30 KB Video Bulk IN ping-pong buffer 1 */
 #endif
+#ifdef BOARD_MS2130S
+#define DWC3_DMA_AUDIO_BUF  0xE800u  /* 2 KB, after the video halves (as stock) */
+#define DWC3_DMA_AUDIO_BUF1 0xEC00u
+#define DWC3_DMA_AUDIO_SIZE 0x0800u
+#else
 #define DWC3_DMA_AUDIO_BUF  0xF000u  /* 1 KB Audio Isoch IN ping-pong buffer (0xF000 & 0xF200) */
 #define DWC3_DMA_AUDIO_BUF1 0xF200u  /* Second 512 B Audio Isoch IN half */
+#define DWC3_DMA_AUDIO_SIZE 0x0400u
+#endif
 #define DWC3_DMA_EP0_DATA2  0xF400u  /* 1 KB EP0 IN overflow (0xF400..0xF7FF): chained 2nd data TRB */
 #define DWC3_DMA_EP0_TRB    0xF800u  /* EP0 TRB (+ 0xF810 for a chained second data TRB) */
 #ifdef BOARD_MS2130S

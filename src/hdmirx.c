@@ -858,14 +858,6 @@ static void hdmirx_s_poll(void) {
     uint16_t clk_rate, w, h;
     uint8_t ready, errors;
 
-    /* ~10 Hz, by loop count or USB frame time (as on the MS2130 below) */
-    if (++hdmi_poll_div < 4000u) {
-        if ((hdmi_poll_div & 63u) != 0u) return;
-        if ((uint16_t)(((uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3) - hdmi_poll_uf) & 0x3FFFu) < 800u) return;
-    }
-    hdmi_poll_div = 0u;
-    hdmi_poll_uf = (uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3);
-
     hdmirx_hpd_poll();
 
     v = dwc_hdmi_read32(HDMI_SETUP_CTRL);
@@ -933,11 +925,28 @@ static void hdmirx_s_poll(void) {
 static __xdata uint8_t hdmi_s_told = 0u;    /* lock state the video stream knows about */
 
 void hdmirx_poll(void) {
+    /* ~10 Hz, by loop count or USB frame time (as on the MS2130 below) */
+    if (++hdmi_poll_div < 4000u) {
+        if ((hdmi_poll_div & 63u) != 0u) return;
+        if ((uint16_t)(((uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3) - hdmi_poll_uf) & 0x3FFFu) < 800u) return;
+    }
+    hdmi_poll_div = 0u;
+    hdmi_poll_uf = (uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3);
+
     hdmirx_s_poll();
-    if (hdmi_locked == hdmi_s_told) return;
-    hdmi_s_told = hdmi_locked;
-    if (hdmi_locked) uvc_on_hdmi_locked();
-    else             uvc_on_hdmi_unlocked();
+    if (hdmi_locked != hdmi_s_told) {
+        hdmi_s_told = hdmi_locked;
+        if (hdmi_locked) {
+            audio_on_hdmi_lock();
+            uvc_on_hdmi_locked();
+        } else {
+            audio_on_hdmi_unlock();
+            uvc_on_hdmi_unlocked();
+        }
+    } else if (hdmi_locked && audio_poll_rate()) {
+        audio_on_hdmi_lock();
+    }
+    audio_watchdog_poll();
 }
 #else
 void hdmirx_poll(void) {

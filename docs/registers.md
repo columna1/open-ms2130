@@ -295,6 +295,17 @@ Both report framings are accepted. libusb clients send and read the 8 data bytes
 | `9` mjpeg peak | `d0..2` largest sampled frame size in the last ~1 s window — *protocol ≥ 2* |
 | `5`/`6`/`10` uid | SPI flash 128-bit Unique ID bytes `0..5` / `6..11` / `12..15` (`d0..3`); also the USB iSerial as 32 hex chars. Before protocol 3 the UID was 64-bit and page 6 carried only bytes `6..7` |
 
+## MS2130S audio path (`src/audio.c`)
+
+The receiver FIFO (`0xE240`, `0xE25C`, `0xE27C`, `0xE364`) and N/CTS (`0xE394`, `0xE390`) are as on the MS2130. Measured on the card in [MS2130S.md](MS2130S.md) unless marked *stock*.
+
+* `0xFC00–0xFC10`: receiver audio clock PLL; set for the source rate from N and CTS (`audio_s_clock_set()`, stock `0x8DCB` / `0x996C`). `0xFC16`: status, low bits 7 or 3 = running.
+* `0xF700–0xF70B`: audio packetizer, laid out like `0xF100` on the MS2130. It writes nothing until the endpoint has a transfer.
+* `0xF0B0–0xF0BB`, `0xF084–0xF086`, `0xF025–0xF027`: audio path setup (*stock* `0xB8E8`).
+* `0xF080` bit 7: must be set, otherwise the samples clip at full scale.
+* `0xD28E` bit 1: clear = silence.
+* `0xD2A2` / `0xD2A3`: level for both channels. `0xD2A2` = 9 passes full level (*stock*), 8 uses `0xD2A3`: out = in × (256 − v) / 256, `FF` = silent. `0xD2A4/A5` and `0xD2A6/A7` are two more stages that do the same.
+
 ## MS2130S video path (`src/video_s.c`)
 
 Measured on the card in [MS2130S.md](MS2130S.md) unless marked *stock* (taken from the stock firmware's order, effect not isolated).

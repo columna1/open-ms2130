@@ -31,6 +31,11 @@ void uvc_on_hdmi_unlocked(void) { CHECK(told_locked && !hdmirx_is_locked()); tol
 static uint8_t video_cs = 0;
 void video_set_input_colorspace(uint8_t cs, uint8_t full) { (void)full; video_cs = cs; }
 uint8_t audio_is_streaming(void) { return 0; }
+static int audio_locked, audio_polls, audio_wedged;
+void audio_on_hdmi_lock(void) { CHECK(hdmirx_is_locked()); audio_locked = 1; audio_wedged = 0; }
+void audio_on_hdmi_unlock(void) { CHECK(!hdmirx_is_locked()); audio_locked = 0; }
+uint8_t audio_poll_rate(void) { CHECK(audio_locked && hdmirx_is_locked()); return (uint8_t)audio_wedged; }
+void audio_watchdog_poll(void) { audio_polls++; }
 
 /* --- source, cable, PHY and mode detector --- */
 static struct { uint16_t clk, w, h, htot; uint8_t cd; } src;
@@ -156,6 +161,8 @@ static void test_modes(void) {
     CHECK(hdmi_dbg_acquires == 6 && phy[0x32] == 0x4445 && hdmi_dbg_eq == 0);
     run(100);
     CHECK(hdmi_dbg_acquires == 6); /* a good link is left alone */
+    audio_polls = 0; audio_wedged = 1; run(10);
+    CHECK(audio_polls == 10 && !audio_wedged); /* ~10 Hz, and a wedged FIFO is restarted */
 }
 
 static void test_loss(void) {

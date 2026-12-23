@@ -17,8 +17,11 @@ def put(addr, data):
 
 def bridge(addr, data, base, write=False):
     # Back the controller's last 4 KiB of SRAM and Cxxx registers with
-    # separate simulator XRAM pages. Register reads return canned responses.
+    # separate simulator XRAM pages. Register reads return canned responses. SRAM below
+    # 0xF000 (video and audio buffers) shares a page of its own at 0x7000.
     offset = f"{base}+((sfr[{addr+1}]&15)<<8)+sfr[{addr}]"
+    if base == 0x3000:
+        offset += f"+(sfr[{addr+1}]<240)*0x4000"
     commands = []
     for i in range(4):
         reg, mem = f"sfr[{data+i}]", f"xram[{offset}+{i}]"
@@ -35,7 +38,7 @@ def run_simulator(build, cmds, poll):
     with tempfile.TemporaryDirectory() as tmp:
         sim = subprocess.Popen(['s51', '-q', '-b', '-c', '-'], cwd=build, stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        timer = threading.Timer(30, sim.kill)
+        timer = threading.Timer(90, sim.kill)
         timer.start()
         try:
             batch = []
@@ -64,7 +67,7 @@ def run_simulator(build, cmds, poll):
     return out.decode()
 
 
-def simulate(build, ss, dead_flash=False):
+def simulate(build, ss, dead_flash=False, hang=False):
     symbols = (build / "open_ms2130.map").read_text()
     poll = int(re.search(r"C:\s+([\dA-Fa-f]+)\s+_usb_hid_poll\b", symbols)[1], 16)
     cleared = int(re.search(r"D:\s+([\dA-Fa-f]+)\s+_trial_dbg_cleared\b", symbols)[1], 16)
@@ -77,10 +80,13 @@ def simulate(build, ss, dead_flash=False):
             # HDMI: receiver clock locked, PHY transactions complete, 5V and a stable clock
             put(0xd1d6, [7]), put(0xefe3, [0x10]), put(0xe003, [0x0f]), put(0xe09c, [0x55, 0x2b, 3, 0]),
             f'break {poll:#x}',
-            'break sfr w 0xd6', 'commands 2 ' + bridge(0xd5, 0xd1, 0x4000),
+            'break sfr w 0xd6', 'commands 2 expression xram[0x6004]=1;' + bridge(0xd5, 0xd1, 0x4000),
             'break sfr w 0xde', 'commands 3 ' + bridge(0xdd, 0xd9, 0x3000),
             'break sfr w 0xdc', 'commands 4 ' + bridge(0xdd, 0xd9, 0x3000, True),
-            'break sfr w 0xd4', 'commands 5 ' + bridge(0xd5, 0xd1, 0x5000, True),
+            # A write to GEVNTCOUNT acknowledges one event. Filling the data registers for a
+            # read stops here as well: 6004 tells them apart.
+            'break sfr w 0xd4', 'commands 5 expression xram[0x440c]=xram[0x440c]'
+            '-4*(sfr[0xd5]==12)*((sfr[0xd6]&15)==4)*(xram[0x440c]>0)*(xram[0x6004]==0);expression xram[0x6004]=0;' + bridge(0xd5, 0xd1, 0x5000, True),
             # Boot-time SPI: 6000 counts bytes, 6100 holds the flash's replies, 6200 the
             # bytes sent. The header reads as valid, then as cleared.
             # With dead_flash everything after the first header read answers FF.
@@ -94,6 +100,19 @@ def simulate(build, ss, dead_flash=False):
             'run', 'dx 0x6200 0x6217', f'dx {cleared:#x} {cleared + 7:#x}', 'dx 0xd140 0xd157', 'dx 0xf738 0xf73f',
             'dx 0x5700 0x570f', 'dx 0x3800 0x380f',
             f'set mem xram 0x470c {4 if ss else 0}']
+    if hang:
+        # Run on until the watchdog is armed, then loop forever at FFF0 shortly before it is due
+        ticks = int(re.search(r"D:\s+([\dA-Fa-f]+)\s+_wd_ticks\b", symbols)[1], 16)
+        cmds.extend(['run'] * 6 + [put(ticks, [0xf0, 0x21]), 'set mem rom 0xfff0 0x80 0xfe', 'pc 0xfff0',
+                                  'run', 'dx 0x1fc0 0x1fd7'])
+        out = run_simulator(build, cmds, poll)
+        rows = {int(a, 16): bytes.fromhex(h) for a, h in
+                re.findall(r"^0x(....) ((?:[0-9a-f]{2} ){8})", out, re.M)}
+        record = rows[0x1fc0] + rows[0x1fc8]
+        assert record[:3] == bytes([0xa5, 0x5a, 1]), record.hex()
+        assert record[8:10] == bytes([0xff, 0xf0]), record.hex()  # PC of the loop
+        print("A simulated hang restarted the firmware and left its address")
+        return
     pos = 0
 
     def events(*words):
@@ -106,7 +125,7 @@ def simulate(build, ss, dead_flash=False):
     def control(setup, data=b''):
         cmds.append(put(0x3b00, bytes.fromhex(setup)))
         events(0x40)  # SETUP complete
-        if setup.startswith(('80', '81', 'a1', 'c1')):
+        if setup.startswith(('80', '81', 'a1', 'a2', 'c1')):
             cmds.extend(['dx 0x3810 0x381f', 'dx 0x3890 0x38af', 'dx 0x3400 0x37ff', 'dx 0x3c00 0x3fff'])
             events(0x42, 0x20c0)  # IN complete, OUT status ready
             # The S core can write the old SETUP TRB back this late. It must
@@ -128,6 +147,13 @@ def simulate(build, ss, dead_flash=False):
     control("00 09 01 00 00 00 00 00")
     control("81 06 00 22 04 00 17 00")
     control("a1 81 00 01 01 00 22 00")  # UVC probe
+    # Volume and mute: range, set to -6 dB, read back; sampling rate of the endpoint
+    control("a1 82 00 02 02 02 02 00")
+    control("21 01 00 02 02 02 02 00", struct.pack("<h", -6 * 256))
+    control("a1 81 00 02 02 02 02 00")
+    control("21 01 00 01 02 02 01 00", b"\1")
+    control("a1 81 00 01 02 02 01 00")
+    control("a2 81 00 01 82 00 03 00")
 
     def report(payload):
         control("21 09 01 03 04 00 09 00", bytes.fromhex("01 " + payload).ljust(9, b"\0"))
@@ -187,12 +213,12 @@ def simulate(build, ss, dead_flash=False):
     assert rows[0x3800][0][:4] == bytes.fromhex("00 fb 00 00")  # SETUP buffer
     lengths = [int.from_bytes(row[:4], "little") for row in rows[0x3818]]
     # Longer than 1 KB: two chained TRBs (1 KB at FC00, the rest at F400)
-    total = 1216 if ss else 1100
+    total = 1311 if ss else 1189
     chain = [rows[addr][1] for addr in range(0x3890, 0x38b0, 8)]
     assert chain[0][:2] == b"\0\xfc" and chain[1] == struct.pack("<2I", 1024, 0x455), chain
     assert chain[2][:2] == b"\0\xf4" and chain[3] == struct.pack("<2I", total - 1024, 0xc53), chain
     lengths[1] = total
-    assert lengths == [18, total, 23, 34, 9, 9, 9, 8, 512, 18], lengths
+    assert lengths == [18, total, 23, 34, 2, 2, 1, 3, 9, 9, 9, 8, 512, 18], lengths
     responses = [b"".join(rows[addr][i] for addr in [*range(0x3c00, 0x4000, 8), *range(0x3400, 0x3800, 8)])[:n]
                  for i, n in enumerate(lengths)]
     # DEPCMDPAR1 and the TRB size/control words for every status-OUT stage.
@@ -201,7 +227,9 @@ def simulate(build, ss, dead_flash=False):
         assert out_cmd[4:] == struct.pack("<I", 0xf820)
         assert in_cmd[4:] == struct.pack("<I", 0xf890 if i == 1 else 0xf810)
     assert len(rows[0x3828]) == len(lengths)
-    device, config, hid, probe, reg, info, flash, status, _, reset = responses
+    device, config, hid, probe, vol_min, vol, mute, rate, reg, info, flash, status, _, reset = responses
+    assert struct.unpack('<h', vol_min)[0] < -20 * 256 and vol == struct.pack('<h', -6 * 256)
+    assert mute == b'\1' and rate == (48000).to_bytes(3, 'little')
     assert device == reset and device[8:12] == bytes.fromhex("5f 34 32 21")
     assert device[7] == (9 if ss else 64)
     assert config[2:5] == struct.pack("<HB", len(config), 5)
@@ -212,9 +240,10 @@ def simulate(build, ss, dead_flash=False):
         at += config[at]
     assert at == len(config)
     interfaces = {p[2]: (p[4], p[5], p[6]) for p in parts if p[1] == 4}
-    assert interfaces == {0: (0, 14, 1), 1: (1, 14, 2), 2: (0, 255, 0), 3: (0, 255, 0), 4: (1, 3, 0)}
+    assert interfaces == {0: (0, 14, 1), 1: (1, 14, 2), 2: (0, 1, 1), 3: (1, 1, 2), 4: (1, 3, 0)}
     first = next(i for i, p in enumerate(parts) if p[1] == 4 and p[2] == 1)
-    streaming = [p for p in parts[first:] if p[1] == 0x24]
+    audio = next(i for i, p in enumerate(parts) if p[1] == 0x0b and p[2] == 2)
+    streaming = [p for p in parts[first:audio] if p[1] == 0x24]
     assert streaming[0][3] == 2 and len(streaming[0]) == 15
     assert int.from_bytes(streaming[0][4:6], "little") == sum(map(len, streaming))
     for kind in 4, 6:  # YUY2, MJPEG: each format, then its frames
@@ -225,8 +254,9 @@ def simulate(build, ss, dead_flash=False):
         assert all(len(p) == 26 + 4 * p[25] for p in frames)
     assert all(p[25] == 5 for p in frames)  # MJPEG has every rate at both speeds
     assert [p for p in parts if p[1] in (5, 0x30)] == [bytes.fromhex(x) for x in (
-        ("07 05 83 02 00 04 00", "06 30 0f 00 00 00", "07 05 84 03 40 00 10", "06 30 00 00 40 00") if ss else
-        ("07 05 83 02 00 02 00", "07 05 84 03 40 00 10"))]
+        ("07 05 83 02 00 04 00", "06 30 0f 00 00 00", "09 05 82 0d c0 00 04 00 00", "06 30 00 00 c0 00",
+         "07 05 84 03 40 00 10", "06 30 00 00 40 00") if ss else
+        ("07 05 83 02 00 02 00", "09 05 82 0d c0 00 04 00 00", "07 05 84 03 40 00 10"))]
     assert next(p for p in parts if p[1] == 0x21)[6:9] == bytes([0x22, len(hid), 0])
     size, payload = struct.unpack("<2I", probe[18:26])
     assert probe[2:4] == b"\1\1" and size == 1920 * 1080 * 2 and payload == (29696 if ss else 15360)
@@ -260,5 +290,5 @@ def simulate(build, ss, dead_flash=False):
 if __name__ == "__main__":
     build = Path(sys.argv[1] if len(sys.argv) > 1 else 'build-ms2130s')
     with ThreadPoolExecutor() as pool:  # each run waits for its own simulator process
-        for run in [pool.submit(simulate, build, *args) for args in ((False,), (True,), (True, True))]:
+        for run in [pool.submit(simulate, build, *args) for args in ((False,), (True,), (True, True), (True, False, True))]:
             run.result()

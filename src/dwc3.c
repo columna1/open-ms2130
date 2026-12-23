@@ -145,12 +145,18 @@ void dwc3_ep_cmd(uint8_t ep, uint32_t cmd, uint32_t p0, uint32_t p1, uint32_t p2
          * EPCMDCMPLT (or the audio watchdog's ending timeout). */
         return;
     }
-    for (cmd_polls = 0u; cmd_polls < 50000u; cmd_polls++) {
+#ifdef BOARD_MS2130S
+/* Only bounds how long a stuck audio endpoint can hold up everything else (~40 ms) */
+#define CMD_POLLS ((ep == DWC3_EP_ISOCH_IN_PHYS) ? 2000u : 50000u)
+#else
+#define CMD_POLLS 50000u
+#endif
+    for (cmd_polls = 0u; cmd_polls < CMD_POLLS; cmd_polls++) {
         if ((dwc3_reg_read(DWC3_DEPCMD(ep)) & DWC3_DEPCMD_CMDACT) == 0uL) {
             break;
         }
     }
-    if (cmd_polls >= 50000u) {
+    if (cmd_polls >= CMD_POLLS) {
         dwc3_dbg_cmd_timeouts++;
         dwc3_dbg_to_ep = ep;
         dwc3_dbg_to_cmd = (uint8_t)(cmd & 0xFFu);
@@ -400,6 +406,9 @@ void dwc3_ep_isoch_in_kick_hw_ring(uint8_t usb_ep_num, uint16_t cur_uframe) {
     for (uint8_t tries = 0; tries < 64u; tries++) {
         ep_start_xfer(phys_ep, target_uf, DWC3_DMA_AUDIO_TRB);
         res = dwc3_reg_read(DWC3_DEPCMD(phys_ep));
+#ifdef BOARD_MS2130S
+        if (res & DWC3_DEPCMD_CMDACT) return;   /* stuck: the watchdog poll tries again */
+#endif
         if (((res >> 12) & 0x0FuL) != DWC3_CMDSTS_BUS_EXPIRY) {
             break;
         }

@@ -128,14 +128,14 @@ static const __code uint8_t hs_yuy2_rates[UVC_FRAMES_NUM] = {
 
 /* VS class-specific totals (wTotalLength of VS_INPUT_HEADER): header, YUY2 format + frames
  * + colour, MJPEG format + frames + colour */
+#ifdef BOARD_MS2130S
+/* 11 frames of 5 rates per format, but 29 rates in all for High-Speed YUY2 */
+#define UVC_VS_SS_TOTAL (15u + 27u + 11u * 46u + 6u + 11u + 11u * 46u + 6u)              /* 1077 */
+#define UVC_VS_HS_TOTAL (15u + 27u + 11u * 26u + 4u * 29u + 6u + 11u + 11u * 46u + 6u)   /* 973 */
+#else
 #define UVC_VS_SS_TOTAL (15u + 27u + 690u + 6u + 11u + 686u + 6u)  /* 1441 */
 #define UVC_VS_HS_TOTAL (15u + 27u + 540u + 6u + 11u + 686u + 6u)  /* 1291 */
-
-/* MS2130S: 11 frames of 5 rates per format, but 29 rates in all for High-Speed YUY2 */
-#define UVC_VS_S_SS_TOTAL (15u + 27u + 11u * 46u + 6u + 11u + 11u * 46u + 6u)
-#define UVC_VS_S_HS_TOTAL (15u + 27u + 11u * 26u + 4u * 29u + 6u + 11u + 11u * 46u + 6u)
-#define UVC_CFG_S_SS_LEN  (9u + 68u + UVC_VS_S_SS_TOTAL + 13u + 18u + 31u)
-#define UVC_CFG_S_HS_LEN  (9u + 68u + UVC_VS_S_HS_TOTAL + 7u + 18u + 25u)
+#endif
 
 #define UAC_COMMON_AC_AND_AS_HEAD \
     /* IAD: Audio Interface Collection (IF 2..3) (8 B) */ \
@@ -270,42 +270,13 @@ void uvc_put_config(void) {
     uint8_t ss = usb_hid_is_superspeed();
     ep0_put(9u);
     ep0_put(0x02u);
-#ifdef BOARD_MS2130S
-    /* Video (IF 0..1) and HID (IF 4, which ms213x_flash addresses). Until audio is ported,
-       2 and 3 are endpoint-free vendor interfaces. */
-    ep0_put16(ss ? UVC_CFG_S_SS_LEN : UVC_CFG_S_HS_LEN);
-    ep0_put_bytes(cfg_head, sizeof(cfg_head));
-    ep0_put(ss ? 62u : 250u);
-    ep0_put_bytes(cfg_vc, sizeof(cfg_vc));
-    ep0_put16(ss ? UVC_VS_S_SS_TOTAL : UVC_VS_S_HS_TOTAL);
-    ep0_put_bytes(cfg_vs_head, sizeof(cfg_vs_head));
-    ep0_put(UVC_FRAMES_NUM);
-    ep0_put_bytes(cfg_yuy2_tail, sizeof(cfg_yuy2_tail));
-    put_frames(1u, 0x05u);
-    ep0_put_bytes(cfg_mjpeg, sizeof(cfg_mjpeg));
-    put_frames(2u, 0x07u);
-    ep0_put_bytes(cfg_bulk, sizeof(cfg_bulk));
-    if (ss) ep0_put_bytes(cfg_bulk_ss, sizeof(cfg_bulk_ss));
-    else    ep0_put16(0x0002u);
-    for (uint8_t i = 2u; i < 4u; i++) {
-        ep0_put(9u);
-        ep0_put(4u);
-        ep0_put(i);
-        ep0_put16(0u);
-        ep0_put(0xFFu);
-        ep0_put16(0u);
-        ep0_put(0u);
-    }
-    /* Skip the 7-byte audio class endpoint preceding HID in cfg_hid. */
-    ep0_put_bytes(cfg_hid + 7, sizeof(cfg_hid) - 7);
-#else
     ep0_put16(ss ? UVC_CFG_SS_LEN : UVC_CFG_HS_LEN);
     ep0_put_bytes(cfg_head, sizeof(cfg_head));
     ep0_put(ss ? 62u : 250u);                        /* 496 mA @ 8 mA, 500 mA @ 2 mA */
     ep0_put_bytes(cfg_vc, sizeof(cfg_vc));
     ep0_put16(ss ? UVC_VS_SS_TOTAL : UVC_VS_HS_TOTAL);
     ep0_put_bytes(cfg_vs_head, sizeof(cfg_vs_head));
-    ep0_put(ss ? UVC_FRAMES_NUM + 1u : UVC_FRAMES_NUM);
+    ep0_put(ss ? UVC_FRAMES_MJPEG : UVC_FRAMES_NUM);
     ep0_put_bytes(cfg_yuy2_tail, sizeof(cfg_yuy2_tail));
     put_frames(1u, 0x05u);
     ep0_put_bytes(cfg_mjpeg, sizeof(cfg_mjpeg));
@@ -319,7 +290,6 @@ void uvc_put_config(void) {
     ep0_put_bytes(cfg_uac, sizeof(cfg_uac));
     if (ss) ep0_put_bytes(cfg_comp_82, sizeof(cfg_comp_82));
     ep0_put_bytes(cfg_hid, sizeof(cfg_hid));
-#endif
     if (ss) ep0_put_bytes(cfg_comp_84, sizeof(cfg_comp_84));
 }
 
