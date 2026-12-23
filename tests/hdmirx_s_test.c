@@ -36,8 +36,10 @@ void audio_on_hdmi_lock(void) { CHECK(hdmirx_is_locked()); audio_locked = 1; aud
 void audio_on_hdmi_unlock(void) { CHECK(!hdmirx_is_locked()); audio_locked = 0; }
 uint8_t audio_poll_rate(void) { CHECK(audio_locked && hdmirx_is_locked()); return (uint8_t)audio_wedged; }
 void audio_watchdog_poll(void) { audio_polls++; }
+static int stall_polls;
+void audio_stall_poll(void) { stall_polls++; }
 static unsigned clock_part;
-void audio_clock_poll(uint8_t part) { CHECK(part == clock_part); clock_part = (part + 1) % 3; }   /* all three, in turn */
+void audio_clock_poll(uint8_t part) { CHECK(part == clock_part); clock_part = (part + 1) % 4; }   /* all four, in turn */
 
 /* --- source, cable, PHY and mode detector --- */
 static struct { uint16_t clk, w, h, htot; uint8_t cd; } src;
@@ -105,7 +107,7 @@ static void run(int polls) {
     while (polls--) {
         settle();
         frames += 800;
-        for (int i = 0; i < 64 + 7; i++) hdmirx_poll();   /* the gate, then a part per pass */
+        for (int i = 0; i < 16 + 8; i++) hdmirx_poll();   /* the gate, then a part per pass */
     }
     settle();
 }
@@ -165,6 +167,13 @@ static void test_modes(void) {
     CHECK(hdmi_dbg_acquires == 6); /* a good link is left alone */
     audio_polls = 0; audio_wedged = 1; run(10);
     CHECK(audio_polls == 10 && !audio_wedged); /* ~10 Hz, and a wedged FIFO is restarted */
+}
+
+/* Constant control requests: a main loop pass takes 12 ms. Both the poll and the stall check go on. */
+static void test_slow_loop(void) {
+    boot(); audio_polls = stall_polls = 0;
+    for (int i = 0; i < 1000; i++) { settle(); frames += 96; hdmirx_poll(); }    /* 12 s */
+    CHECK(audio_polls >= 45 && stall_polls >= 240);
 }
 
 static void test_loss(void) {
@@ -231,7 +240,7 @@ uint8_t usb_hid_is_configured(void) { return 1; }
 void flash_trial_tick(uint8_t configured) { CHECK(configured == 1); trial_calls++; }
 
 int main(void) {
-    test_init(); test_modes(); test_loss(); test_deep_colour(); test_equalizer(); test_dead_phy(); test_edid();
+    test_init(); test_modes(); test_slow_loop(); test_loss(); test_deep_colour(); test_equalizer(); test_dead_phy(); test_edid();
     CHECK(trial_calls > 20);               /* the header restore gets its 10 Hz tick */
     puts("MS2130S HDMI receiver tests passed");
     return 0;

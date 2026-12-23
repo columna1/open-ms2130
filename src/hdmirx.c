@@ -930,11 +930,23 @@ static __xdata uint8_t hdmi_s_told = 0u;    /* lock state the video stream knows
  * controller often skipped a 1 ms audio packet. So do one part per main loop pass, with
  * usb_hid_poll() in between. */
 static __xdata uint8_t hdmi_poll_step = 0u;
-__xdata uint8_t hdmi_dbg_poll_skip = 0u;   /* writable: bit n leaves out part n (1..7) */
+__xdata uint16_t hdmi_dbg_poll_skip = 0u;  /* writable: bit n leaves out part n (1..8) */
+
+static __xdata uint16_t hdmi_stall_uf = 0u;
 
 void hdmirx_poll(void) {
-    if (hdmi_dbg_poll_skip & (uint8_t)(1u << hdmi_poll_step) & 0xFEu) {
-        hdmi_poll_step = (hdmi_poll_step == 7u) ? 0u : hdmi_poll_step + 1u;
+    static __xdata uint8_t pass = 0u;
+    uint16_t uf;
+    /* Also between the parts below, so that a stall ends soon enough for the recording program */
+    if ((++pass & 3u) == 0u) {
+        uf = (uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3);
+        if ((uint16_t)((uf - hdmi_stall_uf) & 0x3FFFu) >= 160u) {   /* 20 ms */
+            hdmi_stall_uf = uf;
+            audio_stall_poll();
+        }
+    }
+    if (hdmi_dbg_poll_skip && hdmi_poll_step && (hdmi_dbg_poll_skip & (1u << hdmi_poll_step))) {
+        hdmi_poll_step = (hdmi_poll_step == 8u) ? 0u : hdmi_poll_step + 1u;
         return;
     }
     switch (hdmi_poll_step) {
@@ -968,6 +980,9 @@ void hdmirx_poll(void) {
         break;
     case 7u:
         audio_clock_poll(2u);
+        break;
+    case 8u:
+        audio_clock_poll(3u);
         audio_watchdog_poll();
         hdmi_poll_step = 0u;
         return;
@@ -980,8 +995,10 @@ void hdmirx_poll(void) {
     }
     /* ~10 Hz, by loop count or USB frame time (as on the MS2130 below) */
     if (++hdmi_poll_div < 4000u) {
-        if ((hdmi_poll_div & 63u) != 0u) return;
-        if ((uint16_t)(((uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3) - hdmi_poll_uf) & 0x3FFFu) < 800u) return;
+        /* a pass can take many ms under constant control requests, so look at the time often */
+        if ((hdmi_poll_div & 7u) != 0u) return;
+        uf = (uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3);
+        if ((uint16_t)((uf - hdmi_poll_uf) & 0x3FFFu) < 800u) return;
     }
     hdmi_poll_div = 0u;
     hdmi_poll_uf = (uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3);

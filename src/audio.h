@@ -23,7 +23,8 @@ void    audio_stream_stop(void);
 void    audio_on_xfer_complete(void);
 void    audio_on_xfer_not_ready(uint16_t cur_uframe);
 #ifdef BOARD_MS2130S
-void    audio_clock_poll(uint8_t part);   /* parts 0..2 of the clock servo, in turn, ~10 Hz */
+void    audio_stall_poll(void);            /* every 20 ms: restart a stream that stands still */
+void    audio_clock_poll(uint8_t part);   /* parts 0..3 of the clock servo, in turn, ~10 Hz */
 #endif
 void    audio_set_mute(uint8_t muted);
 uint8_t audio_get_mute(void);

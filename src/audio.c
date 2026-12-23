@@ -269,6 +269,26 @@ static void aclk_restart(void) {
 static __xdata uint16_t aclk_duf;
 static __xdata uint32_t aclk_dt;
 
+#ifdef BOARD_MS2130S
+static __xdata uint32_t aclk_c = 0uL;
+/* 2^19 / (4 M), rounded */
+static const __code uint16_t aclk_r[] = { 312, 184, 447, 174, 286, 210, 166, 790, 151, 186 };
+
+/* num / (4 M) by multiplication, as a division keeps USB waiting too long. It is up to 0.4 % off,
+ * but the remainder is exact, so the next interval makes up for it. */
+static int32_t aclk_scale(void) __reentrant {
+    int32_t num = (int32_t)aclk_c * aclk_k[aclk_cur] + aclk_rem;
+    int32_t q = ((num >> 8) * (int32_t)aclk_r[aclk_cur]) >> 11;
+    aclk_rem = num - q * (int32_t)((uint16_t)(aclk_m[aclk_cur] << 2));
+    return q;
+}
+
+static void aclk_filter(void) {
+    aclk_dbg_err += (aclk_dbg_d << 4) + aclk_scale();
+    aclk_dbg_errf += (aclk_dbg_err - aclk_dbg_errf) >> aclk_dbg_fshift;
+}
+#endif
+
 /* Integrate one interval (aclk_duf uframes, aclk_dt ticks), exactly, in crystal clocks */
 static uint8_t aclk_integrate(void) __reentrant {
     uint32_t c, h;
@@ -280,6 +300,9 @@ static uint8_t aclk_integrate(void) __reentrant {
         if (aclk_dbg_d > (int32_t)h || aclk_dbg_d < -(int32_t)h) return 0u;
         /* the device clock runs k / (64 M) faster than the crystal: x 16 = c k / (4 M),
          * remainder carried so the sum stays exact */
+#ifdef BOARD_MS2130S
+        aclk_c = c;                                       /* the rest in aclk_filter() */
+#else
         {
             int32_t num = (int32_t)c * aclk_k[aclk_cur] + aclk_rem;
             int32_t den = (int32_t)aclk_m[aclk_cur] << 2;
@@ -288,6 +311,7 @@ static uint8_t aclk_integrate(void) __reentrant {
             aclk_dbg_err += (aclk_dbg_d << 4) + q;
         }
         aclk_dbg_errf += (aclk_dbg_err - aclk_dbg_errf) >> aclk_dbg_fshift;
+#endif
     }
     if (aclk_duf <= 4000u) {             /* calibration sums (no wrap check without per) */
         aclk_dbg_uf += aclk_duf;
@@ -312,7 +336,7 @@ static uint8_t aclk_choose(void) {
 }
 
 #ifdef BOARD_MS2130S
-/* aclk_poll() in three parts for hdmirx_poll(), 0 first. Whole, it kept USB events waiting
+/* aclk_poll() in four parts for hdmirx_poll(), 0 first. Whole, it kept USB events waiting
  * long enough to cost audio packets. */
 static uint8_t aclk_sample(void) {
     uint16_t uf;
@@ -351,6 +375,10 @@ void audio_clock_poll(uint8_t part) {
             aclk_dbg_skips++;
             go = 0u;
         }
+        return;
+    }
+    if (part == 2u) {
+        if (aclk_dbg_per) aclk_filter();
         return;
     }
     go = 0u;
@@ -665,6 +693,43 @@ uint8_t audio_poll_rate(void) {
 
 __xdata uint8_t aud_dbg_end_timeouts = 0u; /* EP 5 End Transfers that never completed */
 static __xdata uint8_t aud_ending_ticks = 0u;
+
+#ifdef BOARD_MS2130S
+/*
+ * The stream can stop without any event: both TRBs ready, the last command an Update Transfer
+ * from the packetizer, and no packet leaves. Seen under heavy control traffic, after minutes;
+ * the cause is not known, and another Update Transfer did not help. The packetizer then no longer
+ * writes its buffer, which it otherwise does every 2 ms. If a sample word is the same at two
+ * polls, flip its lowest bit (a steady tone or silence can look the same too). If that is still
+ * there at the next poll, nothing moves: restart the stream.
+ */
+__xdata uint8_t aud_dbg_stalls = 0u;        /* stalls found, each restarts the stream */
+static __xdata uint32_t stall_word = 0uL;
+static __xdata uint8_t  stall_mark = 0u;    /* 1 = stall_word is our changed sample */
+
+#define STALL_ADDR (DWC3_DMA_AUDIO_BUF + 0x40u)
+
+void audio_stall_poll(void) {
+    static __xdata uint32_t w;
+    if (!audio_streaming || !dwc3_ep_isoch_in_is_active()) {
+        stall_mark = 0u;
+        return;
+    }
+    w = dwc3_mem_read32(STALL_ADDR);
+    if (w != stall_word) {
+        stall_word = w;
+        stall_mark = 0u;
+    } else if (stall_mark) {
+        aud_dbg_stalls++;
+        stall_mark = 0u;
+        audio_stream_stop();        /* the next XferNotReady starts it again */
+    } else {
+        stall_mark = 1u;
+        stall_word = w ^ 1uL;
+        dwc3_mem_write32(STALL_ADDR, stall_word);
+    }
+}
+#endif
 
 void audio_watchdog_poll(void) {
 #ifndef BOARD_MS2130S

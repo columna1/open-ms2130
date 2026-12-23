@@ -54,7 +54,11 @@ uint8_t usb_hid_audio_alt(void) { return alt; }
 static uint32_t uframes;
 uint32_t dwc3_reg_read(uint16_t a) { (void)a; return (uframes++ & 0x3FFF) << 3; }
 static uint32_t lo = 0xFFFF, hi;
-void dwc3_mem_write32(uint16_t a, uint32_t v) { CHECK(v == 0); if (a < lo) lo = a; if (a + 3u > hi) hi = a + 3u; }
+static uint32_t sample; static int sample_writes;
+uint32_t dwc3_mem_read32(uint16_t a) { CHECK(a == 0xE840); return sample; }
+void dwc3_mem_write32(uint16_t a, uint32_t v) {
+    if (a == 0xE840 && active) { CHECK((v ^ sample) == 1); sample = v; sample_writes++; return; }
+    CHECK(v == 0); if (a < lo) lo = a; if (a + 3u > hi) hi = a + 3u; }
 void dwc3_ep_cmd0(uint8_t ep, uint8_t cmd) { CHECK(ep == 5 && cmd == DWC3_DEPCMD_CLEARSTALL && !ending); clearstalls++; }
 void dwc3_ep_isoch_in_prepare_hw_ring(void) { CHECK(regs[0xF700] == 0); ring++; }
 void dwc3_ep_isoch_in_kick_hw_ring(uint8_t ep, uint16_t uf) { (void)uf; CHECK(ep == 2 && regs[0xF700] == 5); kicks++; active = 1; }
@@ -110,12 +114,38 @@ int main(void) {
     CHECK(aud_dbg_end_timeouts == 1 && clearstalls == 2);
     audio_on_xfer_not_ready(300); CHECK(kicks == 2);
 
+    /* Moving sound: hands off. Silence that is still being sent: the changed bit is overwritten. */
+    for (int i = 0; i < 20; i++) { sample = 1000 + (uint32_t)i; audio_stall_poll(); }
+    CHECK(!sample_writes);
+    for (int i = 0; i < 100; i++) { sample = 0; audio_stall_poll(); }
+    CHECK(sample_writes > 10 && stops == 1 && !aud_dbg_stalls && audio_is_streaming());
+    /* Stands still: restarted at the third poll at the latest */
+    sample = 777;
+    for (int i = 0; i < 3; i++) audio_stall_poll();
+    CHECK(stops == 2 && aud_dbg_stalls == 1 && !audio_is_streaming());
+    ending = 0; audio_on_xfer_not_ready(400); CHECK(kicks == 3 && audio_is_streaming());
+
     /* Volume and mute: 0xD2A3 attenuates, 0 = full level, FF = silent */
     CHECK(regs[0xD2A3] == 0);
     audio_set_mute(1); CHECK(audio_get_gain() == 0 && regs[0xD2A3] == 0xFF);
     audio_set_volume(-6 * 256); CHECK(regs[0xD2A3] == 0xFF);
     audio_set_mute(0); CHECK(regs[0xD2A3] == 127 && audio_get_volume() == -6 * 256);
     audio_set_volume(0); CHECK(regs[0xD2A3] == 0);
+    /* Clock correction: over many intervals the same sum as an exact division, for every divider */
+    for (aclk_cur = 0; aclk_cur < ACLK_CNT; aclk_cur++) {
+        long long num = 0, sum = 0;
+        aclk_restart();
+        CHECK(aclk_r[aclk_cur] == ((1u << 18) / aclk_m[aclk_cur] + 1) / 2);
+        for (int i = 0; i < 20000; i++) {
+            aclk_c = 2400000u + (unsigned)(i * 7919) % 5000u;
+            if (i % 1000 == 999) aclk_c = 48000000u;       /* longest interval accepted */
+            num += (long long)aclk_c * aclk_k[aclk_cur];
+            sum += aclk_scale();
+            CHECK(sum * 4 * aclk_m[aclk_cur] + aclk_rem == num);
+            if (i % 1000 != 999) CHECK(llabs((long long)aclk_rem) < 200000);   /* < 1/100 sample */
+        }
+    }
+    aclk_cur = ACLK_NOM;
     puts("MS2130S audio tests passed");
     return 0;
 }
