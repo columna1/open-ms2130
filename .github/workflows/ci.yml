@@ -73,6 +73,33 @@ jobs:
           make -j2 BOARD=ms2131 verify
           python3 tools/stack_depth.py build-ms2131 --summary MS2131
 
+      # Downloads on the run's summary page, kept only when every step above passed.
+      - name: Collect the firmware
+        if: matrix.role == 'release'
+        run: |
+          mkdir dist
+          cp build/open_ms2130.bin dist/open_ms2130.bin
+          cp build-ms2131/open_ms2130.bin dist/open_ms2131.bin
+          cd dist && sha256sum open_ms2130.bin open_ms2131.bin | tee SHA256SUMS
+
+      - name: Upload the firmware
+        if: matrix.role == 'release'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: open-ms2130-firmware
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload the Windows control tool
+        if: matrix.role == 'compatibility'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: build/open-ms2130-ctl.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
   # Keep a single required check even when the compiler matrix changes.
   checks:
     name: Firmware and host tests

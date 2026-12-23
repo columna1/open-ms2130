@@ -54,7 +54,7 @@ int16_t audio_get_volume(void) { return volume; }
 void run_table(const regop_t *t) { for (; t->reg; t++) regs[t->reg] = (uint8_t)((regs[t->reg] & ~t->clr) | t->set); }
 
 int main(void) {
-    static const struct { uint8_t r; uint16_t v; } want[] = { {0,0x12A},{1,0x12A},{2,0x17F},{3,0x17F},{5,0},{7,0x00A},{10,0x1E8},{11,0x1E8},{21,0x100},{22,0x100},{23,0},{25,0x17C},{26,0x1F8},{32,0x050},{33,0x050},{34,0x152},{37,0x150} };
+    static const struct { uint8_t r; uint16_t v; } want[] = { {0,0x12A},{1,0x12A},{2,0x17F},{3,0x17F},{5,0},{7,0x00A},{10,0x1E8},{11,0x1E8},{21,0x100},{22,0x100},{23,0x001},{25,0x17C},{26,0x1F8},{32,0x050},{33,0x050},{34,0x152},{37,0x150} };
     /* Read from an MS2131 with stock firmware */
     static const uint8_t d090[] = { 0x02,0x00,0x3C,0x20 }, d096[] = { 0x11,0x10,0x50,0x10,0x50,0xFF,0x08 };
     int n;
@@ -75,18 +75,18 @@ int main(void) {
     MIC_JACK = 0; codec_tick(); CHECK(codec[21] == 0x100 && regs[0xF0A2] == 8 && errors == 0);
 
     n = writes; codec_tick(); CHECK(writes == n && codec_get_out_level() == CODEC_OUT_MAX);          /* output jack level */
-    for (int l = 0; l <= CODEC_OUT_MAX; l++) { codec_set_out_level((uint8_t)l); codec_tick(); CHECK(codec[2] == (0x100 | l) && codec[3] == codec[2]); }
-    codec_set_out_level(0xFF); n = writes; codec_tick(); CHECK(writes == n && codec_get_out_level() == CODEC_OUT_MAX && codec[2] == 0x17F);
+    for (int l = 0; l <= CODEC_OUT_MAX; l++) { codec_set_out_level((uint8_t)l); codec_tick(); CHECK(codec[2] == (0x180 | l) && codec[3] == codec[2]); }
+    codec_set_out_level(0xFF); n = writes; codec_tick(); CHECK(writes == n && codec_get_out_level() == CODEC_OUT_MAX && codec[2] == 0x1FF);
     CHECK(codec[21] == 0x100 && codec[10] == 0x1E8 && regs[0xF0A2] == 8 && errors == 0);
-    codec_set_out_level(0x60); memset(codec, 0xFF, sizeof codec); codec_init(); CHECK(codec[2] == 0x160 && codec[3] == 0x160);  /* saved level: set before init */
+    codec_set_out_level(0x60); memset(codec, 0xFF, sizeof codec); codec_init(); CHECK(codec[2] == 0x1E0 && codec[3] == 0x1E0);  /* saved level: set before init */
     n = writes; codec_tick(); CHECK(writes == n);
-    codec_set_out_level(CODEC_OUT_MAX); codec_tick(); CHECK(codec[2] == 0x17F && errors == 0);
+    codec_set_out_level(CODEC_OUT_MAX); codec_tick(); CHECK(codec[2] == 0x1FF && errors == 0);
     for (int miss = 1; miss <= 2; miss++) {                                                           /* a write the codec misses is sent again */
-        deaf = miss; codec_set_out_level((uint8_t)(0x40 + miss)); codec_tick(); CHECK(codec[2] != (0x140 | miss) || codec[3] != codec[2]);
-        codec_tick(); CHECK(!deaf && codec[2] == (0x140 | miss) && codec[3] == codec[2] && errors == 0);
+        deaf = miss; codec_set_out_level((uint8_t)(0x40 + miss)); codec_tick(); CHECK(codec[2] != (0x1C0 | miss) || codec[3] != codec[2]);
+        codec_tick(); CHECK(!deaf && codec[2] == (0x1C0 | miss) && codec[3] == codec[2] && errors == 0);
         n = writes; codec_tick(); CHECK(writes == n);
     }
-    codec_set_out_level(CODEC_OUT_MAX); codec_tick(); CHECK(codec[2] == 0x17F && errors == 0);
+    codec_set_out_level(CODEC_OUT_MAX); codec_tick(); CHECK(codec[2] == 0x1FF && errors == 0);
 
     fitted = 0; regs[0xF0A2] = 8; codec_init(); n = writes; MIC_JACK = 1; codec_tick(); /* board without a codec */
     CHECK(!codec_dbg_present && writes == n && regs[0xF0A2] == 8);

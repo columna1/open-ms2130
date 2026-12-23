@@ -19,6 +19,9 @@ __sbit __at(0xB4) SCL;      /* P3.4 */
 
 #define CODEC_ADDR      0x34u   /* 8-bit write address */
 #define MIC_0DB         0xC3u   /* ADC volume: 0.5 dB steps, 0 = mute */
+/* Output volume bit 7: apply a change at a zero crossing of the sound, so it doesn't click.
+   R23 bit 0 (timeout) applies it anyway when no crossing comes, as in silence. */
+#define OUT_ZERO_CROSS  0x80u
 
 /* Registers are 9 bits wide; bit 8 goes into the first byte, next to the register number */
 #define CODEC_REG(r, v) (uint8_t)(((r) << 1) | ((v) >> 8)), (uint8_t)(v)
@@ -27,7 +30,7 @@ static const __code uint8_t codec_table[] = {
     CODEC_REG(7,  0x00A),   /* I2S slave, 24-bit */
     CODEC_REG(21, 0x100),   /* mic muted until codec_tick() wants it */
     CODEC_REG(22, 0x100),
-    CODEC_REG(23, 0x000),   /* bias for a low analog supply */
+    CODEC_REG(23, 0x001),   /* bias for a low analog supply, zero-cross timeout */
     CODEC_REG(25, 0x17C),   /* power: reference, inputs, ADCs */
     CODEC_REG(26, 0x1F8),   /* power: DACs, outputs 1 and 2 */
     CODEC_REG(34, 0x152),   /* left DAC to the left output */
@@ -122,8 +125,8 @@ static void out_update(void) {
     if (!codec_dbg_present || level == out_written) return;
     BUS_TAKE();
     half_bit();
-    ok = codec_write((2u << 1) | 1u, level);
-    ok &= codec_write((3u << 1) | 1u, level);
+    ok = codec_write((2u << 1) | 1u, (uint8_t)(level | OUT_ZERO_CROSS));
+    ok &= codec_write((3u << 1) | 1u, (uint8_t)(level | OUT_ZERO_CROSS));
     BUS_GIVE();
     out_written = ok ? level : 0xFFu; /* force retry after a partial write */
 }

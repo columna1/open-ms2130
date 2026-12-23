@@ -243,7 +243,8 @@ All `0xE000`–`0xEFFF` registers are 32-bit little-endian (writes commit on byt
 Drives HDMI OUT. The DDC and PHY I2C masters are laid out like the Synopsys DesignWare HDMI TX (Linux `dw-hdmi`: `0x7E00` is `0xFD80` here, `0x3020` is `0xFDE0`). The start sequence is in `src/hdmitx.c`.
 
 * `0xFB02` bit 0: monitor connected; valid without an input signal. Needs `0xFD04` bit 2.
-* `0xFB09`–`0xFB0B`, `0xFB0D`: InfoFrame version, type and length, then checksum and payload, all written to `0xFB0D`. `0xFB0E`: bit 6 = send AVI, bit 5 = send audio.
+* `0xFB09`–`0xFB0B`, `0xFB0D`: InfoFrame version, type and length, then checksum and payload, all written to `0xFB0D`. `0xFB0E`: bit 6 = send AVI, bit 5 = send audio, bit 2 = send DRM (HDR). `0xFB0F` bit 0: send a vendor InfoFrame (VSIF, type `0x81`) written through the same window (libre213x's notes; not used here).
+* Don't read `0xFB0C`–`0xFB0F` in a register dump: a read of the data port `0xFB0D` takes a byte out of the packet queue and garbles the AVI, audio and DRM InfoFrames on HDMI OUT (libre213x's notes). The firmware never reads `0xFB0D`; it does read `0xFB0E` back, with no problem seen so far.
 * `0xFD80`–`0xFDA7`: DDC master, 8 bytes per read: `0xFD80` = `0x50`, offset to `0xFD81`, `0x04` to `0xFD84`, wait for `0xFD17` bit 1 (bit 0 = error), read `0xFDA0`–`0xFDA7`, clear with `0x0C` to `0xFD20`. Needs `0xF016` bit 6 and `0xFD1F` = `0x0F`.
 * `0xFDE1`, `0xFDE2`, `0xFDE6`: PHY register, data (high byte first), `0x10` = write; done / error in `0xFD1C` bits 1 / 0.
 * HDMI OUT also needs the pixel clock PLL (`0xD140`, `0xF00E` bit 0), so the MS2131 build keeps it on while idle.
@@ -279,7 +280,7 @@ Both report framings are accepted. libusb clients send and read the 8 data bytes
 
 | Page | Contents |
 | :--- | :--- |
-| `0` signal | `d0` flags: b0 HDMI locked, b1 +5V present, b2 TMDS clock stable (`0xE09C` bit 17), b3 UVC streaming, b4 NO SIGNAL screen active, b5 USB SuperSpeed, b6 UAC streaming, b7 pillarbox. `d1..2` input width, `d3..4` input height (0 when not locked), `d5` AVI colorspace (`0` RGB, `1` 4:2:2, `2` 4:4:4, `3` 4:2:0) |
+| `0` signal | `d0` flags: b0 HDMI locked, b1 +5V present (`0xE000` bits 27:24; on an MS2131 it reads 1 with no cable in, seen on boards `MS2131_V1.2_20230416` and `U166-C-V1_2`), b2 TMDS clock stable (`0xE09C` bit 17), b3 UVC streaming, b4 NO SIGNAL screen active, b5 USB SuperSpeed, b6 UAC streaming, b7 pillarbox. `d1..2` input width, `d3..4` input height (0 when not locked), `d5` AVI colorspace (`0` RGB, `1` 4:2:2, `2` 4:4:4, `3` 4:2:0) |
 | `1` timing | `d0..3` input frame period in 24 MHz ticks (`0xE160`, `0` = unknown; fps = 24e6 / ticks), `d4..5` raw `0xE09C` TMDS rate (TMDS kHz = raw × 375 / 64) |
 | `2` audio | `d0..3` detected HDMI ACR sample rate (Hz), `d4` UAC mute, `d5` UAC alt setting |
 | `3` output | `d0` UVC format index (`1` YUY2, `2` MJPEG), `d1` frame index (`1` 1080p, `2` 720p, `3` 1024×768, `4` 640×480), `d2..5` frame interval (100 ns) |
