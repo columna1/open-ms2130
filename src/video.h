@@ -71,6 +71,8 @@ uint32_t video_get_jpeg_peak(void);  /* largest sample in the last ~1 s window *
 uint8_t  video_get_pclk_div(void);   /* live 0xF006 (pixel clock = 480 MHz / (div + 1)) */
 uint16_t video_get_htot(void);       /* live output timing totals: fps = pclk / (htot * vtot) */
 uint16_t video_get_vtot(void);
+/* MS2130S: 1 = output black until the next start or video_blank(0) */
+void     video_blank(uint8_t on);
 uint8_t  video_is_live(void);
 
 /* Input state for an output mode (see video_calc_geometry in video.c) */

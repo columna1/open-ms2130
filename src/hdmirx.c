@@ -987,6 +987,54 @@ __xdata uint16_t hdmi_dbg_poll_skip = 0u;  /* writable: bit n leaves out part n 
 
 static __xdata uint16_t hdmi_stall_uf = 0u;
 
+/* A source that changes its mode says AVMUTE first (General Control Packet), 0.1 to 0.5 s before the
+ * new signal. What an Xbox Series X sent then, going from 2160p60 4:2:0 to 1080p RGB, was shown as
+ * green. The new signal can also start between two of the 10 Hz polls and ran on with the old setup.
+ * So look at one of four registers every few passes and output black at the first sign. The frame
+ * buffer is a frame behind, so the wrong frames stay in it. */
+#define S_GCP_AVMUTE      0xE380u   /* bit 1 = muted, bit 0 = not muted (0 = no packet yet) */
+#define S_MUTE_HOLD       6u        /* polls the picture stays black after the mute: a new signal shows by then */
+#define S_MUTE_MAX       30u        /* polls (3 s); a source that never ends the mute is shown anyway */
+__xdata uint8_t hdmi_dbg_watch_hits = 0u;   /* times it did that */
+__xdata uint8_t hdmi_dbg_watch_why = 0u;    /* last reason: 1 no timing, 2 size, 3 colour format, 4 AVMUTE */
+static __xdata uint8_t hdmi_s_blank = 0u;       /* polls until the picture is shown again */
+static __xdata uint8_t hdmi_s_mute_polls = 0u;
+
+static uint8_t hdmirx_s_muted(void) {
+    return ((uint8_t)dwc_hdmi_read32(S_GCP_AVMUTE) & 0x02u) ? 1u : 0u;
+}
+
+static void hdmirx_s_watch(void) {
+    static __xdata uint8_t part = 0u;
+    static __xdata uint8_t why;
+    uint16_t w, h;
+    if (!hdmi_locked || hdmi_poll_step || hdmi_s_blank || !video_is_live()) return;
+    why = 0u;
+    if (part == 0u) {
+        part = 1u;
+        if ((dwc_hdmi_read32(HDMI_MD_STS) & S_MD_READY) != S_MD_READY) why = 1u;
+    } else if (part == 1u) {
+        part = 2u;
+        hdmirx_get_raw_size(&w, &h);
+        if (w != hdmi_last_w || h != hdmi_last_h) why = 2u;
+    } else if (part == 2u) {
+        part = 3u;
+        if (hdmirx_read_avi() != hdmi_last_cs) why = 3u;
+    } else {
+        part = 0u;
+        if (hdmi_s_mute_polls < S_MUTE_MAX && hdmirx_s_muted()) why = 4u;
+    }
+    if (!why) return;
+    hdmi_dbg_watch_why = why;
+    hdmi_dbg_watch_hits++;
+    hdmi_s_blank = (why == 4u) ? S_MUTE_HOLD : (why == 3u) ? 1u : 2u;
+    video_blank(1u);
+    if (why == 4u) return;
+    hdmi_poll_div = 0u;             /* this is the 10 Hz poll, the next one comes 100 ms later */
+    hdmi_poll_uf = (uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3);
+    hdmi_poll_step = 1u;
+}
+
 void hdmirx_poll(void) {
     static __xdata uint8_t pass = 0u;
     uint16_t uf;
@@ -998,6 +1046,7 @@ void hdmirx_poll(void) {
             audio_stall_poll();
         }
     }
+    if ((pass & 7u) == 1u) hdmirx_s_watch();
     if (hdmi_dbg_poll_skip && hdmi_poll_step && (hdmi_dbg_poll_skip & (1u << hdmi_poll_step))) {
         hdmi_poll_step = (hdmi_poll_step == 8u) ? 0u : hdmi_poll_step + 1u;
         return;
@@ -1022,6 +1071,14 @@ void hdmirx_poll(void) {
         hdmirx_update_colorspace(0u);
         break;
     case 3u:
+        if (!hdmirx_s_muted()) {
+            hdmi_s_mute_polls = 0u;
+        } else if (hdmi_s_mute_polls < S_MUTE_MAX) {
+            hdmi_s_mute_polls++;
+            if (hdmi_s_blank) hdmi_s_blank = (hdmi_s_mute_polls < S_MUTE_MAX) ? S_MUTE_HOLD : 1u;
+        }
+        if (!hdmi_locked) hdmi_s_blank = 0u;    /* the next start shows the picture */
+        else if (hdmi_s_blank && --hdmi_s_blank == 0u) video_blank(0u);
         if (hdmi_locked == hdmi_s_told) break;
         hdmi_s_told = hdmi_locked;
         if (hdmi_locked) {

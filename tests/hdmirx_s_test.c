@@ -40,6 +40,9 @@ void uvc_on_hdmi_locked(void) {
     CHECK(!told_locked && hdmirx_is_locked() && hdmirx_get_input_size(&told_w, &h));
     told_locked = 1; told_cs = video_cs;
 }
+static int blanked;
+uint8_t video_is_live(void) { return (uint8_t)told_locked; }
+void video_blank(uint8_t on) { CHECK(told_locked); blanked = on; }
 uint8_t audio_is_streaming(void) { return 0; }
 static int audio_locked, audio_polls, audio_wedged;
 void audio_on_hdmi_lock(void) { CHECK(hdmirx_is_locked()); audio_locked = 1; audio_wedged = 0; }
@@ -238,6 +241,53 @@ static void test_late_infoframe(void) {
     CHECK(told_locked && video_cs == HDMI_CS_YCBCR422);
 }
 
+/* Between two 10 Hz polls: black within a few passes, then a normal restart */
+static void test_watch(void) {
+    int i;
+    boot();
+    put32(HDMI_PDEC_AVI_HB, 0x0D02u); put32(HDMI_PDEC_AVI_PB, 0x60u);
+    source(50637, 1920, 2160, 2200, 0); run(6);
+    CHECK(told_locked && told_cs == HDMI_CS_YCBCR420);
+    hdmi_dbg_watch_hits = 0; blanked = 0;
+    for (i = 0; i < 200; i++) hdmirx_poll();
+    CHECK(!hdmi_dbg_watch_hits && !blanked);                       /* nothing changed */
+    source(50637, 1920, 1080, 2200, 0); settle();                  /* no USB time passes */
+    for (i = 0; i < 40 && !blanked; i++) hdmirx_poll();
+    CHECK(blanked && hdmi_dbg_watch_why == 2);
+    for (i = 0; i < 8; i++) hdmirx_poll();
+    CHECK(!told_locked);
+    put32(HDMI_PDEC_AVI_PB, 0x40000u); run(6);
+    CHECK(told_locked && told_w == 1920 && told_cs == HDMI_CS_RGB);
+    blanked = 0;
+    put32(HDMI_PDEC_AVI_PB, 0x40020u);                             /* RGB to 4:2:2: black, new format, on */
+    for (i = 0; i < 40 && !blanked; i++) hdmirx_poll();
+    CHECK(blanked && hdmi_dbg_watch_why == 3 && video_cs == HDMI_CS_RGB);
+    for (i = 0; i < 8; i++) hdmirx_poll();
+    CHECK(!blanked && told_locked && video_cs == HDMI_CS_YCBCR422);
+}
+
+/* AVMUTE: black at once, until the new signal is started or 0.6 s after the mute without one */
+static void test_avmute(void) {
+    int i;
+    boot();
+    put32(HDMI_PDEC_AVI_HB, 0x0D02u); put32(HDMI_PDEC_AVI_PB, 0x60u); put32(0xE380, 1);
+    source(50637, 1920, 2160, 2200, 0); run(6);
+    CHECK(told_locked); blanked = 0;
+    put32(0xE380, 2);
+    for (i = 0; i < 48 && !blanked; i++) hdmirx_poll();
+    CHECK(blanked && hdmi_dbg_watch_why == 4 && told_locked);
+    run(3); CHECK(blanked && told_locked);
+    put32(0xE380, 1); run(3); CHECK(blanked && told_locked);       /* a gap before the new signal */
+    source(25318, 1920, 1080, 2200, 0); put32(HDMI_PDEC_AVI_PB, 0x40000u); run(1);
+    CHECK(blanked && !told_locked);
+    blanked = 0; run(6); CHECK(told_locked && told_cs == HDMI_CS_RGB && !blanked);
+    put32(0xE380, 2); run(2); CHECK(blanked);                      /* muted, but the signal stays */
+    put32(0xE380, 1); run(4); CHECK(blanked); run(4); CHECK(!blanked && told_locked);
+    put32(0xE380, 2); run(20); CHECK(blanked); run(20); CHECK(!blanked);   /* never ends */
+    run(20); CHECK(!blanked && told_locked);
+    put32(0xE380, 1); run(2); put32(0xE380, 2); run(2); CHECK(blanked);    /* the next one counts again */
+}
+
 static void test_deep_colour(void) {
     boot();
     source(37977, 2880, 1080, 3300, 6); /* 1080p60 12-bit, sizes in TMDS clocks */
@@ -289,7 +339,7 @@ uint8_t usb_hid_is_configured(void) { return 1; }
 void flash_trial_tick(uint8_t configured) { CHECK(configured == 1); trial_calls++; }
 
 int main(void) {
-    test_init(); test_modes(); test_slow_loop(); test_loss(); test_colour_after_loss(); test_late_infoframe(); test_deep_colour(); test_equalizer(); test_dead_phy(); test_edid();
+    test_init(); test_modes(); test_slow_loop(); test_loss(); test_colour_after_loss(); test_late_infoframe(); test_watch(); test_avmute(); test_deep_colour(); test_equalizer(); test_dead_phy(); test_edid();
     CHECK(trial_calls > 20);               /* the header restore gets its 10 Hz tick */
     puts("MS2130S HDMI receiver tests passed");
     return 0;

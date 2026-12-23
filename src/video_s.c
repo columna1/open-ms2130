@@ -882,6 +882,9 @@ uint8_t video_check_input(uint16_t out_w, uint16_t out_h, uint32_t frame_interva
     return in_state;
 }
 
+void video_blank(uint8_t on) {
+    if (video_streaming) mod8(0xFCB9u, 0x01u, on);
+}
 uint8_t  video_is_live(void)         { return video_streaming; }
 uint8_t  video_get_input_state(void) { return hdmirx_is_locked() ? in_state : VID_IN_NO_SIGNAL; }
 uint16_t video_get_mem_w(void)       { return mem_w - h_extra; }
