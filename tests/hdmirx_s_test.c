@@ -29,10 +29,17 @@ uint32_t dwc3_reg_read(uint16_t a) { (void)a; return (frames & 0x3FFFu) << 3; }
 void usb_hid_poll(void) { usb_polls++; }
 uint8_t uvc_is_streaming(void) { return 0; }
 static int told_locked = 0;  /* what the video stream was told last */
-void uvc_on_hdmi_locked(void) { CHECK(!told_locked && hdmirx_is_locked()); told_locked = 1; }
+static uint16_t told_w;      /* input width the picture was started with */
+static uint8_t told_cs;      /* and the format */
+void uvc_on_hdmi_locked(void);
 void uvc_on_hdmi_unlocked(void) { CHECK(told_locked && !hdmirx_is_locked()); told_locked = 0; }
 static uint8_t video_cs = 0;
 void video_set_input_colorspace(uint8_t cs, uint8_t full) { (void)full; video_cs = cs; }
+void uvc_on_hdmi_locked(void) {
+    uint16_t h;
+    CHECK(!told_locked && hdmirx_is_locked() && hdmirx_get_input_size(&told_w, &h));
+    told_locked = 1; told_cs = video_cs;
+}
 uint8_t audio_is_streaming(void) { return 0; }
 static int audio_locked, audio_polls, audio_wedged;
 void audio_on_hdmi_lock(void) { CHECK(hdmirx_is_locked()); audio_locked = 1; audio_wedged = 0; }
@@ -198,6 +205,39 @@ static void test_loss(void) {
     CHECK(hdmi_dbg_acquires == 2);
 }
 
+/* 2160p60 as YCbCr 4:2:0, a gap, then RGB: the video side has to hear about it too */
+static void test_colour_after_loss(void) {
+    boot();
+    put32(HDMI_PDEC_AVI_HB, 0x0D02u); put32(HDMI_PDEC_AVI_PB, 0x60u);
+    source(50637, 1920, 2160, 2200, 0); run(6); expect_size(3840, 2160);
+    CHECK(video_cs == HDMI_CS_YCBCR420);
+    src.clk = 0; run(4);
+    put32(HDMI_PDEC_AVI_PB, 0x40000u);   /* limited range: full range told it anyway */
+    source(25318, 1920, 1080, 2200, 0); run(6); expect_size(1920, 1080);
+    CHECK(video_cs == HDMI_CS_RGB);
+}
+
+/* The InfoFrame of the new signal comes in after the timing, or before the old signal ends. The
+ * picture must be restarted, and never see a format other than the one it was started with */
+static void test_late_infoframe(void) {
+    boot();
+    put32(HDMI_PDEC_AVI_HB, 0x0D02u); put32(HDMI_PDEC_AVI_PB, 0x40000u);
+    source(25318, 1920, 1080, 2200, 0); run(6);
+    CHECK(told_locked && told_w == 1920 && told_cs == HDMI_CS_RGB);
+    source(50637, 1920, 2160, 2200, 0); run(8);
+    CHECK(told_locked && told_w == 1920);                          /* nothing better is known yet */
+    put32(HDMI_PDEC_AVI_PB, 0x60u); run(1);
+    CHECK(!told_locked && video_cs == HDMI_CS_RGB);
+    run(4);
+    CHECK(told_locked && told_w == 3840 && told_cs == HDMI_CS_YCBCR420);
+    put32(HDMI_PDEC_AVI_PB, 0x40000u); run(1);
+    CHECK(!told_locked && video_cs == HDMI_CS_YCBCR420);
+    source(25318, 1920, 1080, 2200, 0); run(8);
+    CHECK(told_locked && told_w == 1920 && told_cs == HDMI_CS_RGB); expect_size(1920, 1080);
+    put32(HDMI_PDEC_AVI_PB, 0x40020u); run(1);                     /* RGB to 4:2:2 goes on without a stop */
+    CHECK(told_locked && video_cs == HDMI_CS_YCBCR422);
+}
+
 static void test_deep_colour(void) {
     boot();
     source(37977, 2880, 1080, 3300, 6); /* 1080p60 12-bit, sizes in TMDS clocks */
@@ -249,7 +289,7 @@ uint8_t usb_hid_is_configured(void) { return 1; }
 void flash_trial_tick(uint8_t configured) { CHECK(configured == 1); trial_calls++; }
 
 int main(void) {
-    test_init(); test_modes(); test_slow_loop(); test_loss(); test_deep_colour(); test_equalizer(); test_dead_phy(); test_edid();
+    test_init(); test_modes(); test_slow_loop(); test_loss(); test_colour_after_loss(); test_late_infoframe(); test_deep_colour(); test_equalizer(); test_dead_phy(); test_edid();
     CHECK(trial_calls > 20);               /* the header restore gets its 10 Hz tick */
     puts("MS2130S HDMI receiver tests passed");
     return 0;

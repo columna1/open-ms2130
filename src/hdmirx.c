@@ -887,6 +887,9 @@ static void hdmirx_s_stop(void) {
     hdmi_dc = 0xFFu;
     hdmi_last_cs = HDMI_CS_RGB;
     hdmi_last_full = 0u;
+    /* Only changes are passed on: without this an RGB signal after a YCbCr one kept the old input
+     * format (after 4:2:0 green, twice as wide) */
+    video_set_input_colorspace(HDMI_CS_RGB, 0u);
 }
 
 /* Character error counters (bit 15 = valid), restarted after errors like stock does */
@@ -1005,7 +1008,18 @@ void hdmirx_poll(void) {
         hdmirx_s_poll();
         break;
     case 2u:
-        if (hdmi_locked) hdmirx_update_colorspace(0u);
+        /* Also before the lock is announced, so that the first picture has the right format */
+        if (hdmi_stable_cnt == 0u || hdmi_dbg_rx_state == S_RX_WAIT) break;
+        /* 4:2:0 has two pixels per clock and its own setup, but the same timing registers whether the
+         * AVI InfoFrame is in yet or not (4K60 started as 1920x2160 RGB). A change to or from it is a
+         * new input: stop the picture first, take the format over at the next poll. */
+        if (hdmi_locked && (hdmirx_read_avi() == HDMI_CS_YCBCR420) != (hdmi_last_cs == HDMI_CS_YCBCR420)) {
+            hdmi_locked = 0u;
+            hdmi_stable_cnt = 0u;
+            hdmi_dbg_rx_state = S_RX_TIMING;
+            break;
+        }
+        hdmirx_update_colorspace(0u);
         break;
     case 3u:
         if (hdmi_locked == hdmi_s_told) break;
