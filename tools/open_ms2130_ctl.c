@@ -870,7 +870,16 @@ static bw_t bandwidth(const status_t *s) {
     /* SuperSpeed: 5 Gbps after 8b/10b = 500 MB/s raw; High-Speed bulk max = 13 x 512 B per 125 us */
     b.link_mbps = (s->flags & 0x20) ? 500.0 : 53.248;
     if (s->proto < 2 || !s->hw_live || !s->htot || !s->vtot) return b;
-    b.out_fps = 480e6 / (s->pclk_div + 1) / ((double)s->htot * s->vtot);
+    if (s->pclk_div) {
+        b.out_fps = 480e6 / (s->pclk_div + 1) / ((double)s->htot * s->vtot);
+    } else {
+        /* MS2130S: the pixel clock has its own PLL and no divider to report. The output follows
+         * the input, or every nth frame of it, when that is within 1 % of the committed rate. */
+        double fps = s->interval_100ns ? 1e7 / s->interval_100ns : 0.0, in = in_fps(s);
+        double n = fps > 0 ? (double)(long)(in / fps + 0.5) : 0;
+        b.out_fps = (n >= 1 && in / n > fps * 0.99 && in / n < fps * 1.01) ? in / n : fps;
+    }
+    if (s->fmt_idx == 2 && !s->pclk_div) return b;   /* the MS2130S doesn't measure JPEG sizes */
     if (s->fmt_idx == 2) {
         b.frame = s->jpeg_avg;
         b.peak = s->jpeg_peak;
@@ -954,9 +963,11 @@ static void print_status(const status_t *s) {
         printf("Bandwidth  : NO SIGNAL screen (CPU-paced, negligible)\n");
     } else if (s->proto < 2) {
         printf("Bandwidth  : needs firmware with status protocol >= 2\n");
+    } else if (s->hw_live && s->fmt_idx == 2 && !s->pclk_div) {
+        printf("Bandwidth  : not measured for MJPEG on this board\n");
     }
     printf("FRC mode   : %s\n", latency_name(s));
-    if (s->proto >= 16) {
+    if (s->proto >= 16 && (s->sdram_clock & 3u) != 3u) {      /* 3 = MS2130S, no choice of clocks */
         static const char *const mhz[4] = { "180", "210", "282", "?" };
         printf("SDRAM      : %s MHz, %s\n", mhz[s->sdram_clock & 3u],
                (s->sdram_clock & 0x80u) ? "282 MHz test at boot passed"
@@ -1073,6 +1084,7 @@ typedef struct {
 static const timing_t T_1440P30 = { 120750, 2560, 160, 48, 32, 1440, 41, 3, 5, 1, 0 }; /* CVT-RB, built-in DTD #5 */
 static const timing_t T_1080P60 = { 148500, 1920, 280, 88, 44, 1080, 45, 4, 5, 1, 1 };
 static const timing_t T_720P60  = {  74250, 1280, 370, 110, 40, 720, 30, 5, 5, 1, 1 };
+static const timing_t T_1080P120 = { 297000, 1920, 280, 88, 44, 1080, 45, 4, 5, 1, 1 };
 static const timing_t T_720P120 = { 148500, 1280, 370, 110, 40, 720, 30, 5, 5, 1, 1 };
 static const timing_t T_1024X768 = { 65000, 1024, 320, 24, 136, 768, 38, 3, 6, 0, 0 };
 static const timing_t T_800X600  = { 40000,  800, 256, 40, 128, 600, 28, 1, 4, 1, 1 };
@@ -1107,6 +1119,11 @@ static const preset_t presets[] = {
       "OMS 1440p30", 7, 600, 340, 0x20, 0x00, { STD_UNUSED },
       { &T_1440P30, NULL }, 24, 60, 30, 45, 13,
       { 1 }, 1, 0, 33, 0 },
+    { "1080p120", "1080p120 and 1080p60, 1080p60 preferred (consoles with a 120 Hz option); captured at up to "
+                  "60 fps, softer at 120 Hz",
+      "OMS 1080p120", 8, 600, 340, 0x21, 0x08, { STD_UNUSED },
+      { &T_1080P60, &T_1080P120 }, 24, 121, 30, 136, 30,
+      { 16, 63, 4, 1 }, 4, 1, 60, 0 },
     { "720p120", "720p120 preferred (high-frame-rate capture), 720p60 fallback, nothing larger",
       "OMS 720p120", 4, 600, 340, 0x20, 0x00, { STD_UNUSED },
       { &T_720P120, &T_720P60 }, 48, 121, 30, 95, 15,
