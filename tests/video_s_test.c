@@ -54,7 +54,7 @@ static void hardware(void) {
     last_addr = 0;
 }
 static uint8_t *simreg(unsigned addr) {
-    CHECK(addr >= 0xD180 && addr < 0x10000);          /* never the USB clock channel */
+    CHECK(addr >= 0xD180 && addr < 0x10000 && (addr < 0xD240 || addr > 0xD25E || in_encoding == 3));          /* never the USB clock channel */
     CHECK(addr < 0xF120 || addr >= 0xF130 || addr == 0xF11B); /* the MS2130's packetizer */
     hardware();
     if (addr == 0xF620 && (regs[0xF04C] | regs[0xF007])) regs[0xF620] &= 0xFE;
@@ -67,7 +67,14 @@ static uint8_t *simreg(unsigned addr) {
 }
 static uint16_t r16(unsigned a) { hardware(); return regs[a] | regs[a + 1] << 8; }
 
-uint32_t dwc_hdmi_read32(uint16_t a) { CHECK(a == HDMI_MD_FRAME_TICKS); return ticks; }
+static uint16_t in_vtot = 806;
+uint32_t dwc_hdmi_read32(uint16_t a) {
+    if (a == 0xE194) return 36;             /* vertical back porch and sync */
+    if (a == 0xE190) return 5uL << 16;
+    CHECK(a == HDMI_MD_FRAME_TICKS);
+    return ticks;
+}
+uint16_t hdmirx_get_input_vtot(void) { return in_vtot; }
 uint8_t hdmirx_is_locked(void) { return locked; }
 uint8_t hdmirx_get_input_size(uint16_t *w, uint16_t *h) { *w = in_w; *h = in_h; return locked && in_w >= 320; }
 uint8_t usb_hid_is_superspeed(void) { return ss; }
@@ -76,10 +83,14 @@ void dwc3_ep_bulk_in_prepare_hw_ring(void) { CHECK(regs[0xF720] == 0x80 && flush
 void dwc3_ep_bulk_in_kick_hw_ring(uint8_t trb) { CHECK(trb == 0); kicked++; }
 void dwc3_ep_bulk_in_stop(void) { CHECK(regs[0xF720] == 0x80); ended++; }
 
+static uint8_t fmt = VID_FMT_YUY2;
+static double pixclk(void) {
+    return (regs[0xD1C8] + (regs[0xD1C9] | regs[0xD1CA] << 8 | regs[0xD1CB] << 16) / 1048576.0) * 24e6 / (2 << regs[0xD1C5]);
+}
 static void start(uint16_t w, uint16_t h, uint32_t ival) {
     kicked = output_seen = ran_before_output = flushed = 0;
     unsigned before = collects;
-    CHECK(video_stream_start(w, h, ival, 0));
+    CHECK(video_stream_start(w, h, ival, fmt));
     CHECK(kicked == 1 && ran_before_output && vid_dbg_latch != 0xFFFF);
     CHECK(collects - before >= 100);                        /* USB events are fetched while it waits */
     CHECK(vid_dbg_clk2 == 7 && vid_dbg_clk3 == 7);
@@ -90,6 +101,7 @@ void usb_hid_drain(void) { collects++; }
 
 int main(void) {
     phase_mask = 0xFFF00FFFu; ticks = 400000;
+    regs[0xF007] = 0x08;                                    /* as on the card, before and after every stream */
     video_init();
     CHECK(sdram_dbg_win == 24 && sdram_dbg_tap == 0);       /* 20..11, across 31 -> 0 */
     CHECK((regs[0xF5C1] & 31) == 0);
@@ -151,6 +163,7 @@ int main(void) {
     /* Every size and rate keeps the pixel clock in the generator's range */
     for (unsigned i = 0; i < VMODES; i++) for (int f = 5; f <= 60; f += 5) {
         start(vmodes[i].w, vmodes[i].h, 10000000u / f);
+        if (vmodes[i].w == 3840 && f == 30) { video_stream_stop(); continue; }  /* runs at 25, below */
         double vco = (regs[0xD1C8] + (regs[0xD1C9] | regs[0xD1CA] << 8 | regs[0xD1CB] << 16) / 1048576.0) * 24;
         double want = vmodes[i].ht * (double)vmodes[i].vt * f, got = vco * 1e6 / (2 << regs[0xD1C5]);
         CHECK(got / want < 1.0011 && got / want > 1.0002);
@@ -198,6 +211,88 @@ int main(void) {
     }
     video_stream_start(640, 480, 166666, 0);
     CHECK(!(regs[0xF04C] & 2) && regs[0xFE03] == 0);
+    video_stream_stop();
+
+    /* The stock paths, with the values that worked live. Per case: input, output, then path, stored
+     * size, output clock in MHz and the two half-width bits (0xF007 0x20 input, 0x40 output) */
+    static const struct { uint16_t sw, sh, vt; unsigned hz; uint8_t f; uint16_t w, h; int fps, mode, mw, mh; double mhz; int half; } p[] = {
+        {1920, 1080, 1125,  60, VID_FMT_NV12,  1920, 1080,  60, 0x10, 1920, 1080, 2200 * 1665 * 60e-6, 0},
+        {1920, 1080, 1125,  60, VID_FMT_NV12,  2560, 1440,  60, 0x10, 1288, 1080, 3000 * 2220 * 60e-6, 0x40},
+        {3840, 2160, 2250,  30, VID_FMT_NV12,  1920, 1080,  30, 0x10, 1928, 1080, 2200 * 1665 * 30e-6, 0},
+        {1920, 1080, 1125, 120, VID_FMT_NV12,  1920, 1080, 120, 0x10,  960, 1080, 2200 * 1665 * 120e-6, 0x60},
+        {1920, 1080, 1125,  60, VID_FMT_RGB24, 1920, 1080,  60, 0x20, 1920, 1080, 2200 * 1125 * 60e-6, 0},
+        {1920, 1080, 1125,  60, VID_FMT_RGB24, 1280,  720,  60, 0x02, 1288,  720, 1650 *  750 * 60e-6, 0},
+        {2560, 1440, 1481,  60, VID_FMT_RGB24, 1920, 1080,  60, 0x02, 1288,  720, 2200 * 1125 * 60e-6, 0},
+        {1920, 1080, 1125,  60, VID_FMT_YUY2,  1280,  720, 120, 0x01, 1286,  720, 1650 *  750 * 120e-6, 0},
+        {2560, 1440, 1481,  60, VID_FMT_YUY2,  2560, 1440,  30, 0x02, 2560, 1440, 3000 * 1500 * 30e-6, 0},
+        {2560, 1440, 1481,  60, VID_FMT_YUY2,  2560, 1440,  50, 0x02, 1926, 1080, 3000 * 1500 * 50e-6, 0},
+        {3840, 2160, 2250,  30, VID_FMT_YUY2,  3840, 2160,  30, 0x02, 1926, 1080, 4360 * 2250 * 25e-6, 0},
+        {1920, 1080, 1125,  60, VID_FMT_MJPEG, 1280,  720, 240, 0x44, 1288,  720, 1650 *  750 * 60e-6, 0},
+        {1920, 1080, 1125,  60, VID_FMT_MJPEG, 1920, 1080, 120, 0x24, 1920, 1080, 2200 * 1125 * 120e-6, 0},
+        {1920, 1080, 1125, 120, VID_FMT_MJPEG, 1920, 1080, 120, 0x24, 1920, 1080, 2200 * 1125 * 120e-6, 0},
+        {1920, 1080, 1125, 120, VID_FMT_MJPEG, 2560, 1440,  60, 0x02,  960, 1080, 3000 * 1500 * 60e-6, 0x60},
+        {3840, 2160, 2250,  30, VID_FMT_RGB24, 1920, 1080,  60, 0x01, 1288,  720, 2200 * 1125 * 60e-6, 0},
+        {3840, 2160, 2250,  30, VID_FMT_RGB24, 2560, 1440,  30, 0x02, 1928, 1080, 3000 * 1500 * 30e-6, 0},
+        {2560, 1440, 1481,  30, VID_FMT_YUY2,  2560, 1440,  50, 0x01, 1926, 1080, 3000 * 1500 * 50e-6, 0},
+        {1920, 1080, 1125,  60, VID_FMT_MJPEG, 2560, 1440,  60, 0x02, 1920, 1080, 3000 * 1500 * 60e-6, 0},
+        {2560, 1440, 1481,  60, VID_FMT_MJPEG, 3840, 2160,  30, 0x48, 1928, 1440, 4360 * 2221 * 60e-6, 0x40},
+        {1280,  720,  750, 120, VID_FMT_MJPEG, 1280,  720, 120, 0x20, 1280,  720, 1650 *  750 * 120e-6, 0},
+        {2560, 1440, 1481,  60, VID_FMT_MJPEG, 2560, 1440,  60, 0x24, 2560, 1440, 3000 * 1500 * 60e-6, 0},
+        {1920, 1080, 1125,  60, VID_FMT_MJPEG, 3840, 2160,  60, 0x44, 1920, 1080, 4360 * 2250 * 60e-6, 0x40},
+        {3840, 2160, 2250,  30, VID_FMT_MJPEG, 3840, 2160,  30, 0x24, 3840, 2160, 4360 * 2250 * 30e-6, 0},
+        {1920, 1080, 1125,  60, VID_FMT_MJPEG, 4096, 2160,  30, 0x02, 1920, 1080, 4360 * 2250 * 30e-6, 0x40},
+        { 720,  576,  625,  50, VID_FMT_MJPEG, 3840, 2160,  30, 0x02,  720,  576, 4360 * 2250 * 30e-6, 0x40}};
+    static const uint8_t bpp4[] = {4, 4, 2, 6};            /* bytes per 2 pixels in 0xF597 words */
+    for (unsigned i = 0; i < sizeof(p) / sizeof(p[0]); i++) {
+        in_w = p[i].sw; in_h = p[i].sh; in_vtot = p[i].vt; ticks = 24000000u / p[i].hz; fmt = p[i].f;
+        jpeg_on = 0;
+        start(p[i].w, p[i].h, (10000000u + p[i].fps / 2) / p[i].fps);
+        int half = regs[0xF007] & 0x60;
+        double mhz = pixclk() / 1e6;
+        unsigned buf = (vid_dbg_mode & 0x0C) ? 0xF860 : 0xF580, W = p[i].w >> (half >> 6), lines = p[i].h;
+        if (vid_dbg_mode != p[i].mode || r16(0xF614) != p[i].mw || r16(0xF616) != p[i].mh || half != p[i].half
+            || mhz < p[i].mhz * 0.99 || mhz > p[i].mhz * 1.02) {
+            printf("FAILED path %u: mode %02x, stored %ux%u, %.2f MHz, half %02x\n", i, vid_dbg_mode, r16(0xF614), r16(0xF616), mhz, half);
+            return 1;
+        }
+        CHECK(!(regs[0xF06C] & 2) == !!(half & 0x20) && !(regs[0xF06C] & 4) == !!(half & 0x40));
+        CHECK(r16(0xF610) == (half & 0x20 ? p[i].sw / 2 : p[i].sw));
+        if (fmt == VID_FMT_NV12) lines += lines / 2 + 7;
+        CHECK(r16(0xF648) + W == r16(0xF64A) && r16(0xF64C) + lines == r16(0xF64E) && r16(0xF64E) <= r16(0xF63A));
+        CHECK(r16(0xF64A) < r16(0xF638));
+        if (vid_dbg_mode != 0x20) CHECK((regs[buf + 1] & 1) && (regs[buf + 11] & 0x80) && r16(buf + 0x17) == (p[i].mw * bpp4[fmt] + 7) / 8);
+        else CHECK(!(regs[0xF581] & 1) && !(regs[0xF861] & 1));
+        CHECK(!(regs[0xFE81] & 1) == (fmt != VID_FMT_NV12));
+        CHECK(!(regs[0xF581] & 1) == !!(vid_dbg_mode & 0x2C) && !(regs[0xF861] & 1) == !(vid_dbg_mode & 0x0C));
+        CHECK(!(regs[0xF04C] & 4) == !(vid_dbg_mode & 0x0C) && !(regs[0xF04C] & 2) == (fmt != VID_FMT_MJPEG));
+        CHECK((regs[0xF06D] & 0x20) == (fmt == VID_FMT_RGB24 ? 0 : 0x20) && (regs[0xF136] & 0xC) == (fmt == VID_FMT_RGB24 ? 8 : 0));
+        CHECK(!(regs[0xF06C] & 1) == !(vid_dbg_mode & 0x20));
+        CHECK(!(regs[0xF065] & 1) == !(vid_dbg_mode & 0x40) && jpeg_on == (fmt == VID_FMT_MJPEG));
+        if (vid_dbg_mode & 0x0C) CHECK((r16(0xF141) | r16(0xF143) << 16) == 1000000 / p[i].fps * 150);
+        if (fmt == VID_FMT_MJPEG) {
+            unsigned sum = 0;
+            for (unsigned g = 0; g < 8; g++) { const uint8_t *r = &regs[g ? 0xFE30 + (g - 1) * 8 : 0xFE04]; sum += (r[6] << 8 | r[7]) + 1; }
+            CHECK(sum == p[i].w / 16 * (p[i].h / 8));
+        }
+        video_stream_stop();
+        CHECK((regs[0xF06C] & 6) == 6 && !(regs[0xF007] & ~0x0C) && !(regs[0xF660] & 1));
+    }
+    /* RGB24 full scale, together with the user's picture settings; back to normal for the others */
+    fmt = VID_FMT_RGB24; ticks = 400000; in_w = 1920; in_h = 1080;
+    video_set_input_colorspace(HDMI_CS_RGB, 0);
+    start(1920, 1080, 166666);
+    CHECK(regs[0xFC90] == (uint8_t)-18 && regs[0xFC91] == 149 && regs[0xFC92] == 151);
+    video_stream_stop();
+    fmt = VID_FMT_YUY2;
+    start(1920, 1080, 166666);
+    CHECK(regs[0xFC90] == 0 && regs[0xFC91] == 128 && regs[0xFC92] == 128 && !(regs[0xF007] & 0x10));
+    video_stream_stop();
+    /* 4:2:0 input at 4K60: stored at half width, its chroma table loaded */
+    video_set_input_colorspace(HDMI_CS_YCBCR420, 0);
+    in_w = 3840; in_h = 2160;
+    start(1920, 1080, 166666);
+    CHECK((regs[0xF007] & 0x30) == 0x30 && (regs[0xF006] & 4) && regs[0xD241] == 0x56 && r16(0xF610) == 1920);
+    CHECK((regs[0xF130] & 3) == 3 && (regs[0xF131] & 0x20) && r16(0xF614) == 1920);
     puts("MS2130S video tests passed");
     return 0;
 }

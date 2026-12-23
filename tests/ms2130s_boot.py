@@ -126,7 +126,7 @@ def simulate(build, ss, dead_flash=False, hang=False):
         cmds.append(put(0x3b00, bytes.fromhex(setup)))
         events(0x40)  # SETUP complete
         if setup.startswith(('80', '81', 'a1', 'a2', 'c1')):
-            cmds.extend(['dx 0x3810 0x381f', 'dx 0x3890 0x38af', 'dx 0x3400 0x37ff', 'dx 0x3c00 0x3fff'])
+            cmds.extend(['dx 0x3810 0x381f', 'dx 0x3890 0x38af', 'dx 0x3000 0x37ff', 'dx 0x3c00 0x3fff'])
             events(0x42, 0x20c0)  # IN complete, OUT status ready
             # The S core can write the old SETUP TRB back this late. It must
             # not land on the OUT status TRB.
@@ -143,7 +143,7 @@ def simulate(build, ss, dead_flash=False, hang=False):
     events(0x101, 0x201)  # bus reset, connect done
     control("80 06 00 01 00 00 12 00")
     control("00 05 03 00 00 00 00 00")
-    control("80 06 00 02 00 00 00 08")
+    control("80 06 00 02 00 00 00 0c")
     control("00 09 01 00 00 00 00 00")
     control("81 06 00 22 04 00 17 00")
     control("a1 81 00 01 01 00 22 00")  # UVC probe
@@ -216,14 +216,14 @@ def simulate(build, ss, dead_flash=False, hang=False):
     assert rows[0x5700][0][4:] == bytes.fromhex("00 00 00 80")  # DCTL.RUN_STOP
     assert rows[0x3800][0][:4] == bytes.fromhex("00 fb 00 00")  # SETUP buffer
     lengths = [int.from_bytes(row[:4], "little") for row in rows[0x3818]]
-    # Longer than 1 KB: two chained TRBs (1 KB at FC00, the rest at F400)
-    total = 1311 if ss else 1189
+    # Longer than 1 KB: two chained TRBs (1 KB at FC00, the rest at F000)
+    total = 2239 if ss else 1587
     chain = [rows[addr][1] for addr in range(0x3890, 0x38b0, 8)]
     assert chain[0][:2] == b"\0\xfc" and chain[1] == struct.pack("<2I", 1024, 0x455), chain
-    assert chain[2][:2] == b"\0\xf4" and chain[3] == struct.pack("<2I", total - 1024, 0xc53), chain
+    assert chain[2][:2] == b"\0\xf0" and chain[3] == struct.pack("<2I", total - 1024, 0xc53), chain
     lengths[1] = total
     assert lengths == [18, total, 23, 34, 2, 2, 1, 3, 9, 9, 9, 9, 9, 9, 9, 8, 512, 18], lengths
-    responses = [b"".join(rows[addr][i] for addr in [*range(0x3c00, 0x4000, 8), *range(0x3400, 0x3800, 8)])[:n]
+    responses = [b"".join(rows[addr][i] for addr in [*range(0x3c00, 0x4000, 8), *range(0x3000, 0x3800, 8)])[:n]
                  for i, n in enumerate(lengths)]
     # DEPCMDPAR1 and the TRB size/control words for every status-OUT stage.
     for i, (status, out_cmd, in_cmd) in enumerate(zip(rows[0x3828], rows[0x5800], rows[0x5810], strict=True)):
@@ -248,15 +248,29 @@ def simulate(build, ss, dead_flash=False, hang=False):
     first = next(i for i, p in enumerate(parts) if p[1] == 4 and p[2] == 1)
     audio = next(i for i, p in enumerate(parts) if p[1] == 0x0b and p[2] == 2)
     streaming = [p for p in parts[first:audio] if p[1] == 0x24]
-    assert streaming[0][3] == 2 and len(streaming[0]) == 15
+    assert streaming[0][3] == 4 and len(streaming[0]) == 17
     assert int.from_bytes(streaming[0][4:6], "little") == sum(map(len, streaming))
-    for kind in 4, 6:  # YUY2, MJPEG: each format, then its frames
-        form = next(p for p in streaming if p[2] == kind)
-        frames = [p for p in streaming if p[2] == kind + 1]
-        assert form[3] == kind // 2 - 1 and form[4] == len(frames) == 11
-        assert [p[3] for p in frames] == list(range(1, 12))
-        assert all(len(p) == 26 + 4 * p[25] for p in frames)
-    assert all(p[25] == 5 for p in frames)  # MJPEG has every rate at both speeds
+    offered, formats = set(), []
+    for p in streaming[1:]:  # each format, then its frames
+        if p[2] in (4, 6):
+            formats.append((p[2], p[4], 0, p[5:9], p[21] if p[2] == 4 else 16))
+        elif p[2] in (5, 7):
+            kind, count, n, name, bpp = formats[-1]
+            formats[-1] = (kind, count, n + 1, name, bpp)
+            assert p[2] == kind + 1 and p[3] == n + 1 and len(p) == 26 + 4 * p[25]
+            w, h, low, high, size, default = struct.unpack_from("<HHIIII", p, 5)
+            ivals = struct.unpack_from(f"<{p[25]}I", p, 26)
+            fps = [round(1e7 / i) for i in ivals]
+            assert size == w * h * bpp // 8 and list(ivals) == sorted(set(ivals)) and default in ivals
+            assert default == (166666 if 60 in fps else ivals[0])
+            assert low == min(size * 8 * fps[-1], 2**32 - 1) and high == min(size * 8 * fps[0], 2**32 - 1)
+            offered |= {(name if kind == 4 else b"MJPG", w, h, f) for f in fps}
+    assert [(k, name if k == 4 else None) for k, _, _, name, _ in formats] == [
+        (4, b"YUY2"), (6, None), (4, b"NV12"), (4, bytes.fromhex("7deb36e4"))]
+    assert all(count == n for _, count, n, _, _ in formats)
+    missing = STOCK[ss] - offered
+    assert not missing, f"stock modes missing: {sorted(missing)}"
+    assert (b"YUY2", 1600, 1200, 10) in offered and (b"MJPG", 1024, 768, 10) in offered
     assert [p for p in parts if p[1] in (5, 0x30)] == [bytes.fromhex(x) for x in (
         ("07 05 83 02 00 04 00", "06 30 0f 00 00 00", "09 05 82 0d c0 00 04 00 00", "06 30 00 00 c0 00",
          "07 05 84 03 40 00 10", "06 30 00 00 40 00") if ss else
@@ -291,6 +305,26 @@ def simulate(build, ss, dead_flash=False, hang=False):
         "06 20 00 00 00 05 ff" "06 02 00 00 00 05 ff" "03 00 00 00" "03 00 01 00")
     assert trace == expected, trace.hex()
     print(("SuperSpeed" if ss else "High-Speed") + " simulated boot, EP0, SPI and reset passed")
+
+
+def modes(name, *groups):
+    return {(name, w, h, f) for sizes, rates in groups for w, h in sizes for f in rates}
+
+
+# Every mode the stock firmware lists, read from its descriptors (docs/MS2130S.md)
+SD, HD, FHD = [(720, 576), (720, 480), (640, 480)], [(1280, 720)], [(1920, 1080)]
+QHD, UHD, DCI = [(2560, 1440)], [(3840, 2160)], [(4096, 2160)]
+R4 = (60, 50, 30, 25)
+BGR = bytes.fromhex("7deb36e4")
+STOCK = {
+    True: modes(b"MJPG", (FHD + HD, (240, 144, 120) + R4), (SD + UHD + DCI, R4), (QHD, (144, 120) + R4))
+    | modes(b"YUY2", (FHD + SD, R4), (HD, (120,) + R4), (UHD, (30, 25)), (QHD, (50, 30, 25)))
+    | modes(b"NV12", (FHD, (120,) + R4), (HD + SD + QHD, R4), (UHD, (30, 25)))
+    | modes(BGR, (FHD + SD, R4), (HD, (120,) + R4), (QHD, (30, 25))),
+    False: modes(b"MJPG", (FHD + HD + SD, R4))
+    | modes(b"YUY2", (HD, (25,)), ([(720, 576)], (50, 30, 25)), (SD[1:], R4))
+    | modes(b"NV12", (HD, (30, 25)), (SD, R4)) | modes(BGR, (SD, (30, 25))),
+}
 
 
 if __name__ == "__main__":

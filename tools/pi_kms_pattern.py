@@ -18,9 +18,10 @@ Commands (one per line on the FIFO /tmp/kmsctl, created by root: chmod 666 it):
                             pixel values are sent unchanged, only the InfoFrames change
   pat patches               6x4 exact RGB patches (colour / quantization-range tests)
   pat geom                  1-px white border + 3x3 fiducial squares (scaling / placement)
-  pat counter               16-bit frame counter in 16 strips from the top line to the bottom
+  pat counter [color]       16-bit frame counter in 16 strips from the top line to the bottom
                             line, page-flipped every vblank (drops / repeats / tearing and
-                            where it tears: tools/check_counter.py)
+                            where it tears: tools/check_counter.py). color: yellow and blue
+                            blocks, which shows chroma from another frame than the luma
   pat solid R G B | pat ramp
   pat steps gray|r|g|b      16 x 16 grid of all 256 codes on that channel (value = row * 16 + col)
   off | on [HZ]             disable / re-enable the CRTC (NO SIGNAL transitions)
@@ -116,18 +117,19 @@ def draw(a, pat, args, w, h):
 COUNTER_STRIPS = 16
 
 
-def draw_counter(a, n, w, h):
+def draw_counter(a, n, w, h, color=False):
     # The 16-bit counter as blocks in 16 strips spread over the frame (first at line 0, last
     # ending at the last line): a capture whose strips disagree holds two source frames, and
     # the first strip that differs locates the tear to h / 16 lines (tools/check_counter.py)
+    # color: yellow and blue instead of white and black, so that luma and chroma both hold it
+    on, off = ((255, 255, 0), (0, 0, 255)) if color else ((255,) * 3, (0,) * 3)
     bw = w // 18
     sh = max(4, h // 48)
     for k in range(COUNTER_STRIPS):
         y0 = min(k * h // (COUNTER_STRIPS - 1), h - sh)
         for b in range(16):
-            v = 255 if (n >> (15 - b)) & 1 else 0
             x0 = bw + b * bw
-            fill(a, x0 + 2, y0, x0 + bw - 2, y0 + sh, (v, v, v))
+            fill(a, x0 + 2, y0, x0 + bw - 2, y0 + sh, on if (n >> (15 - b)) & 1 else off)
 
 
 MODE_FLAGS = {"+hsync": 0x1, "-hsync": 0x2, "+vsync": 0x4, "-vsync": 0x8, "interlace": 0x10}
@@ -192,7 +194,7 @@ def flip():
     state["cur"] ^= 1
     fb = state["fbs"][state["cur"]]
     a = arr(fb)
-    draw_counter(a, state["count"] & 0xFFFF, state["w"], state["h"])
+    draw_counter(a, state["count"] & 0xFFFF, state["w"], state["h"], state["args"] == ["color"])
     req = pykms.AtomicReq(card)
     req.add(plane, "FB_ID", fb.id)
     req.commit_sync()

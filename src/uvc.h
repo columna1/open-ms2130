@@ -48,8 +48,8 @@
 /* USB 3.0 & USB 2.0 Config Descriptor total lengths (UVC IF 0..1 + UAC IF 2..3 + HID IF 4).
  * Both exceed the 1 KB EP0 buffer: usb_hid.c sends them with a chained second TRB. */
 #ifdef BOARD_MS2130S
-#define UVC_CFG_SS_LEN 1311u
-#define UVC_CFG_HS_LEN 1189u
+#define UVC_CFG_SS_LEN 2239u
+#define UVC_CFG_HS_LEN 1587u
 #else
 #define UVC_CFG_SS_LEN 1675u
 #define UVC_CFG_HS_LEN 1507u
@@ -85,6 +85,7 @@ void uvc_poll(void);   /* main loop: applies uvc_on_input_changed() */
 void uvc_on_ep7_cmd_complete(void);
 void uvc_on_video_stall(void);
 uint8_t uvc_is_streaming(void);
+uint8_t uvc_get_size_id(void);  /* frame size as a number that means the same in every format, see usb_hid.c page 3 */
 uint16_t uvc_max_payload(void);  /* bytes per UVC payload incl. header for the current link speed */
 uint8_t uvc_get_pillarbox(void);
 void    uvc_set_pillarbox(uint8_t enabled); /* same as the UVC Backlight Compensation control */

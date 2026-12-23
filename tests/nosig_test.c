@@ -27,7 +27,8 @@ static uint8_t sram[0x10000];
 static uint16_t uframe;
 static int pending;                 /* a payload is in flight: complete it next */
 static int keep = 1;                /* store the frames (MJPEG), or only count them (YUY2) */
-static uint8_t frame[64 * 1024];
+static uint8_t frame[17 * 1024 * 1024];
+static size_t last_len;
 static size_t frame_len;
 static int frames, last_fid = -1;
 static FILE *out;
@@ -37,7 +38,7 @@ uint32_t dwc3_mem_read32(uint16_t addr) {
     return (uint32_t)sram[addr] | (uint32_t)sram[addr + 1] << 8 | (uint32_t)sram[addr + 2] << 16 | (uint32_t)sram[addr + 3] << 24;
 }
 void dwc3_mem_write32(uint16_t addr, uint32_t val) {
-    CHECK((addr & 3u) == 0u && addr < 0xF000u);   /* below the audio buffers */
+    CHECK((addr & 3u) == 0u && addr < 0xE800u);   /* below the audio buffers */
     for (int i = 0; i < 4; i++) sram[addr + i] = (uint8_t)(val >> (8 * i));
 }
 uint16_t dwc3_uframe(void) { return uframe; }
@@ -54,7 +55,8 @@ void dwc3_ep_bulk_in_start(uint16_t buf_addr, uint16_t len) {
     if (flags & 0x02u) {            /* EOF: the frame is complete */
         CHECK(last_fid < 0 || (flags & 1u) != (uint8_t)last_fid);
         last_fid = flags & 1u;
-        if (keep) fwrite(frame, 1, frame_len, out);
+        if (keep && out) fwrite(frame, 1, frame_len, out);
+        last_len = frame_len;
         frame_len = 0;
         frames++;
     }
@@ -92,17 +94,47 @@ static void start_fmt(uint16_t w, uint16_t h, uint8_t msg, uint8_t mjpeg) {
 #define start(w, h, msg) start_fmt(w, h, msg, 1u)
 
 /* The UVC frame sizes (uvc.c) */
-static const uint16_t sizes[15][2] = {
+#ifdef BOARD_MS2130S
+#define SIZES 17
+#else
+#define SIZES 15
+#endif
+static const uint16_t sizes[SIZES][2] = {
     {1920, 1080}, {1600, 1200}, {1360, 768}, {1280, 1024}, {1280, 960}, {1280, 720}, {1024, 768}, {800, 600},
     {720, 576}, {720, 480}, {640, 480}, {640, 360}, {384, 216}, {320, 240}, {2560, 1440}
+#ifdef BOARD_MS2130S
+    , {3840, 2160}, {4096, 2160}
+#endif
 };
+
+#ifdef BOARD_MS2130S
+/* One raw frame: how many pixels of each grey every row has (the text may sit 2 pixels further left
+ * than in YUY2, whose words hold 2 pixels) */
+static unsigned hist[2160][256], ref[2160][256];
+static void raw_frame(uint16_t w, uint16_t h, uint8_t fmt, uint8_t msg) {
+    size_t px = (size_t)w * h, want = fmt == VID_FMT_NV12 ? px * 3 / 2 : fmt == VID_FMT_RGB24 ? px * 3 : px * 2;
+    frames = 0;
+    last_fid = -1;
+    start_fmt(w, h, msg, fmt);
+    CHECK(run_until(1, -1) == 0);
+    nosig_stream_stop();
+    CHECK(last_len == want);
+    memset(hist, 0, sizeof(hist));
+    for (size_t i = 0; i < px; i++) {
+        uint8_t y = frame[fmt == VID_FMT_NV12 ? i : fmt == VID_FMT_RGB24 ? i * 3 : i * 2];
+        if (fmt == VID_FMT_RGB24) CHECK(frame[i * 3 + 1] == y && frame[i * 3 + 2] == y);
+        hist[i / w][y]++;
+    }
+    if (fmt == VID_FMT_NV12) for (size_t i = px; i < want; i++) CHECK(frame[i] == 0x80);
+}
+#endif
 
 int main(int argc, char **argv) {
     char path[512];
     unsigned n = 0;
     CHECK(argc == 2);
     for (uint8_t msg = 0; msg < 2u; msg++) {
-        for (int i = 0; i < 15; i++) {
+        for (int i = 0; i < SIZES; i++) {
             uint16_t w = sizes[i][0], h = sizes[i][1];
             snprintf(path, sizeof(path), "%s/%ux%u_%u.mjpg", argv[1], w, h, msg);
             CHECK((out = fopen(path, "wb")) != NULL);
@@ -137,6 +169,24 @@ int main(int argc, char **argv) {
         CHECK(run_until(10, 2) == 1 && frames == 2 && !nosig_is_active());
         nosig_stream_stop();
     }
+#ifdef BOARD_MS2130S
+    keep = 1;
+    out = NULL;
+    for (superspeed = 0; superspeed < 2u; superspeed++) for (uint8_t msg = 0; msg < 2u; msg++) for (int i = 0; i < SIZES - 1; i++) {
+        if (!superspeed && sizes[i][0] > 1920) continue;
+        raw_frame(sizes[i][0], sizes[i][1], VID_FMT_YUY2, msg);
+        CHECK(hist[0][22] == sizes[i][0]);
+        unsigned text = 0;
+        for (int y = 0; y < sizes[i][1]; y++) text += hist[y][220];
+        CHECK(text || sizes[i][0] < 640);
+        memcpy(ref, hist, sizeof(ref));
+        raw_frame(sizes[i][0], sizes[i][1], VID_FMT_NV12, msg);
+        CHECK(!memcmp(ref, hist, sizeof(ref)));
+        if (sizes[i][0] > 2560) continue;
+        raw_frame(sizes[i][0], sizes[i][1], VID_FMT_RGB24, msg);
+        CHECK(!memcmp(ref, hist, sizeof(ref)));
+    }
+#endif
     printf("nosig: %u MJPEG streams written, YUY2 handover OK\n", n);
     return 0;
 }

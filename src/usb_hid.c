@@ -263,7 +263,9 @@ static void put_le24(__xdata uint8_t *p, uint32_t v) {
  *              b7 aspect pillarbox), d1..2 input width, d3..4 input height, d5 AVI colorspace
  *   1 timing : d0..3 input frame period (24 MHz ticks, 0 = unknown), d4..5 raw CKM TMDS rate
  *   2 audio  : d0..3 detected HDMI sample rate (Hz), d4 UAC mute, d5 UAC alt setting
- *   3 output : d0 UVC format index (1 YUY2, 2 MJPEG), d1 frame index, d2..5 interval (100 ns)
+ *   3 output : d0 UVC format index (1 YUY2, 2 MJPEG, MS2130S also 3 NV12, 4 RGB24), d1 frame size
+ *              (1..15 = the MS2130's MJPEG bFrameIndex, 16 = 3840x2160, 17 = 4096x2160), d2..5
+ *              interval (100 ns)
  *   4 info   : d0 protocol version, d1 page count, d2 flash UID valid,
  *              d3 settings (b0 low-latency single-buffer FRC), d4 build (b0 git dirty, b1 git ID valid),
  *              d5 (protocol >= 6) EDID: b0..1 live source (EDID_SRC_*), b2 saved EDID present,
@@ -328,7 +330,7 @@ static void hid_fill_status(uint8_t page) {
             break;
         case 3u:
             d[0] = uvc_state.format_index;
-            d[1] = uvc_state.frame_index;
+            d[1] = uvc_get_size_id();
             LE32(&d[2]) = uvc_state.frame_interval;
             break;
         case 4u:
@@ -752,7 +754,7 @@ static __xdata uint8_t  ep0_word[4];
 static void ep0_begin(void) {
     ep0_pos = 0u;
     ep0_lim = LE16(&setup_pkt[6]);           /* wLength */
-    if (ep0_lim > 2u * DWC3_DMA_EP0_MAXLEN) ep0_lim = 2u * DWC3_DMA_EP0_MAXLEN;
+    if (ep0_lim > DWC3_DMA_EP0_MAXLEN + DWC3_DMA_EP0_LEN2) ep0_lim = DWC3_DMA_EP0_MAXLEN + DWC3_DMA_EP0_LEN2;
 }
 
 static void ep0_flush(uint16_t i) {

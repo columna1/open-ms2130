@@ -10,6 +10,8 @@
  * HDMI input -> pre-scaler (0xF60x) -> frame buffer (0xF58x, SDRAM) -> scaler (0xF62x)
  * -> output timing (0xF638..0xF65D) -> packetizer (0xF72x) -> DWC3 SRAM -> EP 0x83.
  * MJPEG goes through the encoder at 0xFE00 between the output timing and the packetizer.
+ * MJPEG above 1080 lines or 60 fps skips the frame buffer: input -> scaler -> encoder, and the
+ * SDRAM holds the finished JPEGs (0xF86x). NV12 has two buffers (0xF58x luma, 0xFE8x chroma).
  * Replaces video.c, whose clock, scaler and timing registers the S does not have.
  */
 /* Clock generator channel n at 0xD100 + n * 0x40. 1 = USB, 2 = SDRAM, 3 = output pixel clock
@@ -23,7 +25,7 @@ __xdata uint8_t  vid_dbg_opts = 0u;        /* b2 leave the pipeline off (packeti
 __xdata uint8_t  vid_dbg_flush_ms = 40u;   /* packetizer flush at a stream start, nominal ms */
 __xdata uint8_t  vid_dbg_clk2 = 0u;        /* 0xD196 / 0xD1D6 after setup */
 __xdata uint8_t  vid_dbg_clk3 = 0u;
-__xdata uint8_t  vid_dbg_mode = 0u;        /* 2 = buffered, 1 = input slower than the output */
+__xdata uint8_t  vid_dbg_mode = 0u;        /* PIPE_* of the last start */
 __xdata uint8_t  vid_dbg_starts = 0u;
 __xdata uint16_t vid_dbg_latch = 0u;       /* ms until 0xF620 cleared at the last start, 0xFFFF = never */
 __xdata uint16_t vid_dbg_src_rate = 0u;    /* input frame rate x 100 */
@@ -36,10 +38,26 @@ static __xdata uint8_t  in_state = VID_IN_NO_SIGNAL;
 static __xdata uint8_t  fit_policy = 1u;
 static __xdata uint8_t  in_encoding = 0u;
 static __xdata uint8_t  pic_contrast = 128u;
+static __xdata uint8_t  pic_brightness = 0u;
+static __xdata uint8_t  pic_saturation = 128u;
+static __xdata uint8_t  out_fmt = VID_FMT_YUY2;
+static __xdata uint8_t  out_half = 0u;         /* 1 = the output runs with two pixels per clock */
 static __xdata uint8_t  h_extra = 0u;          /* columns stored beyond the output width */
 static __xdata uint8_t  in_rgb_full = 1u;
 static __xdata uint16_t cur_htot = 0u, cur_vtot = 0u;
 static __xdata uint16_t src_w, src_h, mem_w, mem_h;
+
+/* Paths through the chip, the stock firmware's numbers. PIPE_FIT = the input is scaled on its way
+ * to the encoder, and the output runs at the input's frame rate */
+#define PIPE_ONE     0x01u   /* one frame buffer: input slower than the output */
+#define PIPE_TWO     0x02u   /* tear-free, output follows the input */
+#define PIPE_NV12    0x10u
+#define PIPE_DIRECT  0x20u   /* no buffer: same size and rate */
+#define PIPE_JPEG1   0x04u   /* encoded frames repeated (input slower than the output) ... */
+#define PIPE_JPEG    0x08u   /* ... or dropped */
+#define PIPE_RAWIN   0x20u   /* with one of the two above: input unscaled */
+#define PIPE_FIT     0x40u
+#define PIPE_JBUF    (PIPE_JPEG1 | PIPE_JPEG)
 
 /* Output timing per frame size: htot, vtot, h margin (sync + back porch), v margin, hsync, vsync */
 typedef struct { uint16_t w, h, ht, vt, hm; uint8_t vm, hs, vs; } vmode_t;
@@ -49,7 +67,8 @@ static const __code vmode_t vmodes[] = {
     {1280u,  960u, 1712u,  994u, 176u, 16u, 136u, 3u}, {1280u,  720u, 1650u,  750u, 130u, 15u,  40u, 5u},
     {1024u,  768u, 1344u,  806u, 148u, 18u, 136u, 6u}, { 800u,  600u, 1056u,  628u, 108u, 14u, 128u, 4u},
     { 720u,  576u,  864u,  625u,  64u, 24u,  64u, 5u}, { 720u,  480u,  858u,  525u,  60u, 20u,  62u, 6u},
-    { 640u,  480u,  800u,  525u,  64u, 20u,  96u, 2u}
+    { 640u,  480u,  800u,  525u,  64u, 20u,  96u, 2u}, {2560u, 1440u, 3000u, 1500u, 100u, 20u,  10u, 5u},
+    {3840u, 2160u, 4360u, 2250u, 100u, 82u,  10u, 5u}, {4096u, 2160u, 4360u, 2250u, 100u, 82u,  10u, 5u}
 };
 #define VMODES ((uint8_t)(sizeof(vmodes) / sizeof(vmodes[0])))
 
@@ -232,11 +251,122 @@ static uint16_t input_rate(void) {
  * window starts 4 columns early and ends 2 late (the picture comes 1 column late). */
 #define H_EXTRA       6u
 #define H_EXTRA_LEFT  4u
+#define H_EXTRA_RAW   8u         /* NV12, RGB24 and out_half: a multiple of 4 pixels for the buffer pitch */
 
-/* Stock 0x8E9F / 0x8F0C: frame buffer mode, both scalers and the buffer pitch */
+/* What the SDRAM carries besides the output of 1440p30 from 1440p60 (663 MB/s, clean; 811 was not) */
+#define SDRAM_BYTES   700000000uL
+
+/* One buffer has 4 MiB, each half of the tear-free pair 8 MiB. A larger frame ran into the next
+ * (1920x1080 RGB24 from 4K30: two pictures, split at 4 of its 6 MB) */
+#define FRAME_BYTES_ONE  4194304uL
+#define FRAME_BYTES_TWO  8388608uL
+
+/* 1 = a w x h picture can't go through the frame buffer */
+static uint8_t too_large(uint16_t w, uint16_t h, uint8_t bpp, uint8_t fps) {
+    static __xdata uint32_t n;
+    n = (uint32_t)w * h * bpp;
+    if (n > ((vid_dbg_mode == PIPE_TWO) ? FRAME_BYTES_TWO : FRAME_BYTES_ONE)) return 1u;
+    return (n * (vid_dbg_src_rate / 100u + 1u + fps) > SDRAM_BYTES) ? 1u : 0u;
+}
+
+/* MJPEG larger than 1080p through the tear-free buffer, with every frame of a 60 Hz input (PIPE_JBUF
+ * loses 1 to 2 %). Clean up to 1440p60 and 4K30; 4K60 and 1080p120 came out as mixed frames. Not for
+ * inputs that would lose detail in the buffer. */
+static uint8_t jpeg_fits_buffer(uint16_t out_w, uint16_t out_h, uint8_t fps) {
+    return (out_h > 1080u && fps <= 60u && (uint32_t)out_w * out_h * fps <= 4096uL * 2160uL * 30uL
+            && min16(src_w, out_w) <= 1920u && min16(src_h, out_h) <= 1200u) ? 1u : 0u;
+}
+
+/* 1 = a size the output timing table knows: PIPE_JBUF needs the timing of a standard input */
+static uint8_t is_standard(uint16_t w, uint16_t h) {
+    for (uint8_t i = 0u; i < VMODES; i++) {
+        if (vmodes[i].w == w && vmodes[i].h == h) return 1u;
+    }
+    return 0u;
+}
+
+static void put32(uint16_t a, uint32_t v) {
+    put16(a, (uint16_t)v);
+    put16(a + 2u, (uint16_t)(v >> 16));
+}
+
+/* First word and end of a buffer's two parts (n = 5: offset 4..9 and 0x11..0x16) */
+static void buffer_ranges(uint16_t base, const __code uint8_t *v) {
+    for (uint8_t i = 0u; i < 6u; i++) {
+        XREG(base + 4u + i) = v[i];
+        XREG(base + 0x11u + i) = v[6u + i];
+    }
+}
+
+/* Encoded frames in the SDRAM (stock 0x884F, bank 1). They leave at an even pace, counted with the
+ * 150 MHz USB clock */
+static void jpeg_buffer_setup(uint8_t fps) {
+    static const __code uint8_t two[12] = { 0xFFu, 0xFFu, 0x0Fu, 0xFFu, 0xFFu, 0x1Fu, 0u, 0u, 0u, 0u, 0u, 0x10u };
+    static const __code uint8_t one[12] = { 0xFFu, 0xFFu, 0x1Fu, 0xFFu, 0xFFu, 0x1Fu, 0u, 0u, 0u, 0u, 0u, 0x10u };
+    static __xdata uint32_t period;
+    clr8(0xF581u, 0x01u);
+    clr8(0xF58Bu, 0x80u);
+    period = 1000000uL / fps * 150uL;
+    put32(0xF141u, period);
+    put32(0xF145u, 62500uL);
+    put32(0xF149u, period - 62500uL);
+    XREG(0xF151) = 0x10u;
+    XREG(0xF884) = 0u;
+    if (vid_dbg_mode & PIPE_JPEG1) {
+        set8(0xF861u, 0x08u);
+        set8(0xF86Bu, 0x20u);
+        buffer_ranges(0xF860u, two);
+        XREG(0xF14F) = 0u;
+    } else {
+        clr8(0xF861u, 0x08u);
+        clr8(0xF86Bu, 0x20u);
+        XREG(0xF895) = 0x80u;
+        XREG(0xF896) = 0xF0u;
+        buffer_ranges(0xF860u, one);
+        XREG(0xF14F) = 3u;
+    }
+    XREG(0xF863) = 0x0Du;
+    XREG(0xF86C) = 0x25u;
+    set8(0xF861u, 0x20u);
+    set8(0xF04Cu, 0x04u);
+    set8(0xF861u, 0x01u);
+    set8(0xF86Bu, 0x80u);
+    set8(0xF004u, 0x10u);
+    set8(0xF00Cu, 0x04u);
+}
+
+/* Luma and chroma buffers (stock 0x8A59, bank 1) */
+static void nv12_buffer_setup(void) {
+    static const __code uint8_t luma[12] = { 0xFFu, 0xFFu, 0x09u, 0xFFu, 0xFFu, 0x19u, 0u, 0u, 0u, 0u, 0u, 0x10u };
+    static const __code uint8_t chroma[12] = { 0xFFu, 0xFFu, 0x0Fu, 0xFFu, 0xFFu, 0x1Fu, 0u, 0u, 0x0Au, 0u, 0u, 0x1Au };
+    set8(0xF581u, 0x08u);
+    set8(0xF58Bu, 0x20u);
+    buffer_ranges(0xF580u, luma);
+    XREG(0xF5A4) = 0u;
+    XREG(0xF5BF) = 7u;
+    set8(0xFE81u, 0x08u);
+    set8(0xFE8Bu, 0x20u);
+    buffer_ranges(0xFE80u, chroma);
+    XREG(0xFEA4) = 1u;
+    set8(0xFE81u, 0x20u);
+    XREG(0xFE83) = 0x0Du;
+    XREG(0xFE8C) = 0x25u;
+    set8(0xFEBDu, 0x10u);
+    set8(0xFE81u, 0x01u);
+    set8(0xFE8Bu, 0x80u);
+}
+
+static uint8_t same_rate(uint8_t fps) {
+    uint16_t want = (uint16_t)fps * 100u;
+    return (uint16_t)(vid_dbg_src_rate - want + 29u) < 59u;
+}
+
+/* Stock 0x8E9F / 0x8F0C and its policy at 0xB6A0: path, both scalers and the buffer pitch */
 static void pipeline_configure(uint16_t out_w, uint16_t out_h, uint8_t fps) {
     static __xdata uint32_t last;
-    uint8_t q;
+    static __xdata uint16_t pitch, base;
+    static __xdata uint8_t  q, enough, same, extra;
+    uint8_t bpp = (out_fmt == VID_FMT_RGB24) ? 3u : 2u;
 
     clr8(0xF861u, 0x01u);
     clr8(0xF86Bu, 0x80u);
@@ -245,8 +375,61 @@ static void pipeline_configure(uint16_t out_w, uint16_t out_h, uint8_t fps) {
     XREG(0xF5BF) = 0u;
     frame_buffer_init();
     vid_dbg_src_rate = input_rate();
-    if ((uint16_t)(vid_dbg_src_rate + 90u) >= (uint16_t)fps * 100u) {
-        vid_dbg_mode = 2u;
+    enough = (uint16_t)(vid_dbg_src_rate + 90u) >= (uint16_t)fps * 100u;
+    same = src_w == out_w && src_h == out_h;
+
+    /* Two pixels per clock at the output where one would need more than the clock generator's 600 MHz */
+    out_half = 0u;
+    if (out_fmt == VID_FMT_NV12) {
+        out_half = (out_w > 2560u || (out_w == 2560u && fps > 30u) || (out_w == 1920u && fps > 60u)) ? 1u : 0u;
+    } else if (out_fmt == VID_FMT_MJPEG && out_w >= 2560u) {
+        out_half = (vid_dbg_src_rate >= 6500u || (out_w >= 3840u && vid_dbg_src_rate >= 4950u && src_w != out_w)) ? 1u : 0u;
+    }
+    /* Above 65 Hz the input is stored at half width, unless the output is identical; and above
+     * 297 MHz (4:2:0 at 4K60) */
+    if (((vid_dbg_src_rate >= 6500u && src_h >= 720u && out_w >= 1280u) || in_encoding == 3u)
+        && !(same && out_fmt != VID_FMT_NV12
+             && (same_rate(fps) || (out_fmt != VID_FMT_MJPEG && in_encoding != 3u && fps > 60u)))) {
+        clr8(0xF06Cu, 0x02u);
+        set8(0xF007u, 0x20u);
+        src_w >>= 1;
+    }
+    if (out_half) {
+        clr8(0xF06Cu, 0x04u);
+        set8(0xF007u, 0x40u);
+        out_w >>= 1;
+    }
+
+    if (out_fmt == VID_FMT_NV12) {
+        vid_dbg_mode = PIPE_NV12;
+    } else if (out_fmt == VID_FMT_MJPEG && (out_h > 1080u || fps > 60u) && src_h > 600u
+               && vid_dbg_src_rate < ((out_h > 1080u) ? 6500u : 0xFFFFu)
+               && !(enough && jpeg_fits_buffer(out_half ? out_w << 1 : out_w, out_h, fps))
+               && is_standard((XREG(0xF007) & 0x20u) ? src_w << 1 : src_w, src_h)) {
+        /* At equal rates PIPE_JPEG left gaps; the other one fills them with the last frame */
+        vid_dbg_mode = (enough && !same_rate(fps)) ? PIPE_JPEG : PIPE_JPEG1;
+        if (src_w == out_w && src_h == out_h) {
+            vid_dbg_mode |= PIPE_RAWIN;
+            if (same_rate(fps) && out_h < 1080u) vid_dbg_mode = PIPE_DIRECT;
+        } else {
+            vid_dbg_mode |= PIPE_FIT;
+        }
+    } else if (out_fmt == VID_FMT_RGB24 && src_w == out_w && src_h == out_h && same_rate(fps)) {
+        vid_dbg_mode = PIPE_DIRECT;
+    } else {
+        vid_dbg_mode = enough ? PIPE_TWO : PIPE_ONE;
+    }
+
+    base = 0xF580u;
+    if (vid_dbg_mode == PIPE_DIRECT) {
+        clr8(0xF581u, 0x01u);
+        clr8(0xF58Bu, 0x80u);
+    } else if (vid_dbg_mode & PIPE_JBUF) {
+        base = 0xF860u;
+        jpeg_buffer_setup(fps);
+    } else if (vid_dbg_mode == PIPE_NV12) {
+        nv12_buffer_setup();
+    } else if (vid_dbg_mode == PIPE_TWO) {
         clr8(0xF581u, 0x08u);
         clr8(0xF58Bu, 0x20u);
         XREG(0xF5A4) = 0x12u;
@@ -254,34 +437,57 @@ static void pipeline_configure(uint16_t out_w, uint16_t out_h, uint8_t fps) {
         XREG(0xF5B5) = 0x80u;
         XREG(0xF5B6) = 0xF0u;
     } else {
-        vid_dbg_mode = 1u;
         set8(0xF581u, 0x08u);
         set8(0xF58Bu, 0x20u);
         XREG(0xF5A4) = 0u;
     }
-    set8(0xF581u, 0x20u);
-    set8(0xF007u, 0x01u);
+    if (base == 0xF580u && vid_dbg_mode != PIPE_DIRECT) {
+        set8(0xF581u, 0x20u);
+        set8(0xF007u, 0x01u);
+    }
     processing_init();
 
-    /* Above 65 Hz the input is stored at half width, unless the output is identical */
-    if (vid_dbg_src_rate >= 6500u && src_h >= 720u && out_w >= 1280u
-        && !(src_w == out_w && src_h == out_h && fps > 60u)) {
-        clr8(0xF06Cu, 0x02u);
-        set8(0xF007u, 0x20u);
-        src_w >>= 1;
+    mem_w = min16(src_w, out_w);
+    mem_h = min16(src_h, out_h);
+    h_extra = 0u;
+    if (vid_dbg_mode & PIPE_RAWIN) {
+        set8(0xF06Cu, 0x01u);       /* input straight to the encoder; without it a flat grey or green picture */
+    } else if (vid_dbg_mode & PIPE_FIT) {
+        set8(0xF065u, 0x01u);
+        set8(0xF660u, 0x01u);
+        if (src_w >= mem_w + H_EXTRA_RAW) h_extra = H_EXTRA_RAW;
+        mem_w += h_extra;
+    } else if (vid_dbg_mode & (PIPE_ONE | PIPE_TWO | PIPE_NV12)) {
+        /* Larger frames are stored smaller and enlarged at the output. Stock's limit is 1920x1080,
+         * and 1280x720 for RGB24; more is possible where the SDRAM keeps up */
+        if (out_fmt == VID_FMT_NV12 || mem_w > 2560u || mem_h > 1440u
+            || too_large(mem_w, mem_h, bpp, fps)) {
+            mem_w = min16(mem_w, 1920u);
+            mem_h = min16(mem_h, 1080u);
+        }
+        if (bpp == 3u && too_large(mem_w, mem_h, bpp, fps)) {
+            mem_w = min16(mem_w, 1280u);
+            mem_h = min16(mem_h, 720u);
+        }
+        extra = (!out_half && (out_fmt == VID_FMT_YUY2 || out_fmt == VID_FMT_MJPEG)) ? H_EXTRA : H_EXTRA_RAW;
+        if (src_w >= mem_w + extra) h_extra = extra;
+        mem_w += h_extra;
     }
-    mem_w = min16(min16(src_w, out_w), 1920u);
-    mem_h = min16(min16(src_h, out_h), 1080u);
-    h_extra = (src_w >= mem_w + H_EXTRA) ? H_EXTRA : 0u;
-    mem_w += h_extra;
 
     put16(0xF610u, src_w);
     put16(0xF612u, src_h);
     put16(0xF614u, mem_w);
     put16(0xF616u, mem_h);
-    mod8(0xF618u, 0x07u, 0x01u);
-    clr8(0xF06Fu, 0x07u);
-    set8(0xF11Bu, 0x01u);
+    if (out_fmt == VID_FMT_NV12) {
+        mod8(0xF618u, 0x07u, 0x03u);
+        set8(0xF06Fu, 0x01u);
+    } else {
+        /* 4:2:2 in the buffer; not RGB24, nor the picture that goes to the encoder unscaled */
+        q = (bpp == 3u || (vid_dbg_mode & PIPE_RAWIN)) ? 0u : 1u;
+        mod8(0xF618u, 0x07u, q);
+        clr8(0xF06Fu, 0x07u);
+        mod8(0xF11Bu, 0x01u, q);
+    }
     put16(0xF11Cu, mem_w);
     q = (uint8_t)((src_w - 1u) / mem_w);
     mod8(0xF604u, 0x3Cu, !q ? 0x04u : (q < 2u) ? 0x08u : (q < 4u) ? 0x10u : (q < 8u) ? 0x20u : 0x30u);
@@ -291,8 +497,8 @@ static void pipeline_configure(uint16_t out_w, uint16_t out_h, uint8_t fps) {
     /* Bits 0 and 1 (as left by reset and by stock) make the step in / (stored - 1): the picture
      * ended one column and one line early, with a dark last line. 1:1 needs them set. */
     mod8(0xF607u, 0x03u, ((src_w > mem_w) ? 0u : 0x01u) | ((src_h > mem_h) ? 0u : 0x02u));
-    mod8(0xF636u, 0x78u, 0x10u);
-    mod8(0xF637u, 0x07u, 0x01u);
+    mod8(0xF636u, 0x78u, (out_fmt == VID_FMT_NV12) ? 0x40u : (bpp == 3u) ? 0x08u : 0x10u);
+    mod8(0xF637u, 0x07u, (out_fmt == VID_FMT_NV12) ? 0u : (bpp == 3u) ? 0x04u : 0x01u);
 
     put16(0xF622u, mem_w);
     put16(0xF624u, out_w + h_extra);
@@ -300,30 +506,38 @@ static void pipeline_configure(uint16_t out_w, uint16_t out_h, uint8_t fps) {
     put16(0xF628u, out_h);
     /* Taken off the stored size for the step of an enlargement: with 0 the last column or line
      * was blended with nothing and came out at half brightness. */
-    mod8(0xF634u, 0x07u, (mem_h < out_h) ? 1u : 0u);
+    mod8(0xF634u, 0x07u, (mem_h < out_h && !(vid_dbg_mode & PIPE_FIT)) ? 1u : 0u);
     mod8(0xF635u, 0x07u, (mem_w < out_w) ? 1u : 0u);
     mod8(0xF632u, 0x02u, (mem_w == out_w + h_extra) ? 0x02u : 0u);
     mod8(0xF633u, 0x02u, (mem_h == out_h) ? 0x02u : 0u);
 
-    clr8(0xF582u, 0x40u);
-    if (vid_dbg_mode == 2u || vid_dbg_src_rate > (uint16_t)fps * 100u) {
-        set8(0xF58Eu, 0x22u);
-        set8(0xF582u, 0x80u);
-    } else {
-        clr8(0xF58Eu, 0x22u);
-        clr8(0xF582u, 0x80u);
+    /* Tear-free switching between the two halves */
+    q = (vid_dbg_mode == PIPE_TWO
+         || (!(vid_dbg_mode & (PIPE_JBUF | PIPE_NV12)) && vid_dbg_src_rate > (uint16_t)fps * 100u)) ? 1u : 0u;
+    mod8(base + 0x0Eu, 0x22u, q ? 0x22u : 0u);
+    mod8(base + 0x02u, 0xC0u, q ? 0x80u : 0u);
+    if (vid_dbg_mode == PIPE_NV12) {
+        clr8(0xFE8Eu, 0x22u);
+        clr8(0xFE82u, 0xC0u);
     }
-    put16(0xF597u, (mem_w + 1u) >> 1);
-    put16(0xF599u, (mem_w + 1u) >> 1);
-    if (vid_dbg_mode == 2u) {
-        XREG(0xF5BE) = (uint8_t)((mem_w + 15u) >> 4);
-        last = (((uint32_t)mem_w * mem_h) >> 1) - 1uL;
+    pitch = (out_fmt == VID_FMT_NV12) ? mem_w >> 1 : (bpp == 3u) ? (mem_w >> 1) * 3u : mem_w;
+    put16(base + 0x17u, (pitch + 1u) >> 1);
+    put16(base + 0x19u, (pitch + 1u) >> 1);
+    if (vid_dbg_mode == PIPE_NV12) {
+        put16(0xFE97u, (pitch + 1u) >> 1);
+        put16(0xFE99u, (pitch + 1u) >> 1);
+    }
+    if (vid_dbg_mode == PIPE_TWO) {
+        XREG(0xF5BE) = (uint8_t)((pitch + 15u) >> 4);
+        last = (((uint32_t)mem_w * mem_h * bpp + 3uL) >> 2) - 1uL;
         XREG(0xF584) = (uint8_t)last;
         XREG(0xF585) = (uint8_t)(last >> 8);
         XREG(0xF586) = (uint8_t)(last >> 16) & 0x1Fu;
     }
-    set8(0xF581u, 0x01u);
-    set8(0xF58Bu, 0x80u);
+    if (vid_dbg_mode & (PIPE_ONE | PIPE_TWO | PIPE_NV12)) {
+        set8(0xF581u, 0x01u);
+        set8(0xF58Bu, 0x80u);
+    }
     set8(0xF600u, 0x01u);
     set8(0xF620u, 0x01u);
 }
@@ -363,8 +577,8 @@ static void jpeg_put(uint16_t reg, uint8_t v) {
 static void jpeg_configure(uint16_t w, uint16_t h) {
     uint16_t reg = 0xFE04u, count;
     uint16_t rows = h >> 3;
-    uint8_t cols = (uint8_t)(w >> 4);
-    uint8_t rem = cols & 7u, i;
+    uint16_t cols = w >> 4;                  /* 256 at 4096 */
+    uint8_t rem = (uint8_t)cols & 7u, i;
 
     jpeg_put(0xFE20, 0x02u);
     jpeg_put(0xFE20, 0u);
@@ -372,7 +586,7 @@ static void jpeg_configure(uint16_t w, uint16_t h) {
     for (i = 0u; i < 4u; i++) jpeg_put(0xFE00u + i, 0u);
     cols >>= 3;
     for (i = 0u; i < JPEG_ENGINES; i++) {
-        count = rows * (uint8_t)(cols + (i < rem ? 1u : 0u)) - 1u;
+        count = rows * (cols + (i < rem ? 1u : 0u)) - 1u;
         jpeg_put(reg, (uint8_t)(h >> 8));
         jpeg_put(reg + 1u, (uint8_t)h);
         jpeg_put(reg + 2u, 0x01u);
@@ -405,50 +619,105 @@ static void jpeg_configure(uint16_t w, uint16_t h) {
     jpeg_put(0xFE03, 0x01u);
 }
 
-static void timing_configure(const __code vmode_t *m, uint8_t fps, uint8_t is_mjpeg) {
+/* PIPE_FIT: the output runs line-locked to the input. Output lines and the delay between the two
+ * pictures (0xF664), stock 0xA7F1 */
+static uint8_t fit_timing(const __code vmode_t *m) {
+    static __xdata uint32_t a, b;
+    uint8_t vm = m->vm;
+    uint16_t blank, off, vtot = hdmirx_get_input_vtot();
+    cur_vtot = (uint16_t)((uint32_t)vtot * m->h / src_h);
+    blank = cur_vtot - m->h;
+    if (blank <= vm + 2u) vm = (uint8_t)(blank >> 1);
+    a = 1000000uL / m->h * vm;
+    b = 1000000uL / src_h * ((uint16_t)dwc_hdmi_read32(0xE194u) + (uint16_t)(dwc_hdmi_read32(0xE190u) >> 16));
+    a = (b > a) ? b - a : a - b;
+    off = (uint16_t)((cur_vtot + a / (1000000uL / cur_vtot)) % cur_vtot) + m->h / src_h;
+    if (m->h >= src_h) off += 6u;
+    else off += 0xAAAAu / min16(m->w >> out_half, src_w) - 3u;
+    put16(0xF664u, off);
+    return vm;
+}
+
+static void timing_configure(const __code vmode_t *m, uint8_t fps) {
     static __xdata uint16_t t[8];
     static __xdata uint32_t rate;
-    uint8_t i;
+    uint8_t i, vm = m->vm;
+    uint16_t w = m->w >> out_half, h = m->h;
     cur_htot = m->ht;
     cur_vtot = m->vt;
+    if (vid_dbg_mode & PIPE_FIT) {
+        vm = fit_timing(m);
+        fps = (uint8_t)((vid_dbg_src_rate + 50u) / 100u);
+    } else if (vid_dbg_mode == PIPE_NV12) {
+        cur_vtot += h >> 1;             /* the chroma lines follow the luma's */
+        h += (h >> 1) + 7u;
+    }
     /* With 0xF007 bit 7 the output waits for the input and follows it frame by frame, if its own
      * clock is fast enough. At 0.05 % some sizes ran free and 1280x960 dropped one frame in 6
      * (1280x720 one in 44); 0.5 % was still not enough, 1 % and 2 % were for every size.
      * At other rates there is nothing to follow, and the margin would change the frame rate. */
-    rate = (uint32_t)m->ht * m->vt * fps / 1000uL;
-    rate += 1uL + (rate >> ((vid_dbg_mode == 2u
-                             && vid_dbg_src_rate <= (uint16_t)fps * 101u) ? 6 : 11));
+    rate = (uint32_t)cur_htot * cur_vtot * fps / 1000uL;
+    if (vid_dbg_mode & (PIPE_ONE | PIPE_TWO)) {
+        rate += 1uL + (rate >> ((vid_dbg_mode == PIPE_TWO
+                                 && vid_dbg_src_rate <= (uint16_t)fps * 101u) ? 6 : 11));
+        /* MJPEG: see jpeg_fits_buffer(). 4K60 from an input that PIPE_FIT can't take (1080p120) has
+         * fewer frames. Stock stops at 200 MHz: 44 fps at 1440p60, 20 at 4K30 */
+        if (out_fmt == VID_FMT_MJPEG && rate > 300000uL) rate = 300000uL;
+    } else if ((vid_dbg_mode & PIPE_FIT) && rate <= 40000uL) {
+        cur_htot <<= 1;                         /* the encoder needs more than 40 MHz here */
+        rate <<= 1;
+    }
+    if (rate > 600000uL) rate = 600000uL;
     vid_dbg_clk3 = clock_set(CLK_PIXEL, rate);
-    t[0] = m->ht;
-    t[1] = m->vt;
+    if (out_fmt == VID_FMT_MJPEG
+        && (rate >= 300000uL || (vid_dbg_mode == PIPE_DIRECT && in_encoding == 3u))) set8(0xF008u, 0x04u);
+    t[0] = cur_htot >> out_half;
+    t[1] = cur_vtot;
     t[2] = m->hs;
     t[3] = m->vs;
     t[4] = m->hm;
-    t[5] = m->hm + m->w;
-    t[6] = m->vm;
-    t[7] = m->vm + m->h;
+    t[5] = m->hm + w;
+    t[6] = vm;
+    t[7] = vm + h;
     for (i = 0u; i < 8u; i++) put16(0xF638u + ((uint16_t)i << 1), t[i]);
     for (i = 4u; i < 8u; i++) put16(0xF640u + ((uint16_t)i << 1), t[i]);
     if (h_extra) {                 /* only the picture window, not the frame's at 0xF648 */
         put16(0xF640u, t[4] - H_EXTRA_LEFT);
-        put16(0xF642u, t[5] + (H_EXTRA - H_EXTRA_LEFT));
+        put16(0xF642u, t[5] + (h_extra - H_EXTRA_LEFT));
     }
     put16(0xF65Au, t[7]);
     put16(0xF65Cu, t[1] - t[7]);
-    mod8(0xF04Cu, 0x02u, is_mjpeg ? 0x02u : 0u);
+    mod8(0xF04Cu, 0x02u, (out_fmt == VID_FMT_MJPEG) ? 0x02u : 0u);
+    if (out_fmt == VID_FMT_RGB24) {
+        clr8(0xF06Du, 0x20u);
+        mod8(0xF06Eu, 0x07u, 0x02u);
+        mod8(0xF136u, 0x0Cu, 0x08u);
+    }
     clr8(0xFC80u, 0x01u);          /* no sharpening (stock turns it on): 1:1 is pixel-exact */
     clr8(0xFC85u, 0x02u);
 }
 
 /* Stock 0xAB86 */
-static void pipeline_start(const __code vmode_t *m, uint8_t fps, uint8_t is_mjpeg) {
+static void pipeline_start(const __code vmode_t *m, uint8_t fps) {
+    static const __code uint8_t yuv420[31] = {
+        0x10, 0x56, 0xD0, 0x20, 0x10, 0x01, 0x31, 0x00, 0x40, 0x00, 0x00, 0x0E, 0x00, 0xFF, 0x03, 0x00,
+        0x00, 0x21, 0x00, 0x02, 0x00, 0x04, 0x07, 0x00, 0x00, 0x00, 0x00, 0x08, 0x01, 0x11, 0x00
+    };
+    uint16_t base = (vid_dbg_mode & PIPE_JBUF) ? 0xF860u : 0xF580u;
+    uint8_t buffered = (vid_dbg_mode != PIPE_DIRECT) ? 1u : 0u;
     set8(0xF003u, 0xFCu);
     set8(0xF004u, 0x6Fu);
     set8(0xF00Bu, 0xFCu);
     set8(0xF00Cu, 0x7Bu);
     clr8(0xF050u, 0x01u);
-    if (is_mjpeg) jpeg_configure(m->w, m->h);
-    set8(0xF007u, (vid_dbg_mode == 2u) ? 0x83u : 0x03u);
+    if (out_fmt == VID_FMT_MJPEG) jpeg_configure(m->w, m->h);
+    if (vid_dbg_mode == PIPE_TWO) set8(0xF007u, 0x83u);
+    else if (vid_dbg_mode == PIPE_ONE || vid_dbg_mode == PIPE_NV12) set8(0xF007u, 0x03u);
+    if (in_encoding == 3u) {                /* 4:2:0 input: line buffer for its chroma (stock's values) */
+        set8(0xF007u, 0x10u);
+        set8(0xF006u, 0x04u);
+        for (uint8_t i = 0u; i < sizeof(yuv420); i++) XREG(0xD240u + i) = yuv420[i];
+    }
     wait_ms(50u);                           /* an input and an output frame */
     if (fps < 30u) wait_ms(20u);
     set8(0xF620u, 0x01u);
@@ -458,26 +727,47 @@ static void pipeline_start(const __code vmode_t *m, uint8_t fps, uint8_t is_mjpe
     }
     if (XREG(0xF620) & 0x01u) vid_dbg_latch = 0xFFFFu;
     set8(0xF04Cu, 0x01u);
-    clr8(0xF581u, 0x01u);
-    clr8(0xF58Bu, 0x80u);
+    clr8(base + 1u, 0x01u);
+    clr8(base + 0x0Bu, 0x80u);
     sdram_start();
     if (sdram_dbg_tap == 0xFFu) sdram_train();
     sdram_tap_load(sdram_dbg_tap & 0x1Fu);
     set8(0xF500u, 0x01u);
-    set8(0xF581u, 0x01u);
-    set8(0xF58Bu, 0x80u);
+    if (buffered) {
+        set8(base + 1u, 0x01u);
+        set8(base + 0x0Bu, 0x80u);
+    }
     wait_ms(40u);                           /* black until the buffer holds a picture */
     clr8(0xFCB9u, 0x01u);
 }
 
 /* 0xF130: 1:0 input encoding, 4 = BT.709 instead of BT.601 for RGB (as the MS2130 driver, BT.601).
  * 0xF131: 4 = full-range RGB in, limited-range YCbCr out. Measured with exact patches. */
+static uint8_t full_scale(uint8_t v, uint8_t k) {
+    uint16_t r = ((uint16_t)v * k) >> 7;
+    return (r > 255u) ? 255u : (uint8_t)r;
+}
+
 static void input_format(void) {
+    mod8(0xF131u, 0x20u, (in_encoding == 3u) ? 0x20u : 0u);
     mod8(0xF130u, 0x13u, in_encoding);
     mod8(0xF131u, 0x10u, (!in_encoding && in_rgb_full) ? 0x10u : 0u);
     /* The full-range conversion rounds down (white came out as 233 to 234): one step of contrast
      * brings it to 235 */
-    XREG(0xFC91) = (!in_encoding && in_rgb_full && pic_contrast != 0xFFu) ? pic_contrast + 1u : pic_contrast;
+    if (out_fmt != VID_FMT_RGB24) {
+        XREG(0xFC90) = pic_brightness;
+        XREG(0xFC91) = (!in_encoding && in_rgb_full && pic_contrast != 0xFFu) ? pic_contrast + 1u : pic_contrast;
+        XREG(0xFC92) = pic_saturation;
+        return;
+    }
+    /* RGB24 comes out of the converter as 16..235 (with stock too). These controls work on the
+     * YCbCr before it and scale around 0: x 149 / 128 and - 18 make it 0..255. */
+    {
+        int16_t b = (int16_t)(int8_t)pic_brightness - 18;
+        XREG(0xFC90) = (b < -128) ? 0x80u : (uint8_t)b;
+        XREG(0xFC91) = full_scale(pic_contrast, 149u);
+        XREG(0xFC92) = full_scale(pic_saturation, 151u);
+    }
 }
 
 void video_init(void) {
@@ -524,12 +814,15 @@ static void packetizer_setup(void) {
 
 /* The packetizer has to run before the output starts: the timing generator stops for good when
  * nothing takes its first lines. */
-uint8_t video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval_100ns, uint8_t is_mjpeg) {
+uint8_t video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval_100ns, uint8_t fmt) {
     uint8_t i, fps;
     for (i = 0u; i < VMODES - 1u; i++) {
         if (vmodes[i].w == width && vmodes[i].h == height) break;
     }
     fps = frame_interval_100ns ? (uint8_t)((10000000uL + (frame_interval_100ns >> 1)) / frame_interval_100ns) : 60u;
+    /* As stock: YUY2 at 3840x2160 and 30 fps is 498 MB/s, more than USB 3.0 carries (395 measured) */
+    if (fmt == VID_FMT_YUY2 && width == 3840u && fps == 30u) fps = 25u;
+    out_fmt = fmt;
     vid_dbg_starts++;
     video_streaming = 1u;
 
@@ -549,9 +842,9 @@ uint8_t video_stream_start(uint16_t width, uint16_t height, uint32_t frame_inter
     input_format();
     pipeline_configure(vmodes[i].w, vmodes[i].h, fps);
     usb_hid_drain();
-    timing_configure(&vmodes[i], fps, is_mjpeg);
+    timing_configure(&vmodes[i], fps);
     usb_hid_drain();
-    pipeline_start(&vmodes[i], fps, is_mjpeg);
+    pipeline_start(&vmodes[i], fps);
     return 1u;
 }
 
@@ -568,10 +861,10 @@ void video_stream_stop(void) {
 
 /* The picture controls have stock's ranges in the same registers as the MS2130 */
 void video_set_bcsh(int8_t brightness, uint8_t contrast, uint8_t saturation, int8_t hue) {
-    XREG(0xFC90) = (uint8_t)brightness;
+    pic_brightness = (uint8_t)brightness;
     pic_contrast = contrast;
+    pic_saturation = saturation;
     input_format();
-    XREG(0xFC92) = saturation;
     XREG(0xFC93) = (uint8_t)hue;
 }
 
@@ -581,9 +874,9 @@ void video_set_input_colorspace(uint8_t cs, uint8_t rgb_full_range) {
     input_format();
 }
 
-uint8_t video_check_input(uint16_t out_w, uint16_t out_h, uint32_t frame_interval_100ns, uint8_t is_mjpeg) {
+uint8_t video_check_input(uint16_t out_w, uint16_t out_h, uint32_t frame_interval_100ns, uint8_t fmt) {
     uint16_t w, h;
-    (void)out_w; (void)out_h; (void)frame_interval_100ns; (void)is_mjpeg;
+    (void)out_w; (void)out_h; (void)frame_interval_100ns; (void)fmt;
     if (!hdmirx_is_locked()) in_state = VID_IN_NO_SIGNAL;
     else in_state = hdmirx_get_input_size(&w, &h) ? VID_IN_LIVE : VID_IN_OOR_SIZE;
     return in_state;

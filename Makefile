@@ -156,11 +156,14 @@ test: $(wildcard tests/*_test.c) tests/nosig_check.py tests/test_ms2130s.py tool
 	mkdir -p $(B)/nosig_frames
 	$(B)/nosig_test $(B)/nosig_frames
 	$(PYTHON) tests/nosig_check.py $(B)/nosig_frames
+	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S -Wno-unknown-pragmas -fno-sanitize=alignment tests/nosig_test.c -o $(B)/nosig_s_test
+	$(B)/nosig_s_test $(B)/nosig_frames
+	$(PYTHON) tests/nosig_check.py $(B)/nosig_frames ms2130s
 
 # Leave local research, backups and release artifacts alone.
 GENERATED = *.rel *.asm *.lst *.rst *.sym open_ms2130.ihx open_ms2130.lk open_ms2130.map \
             open_ms2130.mem open_ms2130.bin fw_version.h open-ms2130-ctl open-ms2130-ctl.exe \
-            ctl_win_test.exe hdmitx_test codec_test flash_update_test hdmirx_s_test video_s_test audio_s_test nosig_test nosig_frames/* \
+            ctl_win_test.exe hdmitx_test codec_test flash_update_test hdmirx_s_test video_s_test audio_s_test nosig_test nosig_s_test nosig_frames/* \
             open-ms2130-flash
 clean:
 	rm -f $(foreach dir,build build-ms2131 build-ms2130s,$(addprefix $(dir)/,$(GENERATED)))

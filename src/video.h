@@ -9,12 +9,18 @@
  * and Hardware Video-to-DWC3 Packetizer 0xF120..0xF12F).
  */
 
+/* Stream formats, = bFormatIndex - 1. Only the MS2130S has the last two */
+#define VID_FMT_YUY2   0u
+#define VID_FMT_MJPEG  1u
+#define VID_FMT_NV12   2u
+#define VID_FMT_RGB24  3u
+
 /* Initialize PLL2, video clocks/routing, and default 0xF6xx timing/pattern */
 void video_init(void);
 
 /* Configure output timing + VPLL (and optional MJPEG encoder) and start DMA streaming on EP 0x83.
  * 0 = the SDRAM clock (PLL2) didn't lock: nothing was started, show the CPU-drawn screen instead */
-uint8_t video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval_100ns, uint8_t is_mjpeg);
+uint8_t video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval_100ns, uint8_t fmt);
 
 /* Stop hardware video packetizer */
 void video_stream_stop(void);
@@ -73,7 +79,7 @@ uint8_t  video_is_live(void);
 #define VID_IN_FITTED     2u  /* live, stored narrower in SDRAM to fit the bandwidth budget */
 #define VID_IN_OOR_SIZE   3u  /* OUT OF RANGE: input size outside 320..4096 x 240..2160 */
 #define VID_IN_OOR_BW     4u  /* OUT OF RANGE: over the SDRAM budget (fitting off or impossible) */
-uint8_t  video_check_input(uint16_t out_w, uint16_t out_h, uint32_t frame_interval_100ns, uint8_t is_mjpeg);
+uint8_t  video_check_input(uint16_t out_w, uint16_t out_h, uint32_t frame_interval_100ns, uint8_t fmt);
 uint8_t  video_get_input_state(void); /* last computed VID_IN_* (NO_SIGNAL while unlocked) */
 uint16_t video_get_mem_w(void);       /* stored SDRAM width of that result */
 uint16_t video_get_sdram_load(void);  /* unfitted SDRAM load, Mpx/s (0 = unknown) */

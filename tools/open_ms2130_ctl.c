@@ -831,15 +831,20 @@ static const char *cs_desc(const status_t *s) {
 static void frame_dims(const status_t *s, unsigned *w, unsigned *h) {
     /* protocol >= 9: stock's 11 sizes (>= 12: then 640x360, 384x216, 320x240; >= 14: 2560x1440);
      * before: 1080p, 720p, 1024x768, 640x480 */
-    static const unsigned short sz9[15][2] = {
+    static const unsigned short sz9[17][2] = {
         {1920, 1080}, {1600, 1200}, {1360, 768}, {1280, 1024}, {1280, 960}, {1280, 720},
         {1024, 768}, {800, 600}, {720, 576}, {720, 480}, {640, 480},
-        {640, 360}, {384, 216}, {320, 240}, {2560, 1440}};
+        {640, 360}, {384, 216}, {320, 240}, {2560, 1440}, {3840, 2160}, {4096, 2160}};
     static const unsigned short sz8[4][2] = {{1920, 1080}, {1280, 720}, {1024, 768}, {640, 480}};
     unsigned i = s->frame_idx ? s->frame_idx - 1u : 0u;
-    unsigned n = s->proto >= 14 ? 15u : s->proto >= 12 ? 14u : 11u;
+    unsigned n = s->proto >= 14 ? 17u : s->proto >= 12 ? 14u : 11u;
     if (s->proto >= 9) { if (i >= n) i = 0; *w = sz9[i][0]; *h = sz9[i][1]; }
     else               { if (i >= 4) i = 0;  *w = sz8[i][0]; *h = sz8[i][1]; }
+}
+
+static const char *fmt_name(const status_t *s) {
+    static const char *const n[] = { "YUY2", "MJPEG", "NV12", "RGB24" };    /* the last two: MS2130S */
+    return n[(uint8_t)(s->fmt_idx - 1) & 3];
 }
 
 static double in_fps(const status_t *s) { return s->frame_ticks ? 24e6 / s->frame_ticks : 0.0; }
@@ -876,6 +881,7 @@ static bw_t bandwidth(const status_t *s) {
         /* MS2130S: the pixel clock has its own PLL and no divider to report. The output follows
          * the input, or every nth frame of it, when that is within 1 % of the committed rate. */
         double fps = s->interval_100ns ? 1e7 / s->interval_100ns : 0.0, in = in_fps(s);
+        if (s->fmt_idx == 1 && ow == 3840 && fps > 25) fps = 25;    /* all that USB carries */
         double n = fps > 0 ? (double)(long)(in / fps + 0.5) : 0;
         b.out_fps = (n >= 1 && in / n > fps * 0.99 && in / n < fps * 1.01) ? in / n : fps;
     }
@@ -884,7 +890,7 @@ static bw_t bandwidth(const status_t *s) {
         b.frame = s->jpeg_avg;
         b.peak = s->jpeg_peak;
     } else {
-        b.frame = b.peak = (double)ow * oh * 2;
+        b.frame = b.peak = (double)ow * oh * (s->fmt_idx == 3 ? 1.5 : s->fmt_idx == 4 ? 3 : 2);
     }
     b.mbps = with_headers(b.frame) * b.out_fps / 1e6;
     b.peak_mbps = with_headers(b.peak) * b.out_fps / 1e6;
@@ -928,7 +934,7 @@ static void print_status(const status_t *s) {
                (s->flags & 0x04) ? "stable" : "not stable");
     }
     printf("UVC output : %s %ux%u @ %.2f fps, %s%s\n",
-           s->fmt_idx == 2 ? "MJPEG" : "YUY2", ow, oh,
+           fmt_name(s), ow, oh,
            s->interval_100ns ? 1e7 / s->interval_100ns : 0.0,
            (s->flags & 0x08) ? ((s->flags & 0x10) ? ((s->fit_flags & 2) ? "streaming OUT OF RANGE screen"
                                                                          : "streaming NO SIGNAL screen")
@@ -1020,7 +1026,7 @@ static void print_json(const status_t *s) {
            (s->flags & 0x40) ? "true" : "false", s->audio_alt, s->audio_mute ? "true" : "false",
            s->volume / 256.0, s->aud_gain, (s->aud_health & 2) ? "true" : "false",
            (s->aud_health & 1) ? "true" : "false", s->aud_recovers, s->aud_fifo_sts,
-           s->fmt_idx == 2 ? "MJPEG" : "YUY2", ow, oh,
+           fmt_name(s), ow, oh,
            s->interval_100ns ? 1e7 / s->interval_100ns : 0.0,
            (s->flags & 0x08) ? "true" : "false", (s->flags & 0x10) ? "true" : "false",
            (s->flags & 0x80) ? "true" : "false", (s->flags & 0x20) ? "true" : "false");

@@ -90,7 +90,13 @@
 #define DWC3_DMA_AUDIO_BUF1 0xF200u  /* Second 512 B Audio Isoch IN half */
 #define DWC3_DMA_AUDIO_SIZE 0x0400u
 #endif
-#define DWC3_DMA_EP0_DATA2  0xF400u  /* 1 KB EP0 IN overflow (0xF400..0xF7FF): chained 2nd data TRB */
+/* EP0 IN overflow, up to 0xF7FF: chained 2nd data TRB */
+#ifdef BOARD_MS2130S
+#define DWC3_DMA_EP0_DATA2  0xF000u  /* 2 KB: four formats take 2239 B in all */
+#else
+#define DWC3_DMA_EP0_DATA2  0xF400u  /* 1 KB */
+#endif
+#define DWC3_DMA_EP0_LEN2   (0xF800u - DWC3_DMA_EP0_DATA2)
 #define DWC3_DMA_EP0_TRB    0xF800u  /* EP0 TRB (+ 0xF810 for a chained second data TRB) */
 #ifdef BOARD_MS2130S
 /* The S core can write a completed SETUP TRB back late, over a status TRB already prepared at the
