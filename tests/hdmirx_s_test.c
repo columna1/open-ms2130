@@ -49,6 +49,7 @@ void audio_on_hdmi_lock(void) { CHECK(hdmirx_is_locked()); audio_locked = 1; aud
 void audio_on_hdmi_unlock(void) { CHECK(!hdmirx_is_locked()); audio_locked = 0; }
 uint8_t audio_poll_rate(void) { CHECK(audio_locked && hdmirx_is_locked()); return (uint8_t)audio_wedged; }
 void audio_watchdog_poll(void) { audio_polls++; }
+void uvc_stall_poll(void) { }
 static int stall_polls;
 void audio_stall_poll(void) { stall_polls++; }
 static unsigned clock_part;

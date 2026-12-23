@@ -1105,6 +1105,7 @@ void hdmirx_poll(void) {
     case 8u:
         audio_clock_poll(3u);
         audio_watchdog_poll();
+        uvc_stall_poll();
         hdmi_poll_step = 0u;
         return;
     default:

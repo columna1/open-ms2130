@@ -84,6 +84,7 @@ void uvc_on_input_changed(void);
 void uvc_poll(void);   /* main loop: applies uvc_on_input_changed() */
 void uvc_on_ep7_cmd_complete(void);
 void uvc_on_video_stall(void);
+void uvc_stall_poll(void);     /* MS2130S, every 100 ms: note and restart a stream that stands still */
 uint8_t uvc_is_streaming(void);
 uint8_t uvc_get_size_id(void);  /* frame size as a number that means the same in every format, see usb_hid.c page 3 */
 uint16_t uvc_max_payload(void);  /* bytes per UVC payload incl. header for the current link speed */

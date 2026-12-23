@@ -569,6 +569,10 @@ static void ms2130_dwc3_sram_init(void) {
 
 #endif
 
+#ifdef BOARD_MS2130S
+__xdata uint32_t usb_dbg_pipectl;   /* GUSB3PIPECTL after the core reset, before our change */
+#endif
+
 void dwc3_core_init(void) {
     uint32_t r;
 
@@ -644,7 +648,14 @@ retry_reset:
 
     /* 9. GUSB3PIPECTL + final MS2130 USB3 PHY wrapper configuration */
     r = dwc3_reg_read(DWC3_GUSB3PIPECTL0);
+#ifdef BOARD_MS2130S
+    /* Stock sets only bit 24 here. Bit 17 lets the core suspend the USB 3 PHY; the MS2130
+     * needs it. Clearing it did not stop the stalls that uvc_stall_poll() handles. */
+    usb_dbg_pipectl = r;
+    dwc3_reg_write(DWC3_GUSB3PIPECTL0, (r | 0x01000000uL) & ~0x00020000uL);
+#else
     dwc3_reg_write(DWC3_GUSB3PIPECTL0, r | 0x01020000uL);
+#endif
 
     REG_USB_MISC  = 0x00;
     REG_USBPHY_15 = 0x01;

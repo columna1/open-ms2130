@@ -730,7 +730,86 @@ void uvc_on_input_changed(void) {
     input_recheck = 1u;
 }
 
+#ifdef BOARD_MS2130S
+/*
+ * With 2160p60 input the video and audio of a stream sometimes stand still together, up to an hour
+ * apart, and stay so for up to 49 s if nothing is done. Both video TRBs are then full and owned by
+ * the controller, the link is in U0 and USB time runs, but nothing is sent. Cause unknown. A link
+ * recovery (DCTL.ULSTCHNGREQ) does not help; restarting video and audio does. So: note the state of
+ * the controller after 0.4 s and restart the audio only, which the picture does not show; restart
+ * both after 0.7 s, then every 5 s. The slowest mode sends a frame every 0.2 s.
+ */
+#define STALL_TICKS    4u
+#define STALL_RESTART  7u
+#define STALL_REPEAT  57u
+static const __code uint16_t stall_regs[] = {
+    DWC3_DSTS, DWC3_DSTS, DWC3_DCTL, 0xC118u /* GSTS */, 0xC164u /* GDBGLTSSM */, 0xC168u /* GDBGLNMCC */,
+    0xC16Cu /* GDBGBMU */, 0xC178u, 0xC17Cu /* GDBGEPINFO */, DWC3_GEVNTCOUNT0 };
+#define STALL_REGS  (sizeof(stall_regs) / sizeof(stall_regs[0]))
+#define STALL_TRBS  12u            /* words from the video ring on (0xF830: two TRBs and the link) */
+__xdata uint8_t  usb_dbg_stalls = 0u;        /* stalls seen */
+__xdata uint8_t  usb_dbg_stall_len = 0u;     /* length of the last one, in 0.1 s (255 = longer) */
+__xdata uint8_t  usb_dbg_stall_restarts = 0u;    /* video and audio; fewer than stalls: audio was enough */
+__xdata uint32_t usb_dbg_stall_regs[STALL_REGS];         /* controller during the last one, see stall_regs */
+__xdata uint32_t usb_dbg_stall_trbs[2u * STALL_TRBS];    /* video ring 0xF830.., audio ring 0xF860.. */
+__xdata uint8_t  usb_dbg_stall_pkt[24];                  /* video packetizer 0xF720..0xF737 */
+static __xdata uint8_t stall_moving = 0u, stall_still = 0u, stall_next;
+static __xdata uint8_t stall_last[3];
+
+/* The packetizer's state and fill levels change with every payload. One of them per main loop pass */
+static void stall_watch(void) {
+    static const __code uint8_t reg[3] = { 0x30u, 0x34u, 0x36u };
+    static __xdata uint8_t i = 0u;
+    uint8_t v;
+    if (++i >= 3u) i = 0u;
+    v = XREG(0xF700u + reg[i]);
+    if (v != stall_last[i]) {
+        stall_last[i] = v;
+        stall_moving = 1u;
+    }
+}
+
+static void stall_note(void) {
+    uint8_t i;
+    for (i = 1u; i < STALL_REGS; i++) usb_dbg_stall_regs[i] = dwc3_reg_read(stall_regs[i]);
+    for (i = 0u; i < 2u * STALL_TRBS; i++) usb_dbg_stall_trbs[i] = dwc3_mem_read32(DWC3_DMA_BULK_TRB + ((uint16_t)i << 2));
+    for (i = 0u; i < sizeof(usb_dbg_stall_pkt); i++) usb_dbg_stall_pkt[i] = XREG(0xF720u + i);
+}
+
+void uvc_stall_poll(void) {
+    uint8_t moving = stall_moving;
+    stall_moving = 0u;
+    if (!stream_active || switch_to_nosig || nosig_is_active() || !video_is_live()) {
+        stall_still = 0u;
+        return;
+    }
+    if (moving) {
+        if (stall_still >= STALL_TICKS) usb_dbg_stall_len = stall_still;
+        stall_still = 0u;
+        return;
+    }
+    if (stall_still != 0xFFu) stall_still++;
+    if (stall_still == STALL_TICKS - 1u) {
+        usb_dbg_stall_regs[0] = dwc3_reg_read(DWC3_DSTS);   /* 0.1 s before the rest: does USB time run? */
+    } else if (stall_still == STALL_TICKS) {
+        usb_dbg_stalls++;
+        stall_next = STALL_RESTART;
+        stall_note();
+        audio_stream_stop();        /* the next XferNotReady starts it again */
+    } else if (stall_still == stall_next) {
+        usb_dbg_stall_restarts++;
+        usb_dbg_stall_len = stall_still;
+        if (stall_next == STALL_REPEAT) stall_still = STALL_RESTART;
+        else stall_next = STALL_REPEAT;
+        uvc_on_video_stall();
+    }
+}
+#endif
+
 void uvc_poll(void) {
+#ifdef BOARD_MS2130S
+    stall_watch();
+#endif
     if (!input_recheck) return;
     input_recheck = 0u;
     uvc_input_recheck();
