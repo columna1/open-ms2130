@@ -36,6 +36,8 @@ void audio_on_hdmi_lock(void) { CHECK(hdmirx_is_locked()); audio_locked = 1; aud
 void audio_on_hdmi_unlock(void) { CHECK(!hdmirx_is_locked()); audio_locked = 0; }
 uint8_t audio_poll_rate(void) { CHECK(audio_locked && hdmirx_is_locked()); return (uint8_t)audio_wedged; }
 void audio_watchdog_poll(void) { audio_polls++; }
+static unsigned clock_part;
+void audio_clock_poll(uint8_t part) { CHECK(part == clock_part); clock_part = (part + 1) % 3; }   /* all three, in turn */
 
 /* --- source, cable, PHY and mode detector --- */
 static struct { uint16_t clk, w, h, htot; uint8_t cd; } src;
@@ -103,7 +105,7 @@ static void run(int polls) {
     while (polls--) {
         settle();
         frames += 800;
-        for (int i = 0; i < 64; i++) hdmirx_poll();
+        for (int i = 0; i < 64 + 7; i++) hdmirx_poll();   /* the gate, then a part per pass */
     }
     settle();
 }

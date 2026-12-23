@@ -909,7 +909,6 @@ static void hdmirx_s_poll(void) {
             hdmi_dbg_rx_state = S_RX_READY;
             hdmi_locked = 1u;
         }
-        if (hdmi_locked) hdmirx_update_colorspace(0u);
     }
 
     /* Try each equalizer setting once per signal, then stay on the default */
@@ -927,18 +926,27 @@ static void hdmirx_s_poll(void) {
 
 static __xdata uint8_t hdmi_s_told = 0u;    /* lock state the video stream knows about */
 
-void hdmirx_poll(void) {
-    /* ~10 Hz, by loop count or USB frame time (as on the MS2130 below) */
-    if (++hdmi_poll_div < 4000u) {
-        if ((hdmi_poll_div & 63u) != 0u) return;
-        if ((uint16_t)(((uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3) - hdmi_poll_uf) & 0x3FFFu) < 800u) return;
-    }
-    hdmi_poll_div = 0u;
-    hdmi_poll_uf = (uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3);
+/* The poll takes about 2 ms. When a USB event came in during that time and had to wait, the
+ * controller often skipped a 1 ms audio packet. So do one part per main loop pass, with
+ * usb_hid_poll() in between. */
+static __xdata uint8_t hdmi_poll_step = 0u;
+__xdata uint8_t hdmi_dbg_poll_skip = 0u;   /* writable: bit n leaves out part n (1..7) */
 
-    flash_trial_tick(usb_hid_is_configured());
-    hdmirx_s_poll();
-    if (hdmi_locked != hdmi_s_told) {
+void hdmirx_poll(void) {
+    if (hdmi_dbg_poll_skip & (uint8_t)(1u << hdmi_poll_step) & 0xFEu) {
+        hdmi_poll_step = (hdmi_poll_step == 7u) ? 0u : hdmi_poll_step + 1u;
+        return;
+    }
+    switch (hdmi_poll_step) {
+    case 1u:
+        flash_trial_tick(usb_hid_is_configured());
+        hdmirx_s_poll();
+        break;
+    case 2u:
+        if (hdmi_locked) hdmirx_update_colorspace(0u);
+        break;
+    case 3u:
+        if (hdmi_locked == hdmi_s_told) break;
         hdmi_s_told = hdmi_locked;
         if (hdmi_locked) {
             audio_on_hdmi_lock();
@@ -947,10 +955,38 @@ void hdmirx_poll(void) {
             audio_on_hdmi_unlock();
             uvc_on_hdmi_unlocked();
         }
-    } else if (hdmi_locked && audio_poll_rate()) {
-        audio_on_hdmi_lock();
+        hdmi_poll_step = 5u;
+        return;
+    case 4u:
+        if (hdmi_locked && audio_poll_rate()) audio_on_hdmi_lock();
+        break;
+    case 5u:
+        audio_clock_poll(0u);
+        break;
+    case 6u:
+        audio_clock_poll(1u);
+        break;
+    case 7u:
+        audio_clock_poll(2u);
+        audio_watchdog_poll();
+        hdmi_poll_step = 0u;
+        return;
+    default:
+        break;
     }
-    audio_watchdog_poll();
+    if (hdmi_poll_step) {
+        hdmi_poll_step++;
+        return;
+    }
+    /* ~10 Hz, by loop count or USB frame time (as on the MS2130 below) */
+    if (++hdmi_poll_div < 4000u) {
+        if ((hdmi_poll_div & 63u) != 0u) return;
+        if ((uint16_t)(((uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3) - hdmi_poll_uf) & 0x3FFFu) < 800u) return;
+    }
+    hdmi_poll_div = 0u;
+    hdmi_poll_uf = (uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3);
+
+    hdmi_poll_step = 1u;
 }
 #else
 void hdmirx_poll(void) {

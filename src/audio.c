@@ -311,6 +311,59 @@ static uint8_t aclk_choose(void) {
     return i;
 }
 
+#ifdef BOARD_MS2130S
+/* aclk_poll() in three parts for hdmirx_poll(), 0 first. Whole, it kept USB events waiting
+ * long enough to cost audio packets. */
+static uint8_t aclk_sample(void) {
+    uint16_t uf;
+    uint8_t  i;
+
+    /* Timestamp the next SOFFN change (<= 125 us) */
+    uf = (uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3) & 0x3FFFu;
+    for (i = 0u; i < 200u; i++) {
+        if (((uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3) & 0x3FFFu) != uf) break;
+    }
+    aclk_dt = aclk_now();
+    aclk_dbg_edge = i;
+    if (i == 200u) { aclk_valid = 0u; aclk_dbg_skips++; return 0u; }   /* no SOFs (suspend) */
+    uf = (uf + 1u) & 0x3FFFu;
+    aclk_duf = (uf - aclk_uf) & 0x3FFFu;
+    aclk_uf = uf;
+    {   /* aclk_dt: now -> interval */
+        uint32_t t = aclk_dt;
+        aclk_dt -= aclk_t;
+        aclk_t = t;
+    }
+    if (!aclk_valid) { aclk_valid = 1u; return 0u; }
+    return 1u;
+}
+
+void audio_clock_poll(uint8_t part) {
+    static __xdata uint8_t go = 0u;
+    uint8_t i;
+    if (part == 0u) {
+        go = aclk_sample();
+        return;
+    }
+    if (!go) return;
+    if (part == 1u) {
+        if (aclk_duf == 0u || !aclk_integrate()) {
+            aclk_dbg_skips++;
+            go = 0u;
+        }
+        return;
+    }
+    go = 0u;
+    i = ACLK_NOM;
+    if (aclk_dbg_on == 2u) {
+        i = (aclk_dbg_idx < ACLK_CNT) ? aclk_dbg_idx : ACLK_NOM;
+    } else if (aclk_dbg_on == 1u && aclk_dbg_per) {
+        i = aclk_choose();
+    }
+    if (aclk_dbg_on != 2u) aclk_dbg_idx = i;
+    aclk_set(i);
+}
+#else
 static void aclk_poll(void) {
     uint16_t uf;
     uint8_t  i;
@@ -343,6 +396,7 @@ static void aclk_poll(void) {
     if (aclk_dbg_on != 2u) aclk_dbg_idx = i;
     aclk_set(i);
 }
+#endif
 
 #ifdef BOARD_MS2130S
 __xdata uint8_t  aud_dbg_clk = 0u;       /* receiver audio clock mode (audio_s_clock_mode), 0 = no audio packets yet */
@@ -350,14 +404,12 @@ __xdata uint8_t  aud_dbg_clk_sts = 0u;   /* 0xFC16 after that, 7 = locked */
 
 /* Multiplier and range of the receiver audio clock for the current ACR packets, 0 = none yet
  * (stock 0x8DCB, 0x996C) */
-static uint8_t audio_s_clock_mode(void) {
+static uint8_t audio_s_clock_mode(uint32_t rate) {
     static __xdata uint32_t cts, n;
-    uint32_t rate;
     uint8_t mode;
     cts = dwc_hdmi_read32(HDMI_PDEC_ACR_CTS) & 0x000FFFFFuL;
     n   = dwc_hdmi_read32(HDMI_PDEC_ACR_N) & 0x000FFFFFuL;
     if (!cts || !n) return 0u;
-    rate = audio_detect_hdmi_rate();
     mode = (rate <= 48000uL) ? 0x80u : (rate <= 96000uL) ? 0x40u : 0x20u;
     if (2uL * (n + n / 100uL) < cts) mode |= 1u;
     return mode;
@@ -489,7 +541,7 @@ void audio_on_hdmi_lock(void) {
     XREG(0xFC3B) &= (uint8_t)~0x01;
 #ifdef BOARD_MS2130S
     {
-        uint8_t mode = audio_s_clock_mode();
+        uint8_t mode = audio_s_clock_mode(audio_detect_hdmi_rate());
         audio_s_clock_set(mode ? mode : 0x81u);
         aud_dbg_clk = mode;
     }
@@ -524,19 +576,51 @@ void audio_on_hdmi_unlock(void) {
     dwc_hdmi_mod32(HDMI_AUD_MUTE_CTRL, HDMI_AUD_MUTE_MASK, HDMI_AUD_MUTE_MASK);
 }
 
+#ifdef BOARD_MS2130S
+/* The divisions behind the rate and clock mode take too long to do at every poll (see
+ * hdmirx_poll): only when N changed, or CTS or the link clock moved by more than 1/128 */
+static __xdata uint32_t rate_cts = 0uL, rate_n = 0uL, rate_clk = 0uL;
+static __xdata uint32_t rate_hz = 48000uL;
+static __xdata uint8_t  rate_mode = 0u;
+
+static uint8_t near(uint32_t a, uint32_t b) {
+    return ((a > b) ? a - b : b - a) <= (b >> 7);
+}
+
+static void audio_rate_update(void) {
+    static __xdata uint32_t cts, n, clk;
+    cts = dwc_hdmi_read32(HDMI_PDEC_ACR_CTS) & 0x000FFFFFuL;
+    n   = dwc_hdmi_read32(HDMI_PDEC_ACR_N) & 0x000FFFFFuL;
+    clk = dwc_hdmi_read32(HDMI_CKM_RESULT) & 0xFFFFuL;
+    if (n == rate_n && near(cts, rate_cts) && near(clk, rate_clk)) return;
+    rate_cts = cts;
+    rate_clk = clk;
+    rate_n = n;
+    rate_hz = audio_detect_hdmi_rate();
+    rate_mode = audio_s_clock_mode(rate_hz);
+}
+#endif
+
 uint8_t audio_poll_rate(void) {
+#ifdef BOARD_MS2130S
+    uint32_t rate;
+#else
     uint32_t rate = audio_detect_hdmi_rate();
+#endif
     uint16_t fill;
     uint8_t  sts;
 
+#ifdef BOARD_MS2130S
+    audio_rate_update();
+    rate = rate_hz;
+#endif
     if (rate != audio_last_rate) {
         audio_last_rate = rate;
         audio_asrc_configure(rate);
     }
 #ifdef BOARD_MS2130S
     {   /* the source's audio started or changed rate: the clock must follow */
-        uint8_t mode = audio_s_clock_mode();
-        if (mode && mode != aud_dbg_clk) {
+        if (rate_mode && rate_mode != aud_dbg_clk) {
             audio_on_hdmi_lock();
             return 0u;
         }
@@ -583,7 +667,9 @@ __xdata uint8_t aud_dbg_end_timeouts = 0u; /* EP 5 End Transfers that never comp
 static __xdata uint8_t aud_ending_ticks = 0u;
 
 void audio_watchdog_poll(void) {
+#ifndef BOARD_MS2130S
     aclk_poll();
+#endif
     /* EP 5 End Transfer is issued async (CmdIOC). If its EPCMDCMPLT never arrives
      * within ~500 ms, drop the pending state so audio can re-arm below. */
     if (dwc3_ep_isoch_in_is_ending()) {

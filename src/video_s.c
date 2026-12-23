@@ -65,8 +65,9 @@ static void put16(uint16_t a, uint16_t v) {
 
 static void wait_ms(uint8_t ms) {
     while (ms--) {
-        usb_hid_collect();
         for (uint16_t i = 0u; i < 2000u; i++) {
+            /* a USB event that waits a millisecond can cost an audio packet */
+            if ((uint8_t)i == 0u) usb_hid_collect();
             __asm nop __endasm;
         }
     }
@@ -368,6 +369,7 @@ static void jpeg_configure(uint16_t w, uint16_t h) {
         jpeg_put(reg + 6u, (uint8_t)(count >> 8));
         jpeg_put(reg + 7u, (uint8_t)count);
         reg = i ? reg + 8u : 0xFE30u;
+        usb_hid_collect();
     }
     jpeg_put(0xFE0C, (uint8_t)(w >> 8));
     jpeg_put(0xFE0D, (uint8_t)w);
@@ -378,7 +380,10 @@ static void jpeg_configure(uint16_t w, uint16_t h) {
         jpeg_put(0xFE0Eu + i, comp[i]);
     }
     jpeg_put(0xFE26, 0u);
-    for (i = 0u; i < 128u; i++) jpeg_put(0xFE27, jpeg_qtab_q75[i]);
+    for (i = 0u; i < 128u; i++) {
+        jpeg_put(0xFE27, jpeg_qtab_q75[i]);
+        if ((i & 15u) == 0u) usb_hid_collect();
+    }
     jpeg_put(0xFE21u, (uint8_t)w);        /* low byte first here */
     jpeg_put(0xFE22u, (uint8_t)(w >> 8));
     jpeg_put(0xFE23u, (uint8_t)h);
@@ -520,9 +525,12 @@ void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval
     }
     src_w = width;
     src_h = height;
+    usb_hid_collect();
     input_format();
     pipeline_configure(vmodes[i].w, vmodes[i].h, fps);
+    usb_hid_collect();
     timing_configure(&vmodes[i], fps, is_mjpeg);
+    usb_hid_collect();
     pipeline_start(&vmodes[i], fps, is_mjpeg);
 }
 
