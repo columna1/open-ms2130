@@ -35,6 +35,8 @@ static __xdata uint8_t  video_streaming = 0u;
 static __xdata uint8_t  in_state = VID_IN_NO_SIGNAL;
 static __xdata uint8_t  fit_policy = 1u;
 static __xdata uint8_t  in_encoding = 0u;
+static __xdata uint8_t  pic_contrast = 128u;
+static __xdata uint8_t  h_extra = 0u;          /* columns stored beyond the output width */
 static __xdata uint8_t  in_rgb_full = 1u;
 static __xdata uint16_t cur_htot = 0u, cur_vtot = 0u;
 static __xdata uint16_t src_w, src_h, mem_w, mem_h;
@@ -225,6 +227,12 @@ static uint16_t input_rate(void) {
     return (t < 40000uL) ? 0u : (uint16_t)(2400000000uL / t);
 }
 
+/* The 4-tap filter of a horizontal reduction takes pixels outside the picture as 0, below black,
+ * which made the outer 2 to 3 columns too bright. So 6 more columns are stored and the output
+ * window starts 4 columns early and ends 2 late (the picture comes 1 column late). */
+#define H_EXTRA       6u
+#define H_EXTRA_LEFT  4u
+
 /* Stock 0x8E9F / 0x8F0C: frame buffer mode, both scalers and the buffer pitch */
 static void pipeline_configure(uint16_t out_w, uint16_t out_h, uint8_t fps) {
     static __xdata uint32_t last;
@@ -264,6 +272,8 @@ static void pipeline_configure(uint16_t out_w, uint16_t out_h, uint8_t fps) {
     }
     mem_w = min16(min16(src_w, out_w), 1920u);
     mem_h = min16(min16(src_h, out_h), 1080u);
+    h_extra = (src_w >= mem_w + H_EXTRA) ? H_EXTRA : 0u;
+    mem_w += h_extra;
 
     put16(0xF610u, src_w);
     put16(0xF612u, src_h);
@@ -278,14 +288,21 @@ static void pipeline_configure(uint16_t out_w, uint16_t out_h, uint8_t fps) {
     q = (uint8_t)((src_h - 1u) / mem_h);
     mod8(0xF605u, 0xF0u, !q ? 0x30u : (q < 4u) ? 0u : 0x40u);
     mod8(0xF606u, 0xFCu, (q < 4u) ? 0u : (q < 8u) ? 0x08u : 0x10u);
+    /* Bits 0 and 1 (as left by reset and by stock) make the step in / (stored - 1): the picture
+     * ended one column and one line early, with a dark last line. 1:1 needs them set. */
+    mod8(0xF607u, 0x03u, ((src_w > mem_w) ? 0u : 0x01u) | ((src_h > mem_h) ? 0u : 0x02u));
     mod8(0xF636u, 0x78u, 0x10u);
     mod8(0xF637u, 0x07u, 0x01u);
 
     put16(0xF622u, mem_w);
-    put16(0xF624u, out_w);
+    put16(0xF624u, out_w + h_extra);
     put16(0xF626u, mem_h);
     put16(0xF628u, out_h);
-    mod8(0xF632u, 0x02u, (mem_w == out_w) ? 0x02u : 0u);
+    /* Taken off the stored size for the step of an enlargement: with 0 the last column or line
+     * was blended with nothing and came out at half brightness. */
+    mod8(0xF634u, 0x07u, (mem_h < out_h) ? 1u : 0u);
+    mod8(0xF635u, 0x07u, (mem_w < out_w) ? 1u : 0u);
+    mod8(0xF632u, 0x02u, (mem_w == out_w + h_extra) ? 0x02u : 0u);
     mod8(0xF633u, 0x02u, (mem_h == out_h) ? 0x02u : 0u);
 
     clr8(0xF582u, 0x40u);
@@ -412,6 +429,10 @@ static void timing_configure(const __code vmode_t *m, uint8_t fps, uint8_t is_mj
     t[7] = m->vm + m->h;
     for (i = 0u; i < 8u; i++) put16(0xF638u + ((uint16_t)i << 1), t[i]);
     for (i = 4u; i < 8u; i++) put16(0xF640u + ((uint16_t)i << 1), t[i]);
+    if (h_extra) {                 /* only the picture window, not the frame's at 0xF648 */
+        put16(0xF640u, t[4] - H_EXTRA_LEFT);
+        put16(0xF642u, t[5] + (H_EXTRA - H_EXTRA_LEFT));
+    }
     put16(0xF65Au, t[7]);
     put16(0xF65Cu, t[1] - t[7]);
     mod8(0xF04Cu, 0x02u, is_mjpeg ? 0x02u : 0u);
@@ -454,6 +475,9 @@ static void pipeline_start(const __code vmode_t *m, uint8_t fps, uint8_t is_mjpe
 static void input_format(void) {
     mod8(0xF130u, 0x13u, in_encoding);
     mod8(0xF131u, 0x10u, (!in_encoding && in_rgb_full) ? 0x10u : 0u);
+    /* The full-range conversion rounds down (white came out as 233 to 234): one step of contrast
+     * brings it to 235 */
+    XREG(0xFC91) = (!in_encoding && in_rgb_full && pic_contrast != 0xFFu) ? pic_contrast + 1u : pic_contrast;
 }
 
 void video_init(void) {
@@ -545,7 +569,8 @@ void video_stream_stop(void) {
 /* The picture controls have stock's ranges in the same registers as the MS2130 */
 void video_set_bcsh(int8_t brightness, uint8_t contrast, uint8_t saturation, int8_t hue) {
     XREG(0xFC90) = (uint8_t)brightness;
-    XREG(0xFC91) = contrast;
+    pic_contrast = contrast;
+    input_format();
     XREG(0xFC92) = saturation;
     XREG(0xFC93) = (uint8_t)hue;
 }
@@ -566,7 +591,7 @@ uint8_t video_check_input(uint16_t out_w, uint16_t out_h, uint32_t frame_interva
 
 uint8_t  video_is_live(void)         { return video_streaming; }
 uint8_t  video_get_input_state(void) { return hdmirx_is_locked() ? in_state : VID_IN_NO_SIGNAL; }
-uint16_t video_get_mem_w(void)       { return mem_w; }
+uint16_t video_get_mem_w(void)       { return mem_w - h_extra; }
 uint16_t video_get_sdram_load(void)  { return 0u; }
 uint16_t video_get_htot(void)        { return cur_htot; }
 uint16_t video_get_vtot(void)        { return cur_vtot; }

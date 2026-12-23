@@ -100,20 +100,23 @@ int main(void) {
     CHECK(vid_dbg_mode == 2);
     CHECK(regs[0xD1C5] == 5 && regs[0xD1C8] == 68 && regs[0xD1C9] == 0xBB && regs[0xD1CA] == 2 && regs[0xD1CB] == 4);
     static const uint16_t v[][2] = {
-        {0xF610, 1024}, {0xF612, 768}, {0xF614, 640}, {0xF616, 480}, {0xF11C, 640}, {0xF622, 640}, {0xF624, 640},
-        {0xF626, 480}, {0xF628, 480}, {0xF638, 800}, {0xF63A, 525}, {0xF63C, 96}, {0xF63E, 2}, {0xF640, 64},
-        {0xF642, 704}, {0xF644, 20}, {0xF646, 500}, {0xF648, 64}, {0xF64A, 704}, {0xF64C, 20}, {0xF64E, 500},
-        {0xF65A, 500}, {0xF65C, 25}, {0xF597, 320}, {0xF599, 320}, {0xF584, 0x57FF}, {0xF724, 0xE800},
+        {0xF610, 1024}, {0xF612, 768}, {0xF614, 646}, {0xF616, 480}, {0xF11C, 646}, {0xF622, 646}, {0xF624, 646},
+        {0xF626, 480}, {0xF628, 480}, {0xF638, 800}, {0xF63A, 525}, {0xF63C, 96}, {0xF63E, 2}, {0xF640, 60},
+        {0xF642, 706}, {0xF644, 20}, {0xF646, 500}, {0xF648, 64}, {0xF64A, 704}, {0xF64C, 20}, {0xF64E, 500},
+        {0xF65A, 500}, {0xF65C, 25}, {0xF597, 323}, {0xF599, 323}, {0xF584, 0x5D9F}, {0xF724, 0xE800},
         {0xF726, 0x7400}, {0xF728, 0xF830}, {0xF70C, 0xFA00}};
     for (unsigned i = 0; i < sizeof(v) / sizeof(v[0]); i++) {
         if (r16(v[i][0]) != v[i][1]) { printf("FAILED %04X = %u, not %u\n", v[i][0], r16(v[i][0]), v[i][1]); return 1; }
     }
-    CHECK(regs[0xF586] == 2 && regs[0xF5BE] == 40 && regs[0xF5A4] == 0x12);
+    CHECK(regs[0xF586] == 2 && regs[0xF5BE] == 41 && regs[0xF5A4] == 0x12);
     CHECK((regs[0xF632] & 0x82) == 0x82 && (regs[0xF633] & 0x82) == 0x82);
+    CHECK(!(regs[0xF607] & 3) && !(regs[0xF634] & 7) && !(regs[0xF635] & 7) && video_get_mem_w() == 640);
     CHECK((regs[0xF604] & 0x3C) == 8 && (regs[0xF605] & 0xF0) == 0 && (regs[0xF581] & 0x21) == 0x21 && regs[0xF58B] == 0x80);
     video_stream_stop();
     CHECK((regs[0xF130] & 0x13) == 0 && (regs[0xF131] & 0x18) == 0x18);
+    CHECK(regs[0xFC91] == 0x81);                             /* full range: one step of contrast */
     video_set_input_colorspace(HDMI_CS_RGB, 0);
+    CHECK(regs[0xFC91] == 0x80);
     CHECK((regs[0xF130] & 0x13) == 0 && (regs[0xF131] & 0x18) == 0x08);
     video_set_input_colorspace(HDMI_CS_YCBCR422, 1);
     CHECK((regs[0xF130] & 0x13) == 2 && (regs[0xF131] & 0x18) == 0x08);
@@ -125,6 +128,7 @@ int main(void) {
     ss = 0; in_w = 1280; in_h = 720; ticks = 800000;
     start(1920, 1080, 166666);
     CHECK(vid_dbg_mode == 1 && vid_dbg_src_rate == 3000 && r16(0xF614) == 1280 && r16(0xF624) == 1920);
+    CHECK((regs[0xF607] & 3) == 3 && (regs[0xF634] & 7) == 1 && (regs[0xF635] & 7) == 1 && r16(0xF640) == 96);
     CHECK(!(regs[0xF632] & 2) && (regs[0xF581] & 8) && !(regs[0xF58E] & 0x22));
     CHECK(r16(0xF724) == 0x7800 && r16(0xF726) == 0x3C00);
     video_stream_stop();
@@ -133,6 +137,17 @@ int main(void) {
     start(1280, 720, 166666);
     CHECK(r16(0xF610) == 640 && (regs[0xF007] & 0x20) && !(regs[0xF06C] & 2) && r16(0xF624) == 1280);
     video_stream_stop();
+    /* 1:1 stays exact, and a width too close to the output's has no room for the extra columns */
+    ticks = 400000; in_w = 1920; in_h = 1080;
+    start(1920, 1080, 166666);
+    CHECK(r16(0xF614) == 1920 && (regs[0xF607] & 3) == 3 && !(regs[0xF634] & 7) && !(regs[0xF635] & 7));
+    CHECK((regs[0xF632] & 2) && (regs[0xF633] & 2) && r16(0xF640) == 96 && r16(0xF642) == 2016);
+    video_stream_stop();
+    in_w = 1364; in_h = 768;
+    start(1360, 768, 166666);
+    CHECK(r16(0xF614) == 1360 && (regs[0xF607] & 3) == 2 && r16(0xF640) == 184);
+    video_stream_stop();
+    in_w = 1280; in_h = 720; ticks = 200000;
     /* Every size and rate keeps the pixel clock in the generator's range */
     for (unsigned i = 0; i < VMODES; i++) for (int f = 5; f <= 60; f += 5) {
         start(vmodes[i].w, vmodes[i].h, 10000000u / f);
