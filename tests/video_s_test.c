@@ -73,20 +73,20 @@ uint8_t hdmirx_get_input_size(uint16_t *w, uint16_t *h) { *w = in_w; *h = in_h; 
 uint8_t usb_hid_is_superspeed(void) { return ss; }
 void dwc3_mem_write32(uint16_t a, uint32_t v) { CHECK(a < 0xE800); (void)v; }
 void dwc3_ep_bulk_in_prepare_hw_ring(void) { CHECK(regs[0xF720] == 0x80 && flushed == 2 && !regs[0xF72A]); }
-void dwc3_ep_bulk_in_kick_hw_ring(uint8_t ep, uint8_t trb) { CHECK(ep == 3 && trb == 0); kicked++; }
-void dwc3_ep_bulk_in_stop(uint8_t ep) { CHECK(ep == 3 && regs[0xF720] == 0x80); ended++; }
+void dwc3_ep_bulk_in_kick_hw_ring(uint8_t trb) { CHECK(trb == 0); kicked++; }
+void dwc3_ep_bulk_in_stop(void) { CHECK(regs[0xF720] == 0x80); ended++; }
 
 static void start(uint16_t w, uint16_t h, uint32_t ival) {
     kicked = output_seen = ran_before_output = flushed = 0;
     unsigned before = collects;
-    video_stream_start(w, h, ival, 0);
+    CHECK(video_stream_start(w, h, ival, 0));
     CHECK(kicked == 1 && ran_before_output && vid_dbg_latch != 0xFFFF);
     CHECK(collects - before >= 100);                        /* USB events are fetched while it waits */
     CHECK(vid_dbg_clk2 == 7 && vid_dbg_clk3 == 7);
     CHECK(!(regs[0xFCB9] & 1) && !(regs[0xFC80] & 1));       /* picture on, unsharpened */
 }
 
-void usb_hid_collect(void) { collects++; }
+void usb_hid_drain(void) { collects++; }
 
 int main(void) {
     phase_mask = 0xFFF00FFFu; ticks = 400000;

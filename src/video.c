@@ -1,61 +1,27 @@
 /* SPDX-License-Identifier: MIT */
 #include "video.h"
+#include "hw.h"
 #include "ms2130_regs.h"
 #include "dwc3.h"
 #include "hdmirx.h"
 #include "uvc.h"
 #include "audio.h"
 #include "usb_hid.h"
-
-/* Helper to write XDATA registers directly */
-#define XREG(addr) (*((volatile __xdata uint8_t *)(addr)))
+#include "settings.h"
 
 static void write_u16le(uint16_t addr, uint16_t val) {
-    XREG(addr)     = (uint8_t)(val & 0xFFu);
-    XREG(addr + 1) = (uint8_t)(val >> 8);
+    XREG16(addr) = val;
 }
 
-static void delay_loops(uint16_t n) {
-    while (n--) {
-        __asm nop __endasm;
-    }
+static void write_u16be(uint16_t addr, uint16_t val) {
+    XREG(addr)      = (uint8_t)(val >> 8);
+    XREG(addr + 1u) = (uint8_t)val;
 }
 
 /*
  * PLL #2 (0xD120..0xD12B): SDRAM / Video System PLL.
  */
-static void video_pll2_init(void) {
-    REG_PLL_RST  |= 0x02;
-    delay_loops(2000);
-    REG_PLL_PWR0 |= 0x02;
-    delay_loops(2000);
-    REG_PLL_PWR1 |= 0x02;
-    REG_PLL_RST  &= (uint8_t)~0x02;
-
-    XREG(0xD120) |= 0x10;
-    XREG(0xD127)  = 0x2C;
-    XREG(0xD128)  = 0x90;
-
-    XREG(0xD120) &= (uint8_t)~0x01;
-    REG_PLL_GATE &= (uint8_t)~0x02;
-
-    XREG(0xD121)  = 0x03;
-    XREG(0xD122)  = 0x01;
-    XREG(0xD123)  = 0x4A;
-    XREG(0xD124)  = 0xF4;
-    XREG(0xD125)  = 0x02;
-    XREG(0xD126)  = 0x00;
-    XREG(0xD129)  = 0x10;
-    XREG(0xD12A)  = 0x04;
-
-    XREG(0xD120) |= 0x01;
-    delay_loops(2000);
-    REG_PLL_GATE |= 0x02;
-
-    for (uint16_t t = 0; t < 50000u; t++) {
-        if (XREG(0xD12B) & 0x01) break;
-    }
-}
+static const __code uint8_t pll2_cfg[6] = { 0x03, 0x01, 0x4A, 0xF4, 0x02, 0x00 };
 
 /*
  * PLL2 rate. Fout = 24 MHz / M * N / P with 0xD121 = M - 1 (M = 4), 0xD122 = (N - 1) & 1,
@@ -63,23 +29,44 @@ static void video_pll2_init(void) {
  * = 180 MHz. Fast: N = 140, P = 4 = 210 MHz (VCO 840 MHz), as the MS2131 1440p patches use.
  * A 2560-wide store of a 1440p60 input needs it: 2560x1440@59.95 in, read 1:1 at 96 MHz,
  * corrupted 97 % of the pixels at 180 MHz and none at 210 MHz (Pi 5 hash pattern). Only
- * changed while the SDRAM is powered down (video_stream_start, video_sdram_calibrate_fast).
+ * changed while the SDRAM is powered down (video_stream_start) or idle (video_sdram_calibrate_fast).
+ * Turbo: N = 188, P = 4 = 282 MHz, for the 240 MHz read of the low-latency setting. Only on chips that
+ * passed video_sdram_calibrate_fast() at that clock and at 306 MHz.
  */
-__xdata uint8_t vid_dbg_pll2_fast = 0u;   /* 1 = PLL2 (SDRAM clock) at 210 MHz now */
+#define SDRAM_180    0u
+#define SDRAM_210    1u
+#define SDRAM_282    2u
+#define SDRAM_306    3u                   /* test only, also: PLL2 didn't lock */
+static const __code uint8_t pll2_n[4] = { 0x4Au, 0x45u, 0x5Du, 0x65u };   /* 0xD123, N is even */
+__xdata uint8_t vid_dbg_pll2_fast = 0u;   /* PLL2 (SDRAM clock) now, SDRAM_* */
 __xdata uint8_t vid_dbg_pll2_mode = 0u;   /* 0 = fast only for outputs > 1920 wide, 1 = never, 2 = always */
 
-static void video_pll2_rate(uint8_t fast) {
-    XREG(0xD123) = fast ? 0x45u : 0x4Au;
+/* 1 = locked at that rate. 0 = not: the clock is unknown, and the next stream start sets it again */
+static uint8_t video_pll2_rate(uint8_t fast) {
+    uint16_t t;
+    XREG(0xD123) = pll2_n[fast];
     XREG(0xD124) = (uint8_t)((XREG(0xD124) & 0xF8u) | (fast ? 0x03u : 0x04u));
-    for (uint16_t t = 0; t < 50000u; t++) {
-        if (XREG(0xD12B) & 0x01) break;
-    }
     vid_dbg_pll2_fast = fast;
+    delay_loops(200);                        /* the lock bit may still be the one of the old rate */
+    for (t = 50000u; t; t--) {
+        if (XREG(0xD12B) & 0x01) return 1u;
+    }
+    vid_dbg_pll2_fast = SDRAM_306;
+    return 0u;
 }
 
-static uint8_t video_want_fast(uint16_t out_w) {
-    if (vid_dbg_pll2_mode == 1u) return 0u;
-    return (vid_dbg_pll2_mode == 2u || out_w > 1920u) ? 1u : 0u;
+__xdata uint8_t sdram_turbo = 0u;         /* setting: 1 = 282 MHz allowed, 0 (default) = never above 210 MHz */
+__xdata uint8_t sdram_dbg_tap3 = 0xFFu;   /* read tap at 282 MHz; 0xFF = not tested, or this chip isn't fit for it */
+__xdata uint8_t sdram_dbg_win3 = 0xFFu;   /* taps in a row that passed at 282 MHz; 0xFF = not tested */
+static __xdata uint8_t frc_low_latency = 0u;   /* see video_frc_apply_buffers */
+/* SDRAM clock of the stream (SDRAM_*). Fixed while it runs, also when the latency setting changes */
+static __xdata uint8_t sd_level = SDRAM_180;
+
+static void video_want_fast(uint16_t out_w) {
+    sd_level = SDRAM_180;
+    if (vid_dbg_pll2_mode == 1u) return;
+    if (vid_dbg_pll2_mode == 2u || out_w > 1920u) sd_level = SDRAM_210;
+    if (out_w > 1920u && frc_low_latency && sdram_turbo && sdram_dbg_tap3 != 0xFFu) sd_level = SDRAM_282;
 }
 
 /*
@@ -327,6 +314,16 @@ static __xdata uint32_t sc_rhs;
 #define SC_V_PRE  0x02u
 #define SC_V_POST 0x04u
 
+/* Start and end column, then start and end line twice */
+static void write_window(uint16_t reg, uint16_t x0, uint16_t x1, uint16_t y0, uint16_t y1) {
+    write_u16le(reg, x0);
+    write_u16le(reg + 2u, x1);
+    write_u16le(reg + 4u, y0);
+    write_u16le(reg + 6u, y1);
+    write_u16le(reg + 8u, y0);
+    write_u16le(reg + 10u, y1);
+}
+
 #pragma save
 #pragma nogcse /* needs too much internal RAM with it, see Makefile */
 static void video_write_active_windows(uint16_t out_w, uint16_t out_h,
@@ -344,28 +341,11 @@ static void video_write_active_windows(uint16_t out_w, uint16_t out_h,
     if (comp & (SC_V_PRE | SC_V_POST)) y0--;
     if (comp & SC_V_POST) y1--;
 
-    /* Window 0 (0xF62E) & Window 2 (0xF646): centered active image window */
-    write_u16le(REG_TG_WIN0 + 0u,  x0);
-    write_u16le(REG_TG_WIN0 + 2u,  x1);
-    write_u16le(REG_TG_WIN0 + 4u,  y0);
-    write_u16le(REG_TG_WIN0 + 6u,  y1);
-    write_u16le(REG_TG_WIN0 + 8u,  y0);
-    write_u16le(REG_TG_WIN0 + 10u, y1);
-
-    write_u16le(REG_TG_WIN0 + 24u, x0);
-    write_u16le(REG_TG_WIN0 + 26u, x1);
-    write_u16le(REG_TG_WIN0 + 28u, y0);
-    write_u16le(REG_TG_WIN0 + 30u, y1);
-    write_u16le(REG_TG_WIN0 + 32u, y0);
-    write_u16le(REG_TG_WIN0 + 34u, y1);
-
-    /* Window 1 (0xF63A): full UVC output frame window (black outside Win 0/2) */
-    write_u16le(REG_TG_WIN0 + 12u, hde_start);
-    write_u16le(REG_TG_WIN0 + 14u, hde_start + out_w);
-    write_u16le(REG_TG_WIN0 + 16u, vde_start);
-    write_u16le(REG_TG_WIN0 + 18u, vde_start + out_h);
-    write_u16le(REG_TG_WIN0 + 20u, vde_start);
-    write_u16le(REG_TG_WIN0 + 22u, vde_start + out_h);
+    /* Windows 0 (0xF62E) and 2 (0xF646): centered active image window. Window 1 (0xF63A): full UVC
+     * output frame window (black outside Win 0/2) */
+    write_window(REG_TG_WIN0, x0, x1, y0, y1);
+    write_window(REG_TG_WIN0 + 24u, x0, x1, y0, y1);
+    write_window(REG_TG_WIN0 + 12u, hde_start, hde_start + out_w, vde_start, vde_start + out_h);
 }
 #pragma restore
 
@@ -390,6 +370,12 @@ static __xdata uint32_t match_tout;      /* chosen output frame period, 24 MHz t
 
 static __bit match_frc_drop;  /* input faster than output */
 static __xdata uint8_t  match_n;         /* output period = n input periods (0 = not locked) */
+/* Outputs up to 1080p: genlock too (gl_on_output_small). HID-writable for A/B measurements, takes
+ * effect at the next stream start */
+__xdata uint8_t  gl_dbg_small = 1u;
+static __xdata uint8_t  match_k;         /* vtot holds k read-out periods: a slow output read at full speed */
+static __xdata uint8_t  match_gl;        /* 1 = the genlock may run with this timing (<= 1080p) */
+#define GL_ROOM      6u                  /* spare blank lines the genlock needs to shorten a frame */
 /* > 1080p outputs: output pixel clock divider (3 = 120 MHz) and htot (>= width + 76). 2636
  * leaves 1.2 ms per frame for the read to start after the write (MS2131 tests: 2593 gave
  * wrong pixels, an odd htot shifted the image by a pixel). */
@@ -399,7 +385,12 @@ __xdata uint16_t vid_dbg_big_htot = 2636u;
  * 1440p50 CVT-RB has 200). Input + output rate within a line must stay below ~380 Mpx/s: 217 + 160
  * was pixel-exact, 225 + 160 had 94 % wrong pixels. 0 = always vid_dbg_big_div */
 __xdata uint16_t vid_dbg_big_fast_raw = 34475u;
+/* With the SDRAM at 282 MHz: a 240 MHz read (YUY2; MJPEG 160) next to inputs up to this pixel clock
+ * (252 MHz). 241.5 + 240 Mpx/s was pixel-exact from 268.5 MHz on, so the limit is about 1.79 per MHz */
+__xdata uint16_t vid_dbg_big_turbo_raw = 43008u;
+static __xdata uint8_t big_slow;         /* 1 = the USB host can't take the 240 MHz read of this stream */
 
+extern __xdata uint16_t rd_dbg_htot;
 static __xdata uint16_t match_cache_w = 0;
 static __xdata uint16_t match_cache_h = 0;
 static __xdata uint8_t  match_cache_120 = 0xFF;
@@ -445,15 +436,18 @@ __xdata uint8_t vid_dbg_frc_big = 0u;
 static __xdata uint32_t frc_words;
 static void video_frc_apply_buffers(void);
 static void video_apply_frc_drop(void);
-static __xdata uint8_t frc_low_latency = 0u;   /* see video_frc_apply_buffers */
 static __xdata uint8_t low_next = 0u;          /* 0x80 | setting that waits for the next output VSYNC */
 static void video_low_apply(uint8_t enabled);
+static void video_big_calc(void);
+static __bit low_retime = 0u;  /* the latency setting changed the timing of a running <= 1080p stream */
 
 #pragma save
 #pragma nogcse /* needs too much internal RAM with it, see Makefile */
 static uint8_t video_calc_geometry(uint16_t out_w, uint16_t out_h) {
     uint8_t st = VID_IN_LIVE;
     uint16_t in_htot, budget, pix_mhz;
+
+    usb_hid_drain();                         /* ~2 ms of divisions */
 
     g_in_w = out_w;
     g_in_h = out_h;
@@ -507,9 +501,11 @@ static uint8_t video_calc_geometry(uint16_t out_w, uint16_t out_h) {
     g_lr += 480000000uL / g_tmp;                                    /* + output line rate */
     g_tmp = (uint32_t)g_mem_w * g_lr / 1000000uL;
     vid_dbg_load = (uint16_t)g_tmp;
-    budget = (match_tin != 0uL && match_tout == match_tin && !match_frc_drop)
+    /* A fast read (match_k) is locked to the input as well, never in a random phase */
+    budget = (match_tin != 0uL && ((match_tout == match_tin && !match_frc_drop) || match_k > 1u))
            ? vid_dbg_bw_1to1 : vid_dbg_bw_budget;
-    if (video_want_fast(out_w)) budget = vid_dbg_bw_fast;
+    if (sd_level) budget = vid_dbg_bw_fast;
+    if (sd_level == SDRAM_282) budget += 90u;
     if (g_tmp <= budget) goto done;
     if (!vid_dbg_fit) {
         st = VID_IN_OOR_BW;
@@ -528,6 +524,7 @@ static uint8_t video_calc_geometry(uint16_t out_w, uint16_t out_h) {
     if (g_mem_w > (uint16_t)g_tmp) g_mem_w = (uint16_t)g_tmp & (uint16_t)~1u;
     st = VID_IN_FITTED;
 done:
+    usb_hid_drain();
     /* Shrinking horizontally, the pre-scaler writes at most 2048 px per line: 4K30 into
      * 2560x1440 stored 2560 wide lost everything right of x = 2048 (any 0xF601 filter);
      * stored 2048 wide and stretched by the post-scaler it is whole. 1:1 is not limited. */
@@ -611,6 +608,8 @@ static void video_configure_scaler(uint16_t out_w, uint16_t out_h) {
     write_u16le(REG_POSTSCALE_OUT_W, disp_w + ((comp & SC_H_PRE) ? 1u : 0u));
     write_u16le(REG_POSTSCALE_OUT_H, disp_h + ((comp & SC_V_PRE) ? 1u : 0u));
 
+    usb_hid_drain();
+
     /* Active display windows (Win 0/2 = centered image, Win 1 = full UVC frame) */
     video_write_active_windows(out_w, out_h, disp_w, disp_h, comp);
 
@@ -643,15 +642,15 @@ void video_set_pillarbox(uint8_t enabled) {
 }
 
 
-/* 160 MHz read for this input? Low-latency setting, SuperSpeed (312 MB/s), 1440 lines in, and the
- * output at most every second input frame (1:1 the read has to wait for the write anyway) */
+/* 0xF006 of a faster read for this input, 0 = none. Low-latency setting, SuperSpeed, 1440 lines in,
+ * and the output at most every second input frame (1:1 the read has to wait for the write anyway) */
 static uint8_t video_big_fast_base(void) {
     uint16_t raw;
     if (!frc_low_latency || match_n < 2u || !usb_hid_is_superspeed()) return 0u;
     raw = hdmirx_get_pixclk_raw();
-    if (!raw || raw > vid_dbg_big_fast_raw) return 0u;
-    if (!hdmirx_get_input_size(&match_h, &match_v) || match_h != 2560u || match_v != 1440u) return 0u;
-    return 1u;
+    if (!raw || !hdmirx_get_input_size(&match_h, &match_v) || match_h != 2560u || match_v != 1440u) return 0u;
+    if (sd_level == SDRAM_282 && raw <= vid_dbg_big_turbo_raw) return (cur_is_mjpeg || big_slow) ? 2u : 1u;
+    return (raw <= vid_dbg_big_fast_raw) ? 2u : 0u;
 }
 
 /*
@@ -678,8 +677,14 @@ static uint8_t video_big_fast_base(void) {
 #pragma save
 #pragma nogcse /* needs too much internal RAM with it, see Makefile */
 static void video_compute_matched_timing(uint16_t width, uint16_t height, uint8_t is_120hz) {
-    uint8_t div;
+    uint8_t div, low;
 
+    usb_hid_drain();                         /* a few ms */
+    /* What the fast read below depends on */
+    low = frc_low_latency;
+    if (usb_hid_is_superspeed()) low |= 0x02u;
+    if (cur_is_mjpeg)            low |= 0x04u;
+    if (gl_dbg_small)            low |= 0x08u;
     match_tin  = hdmirx_get_frame_ticks();
     match_treq = (cur_ival * 12uL) / 5uL;            /* 100 ns -> 24 MHz ticks */
     /* Not for 2560 wide with low latency: video_big_fast_base() also depends on the input's pixel clock
@@ -687,23 +692,27 @@ static void video_compute_matched_timing(uint16_t width, uint16_t height, uint8_
      * was read at 160 MHz, 97 % wrong pixels; found by columna1). No search there, so it is short */
     if (!(width == 2560u && frc_low_latency)
         && width == match_cache_w && height == match_cache_h && is_120hz == match_cache_120
-        && frc_low_latency == match_cache_low
+        && low == match_cache_low
         && match_tin == match_cache_tin && match_treq == match_cache_treq) {
         return;
     }
     match_cache_w    = width;
     match_cache_h    = height;
     match_cache_120  = is_120hz;
-    match_cache_low  = frc_low_latency;
+    match_cache_low  = low;
     match_cache_tin  = match_tin;
     match_cache_treq = match_treq;
 
     match_frc_drop = 0u;
     match_n = 0u;
+    match_k = 1u;
+    match_gl = 0u;
     if (match_tin == 0uL) {
         match_tmp = match_treq;
     } else if (is_120hz) {
-        match_tmp = (match_tin >= 350000uL) ? (match_tin >> 1) : match_tin;
+        match_tmp = match_tin;
+        if (match_tin >= 350000uL) match_tmp >>= 1;
+        else match_n = 1u;
     } else if (match_tin + match_tin / 10uL >= match_treq) {
         match_tmp = match_tin;
         match_n = 1u;
@@ -744,7 +753,16 @@ static void video_compute_matched_timing(uint16_t width, uint16_t height, uint8_
             match_tout = match_tmp;
             match_frc_drop = (match_n > 1u) ? 1u : 0u;
             /* If the longer frame still fits vtot (not 12.5 fps) */
-            if (width == 2560u && match_f006 > 2u && video_big_fast_base()
+            div = (width == 2560u) ? video_big_fast_base() : 0u;
+            if (div == 1u) {
+                if (match_tmp / rd_dbg_htot * 10uL < 4095uL) {
+                    match_htot = rd_dbg_htot;
+                    match_f006 = 1u;
+                } else {
+                    div = 2u;
+                }
+            }
+            if (div == 2u && match_f006 > 2u
                 && match_tmp / match_htot * 20uL / 3uL < 4095uL) match_f006 = 2u;
         }
         match_num = match_tmp * 20uL / ((uint32_t)match_f006 + 1uL);    /* pixels per frame */
@@ -753,6 +771,28 @@ static void video_compute_matched_timing(uint16_t width, uint16_t height, uint8_
         if (match_tmp > 4095uL) match_tmp = 4095uL;
         match_vtot = (uint16_t)match_tmp;
         return;
+    }
+
+    /* Low latency at a fraction of the input rate (1080p60 -> 30, 720p120 -> 60): read the frame as fast
+     * as at 60 fps (720p YUY2: 120 fps) and wait in the blanking (vtot x k). Spread over the whole
+     * output period, the frame was complete 16 ms later, and the next input frame overtook the read
+     * in the one buffer: every frame was torn. Not on USB 2.0: detailed MJPEG frames that just fit it
+     * at 30 fps (1 MB) took 104 ms instead of 32 when they came in half the time.
+     * div = input periods the read takes. Locked just behind the write of its frame, the next one reaches it
+     * after 1 / (div - 1) of the picture: 1 is safe, 2 with some more blanking (below), and from 3 on (120 Hz
+     * -> 10 fps) it tears. That one still reads fast: the slow read tore just as often, dropping frames
+     * didn't help in any phase, and it took 190 ms instead of 32 */
+    if ((low & 0x0Bu) == 0x0Bu && match_n > 1u) {
+        for (div = 1u; div < match_n; div++) {
+            if (match_n % div) continue;
+            match_num = div * match_tin;
+            if (match_num < 380000uL                             /* 63 Hz */
+                && (match_num < 190000uL || width > 1280u || height > 720u || (low & 0x04u))) continue;
+            match_k = match_n / div;
+            if ((height + 100u) * match_k <= 4095u) break;
+            match_k = 1u;
+        }
+        match_tmp /= match_k;
     }
 
     /* Divider: the slowest clock that still fits ~standard blanking, then fit htot <= cap */
@@ -771,11 +811,17 @@ static void video_compute_matched_timing(uint16_t width, uint16_t height, uint8_
 
     match_h_min    = (uint16_t)(width + 112u);  /* hde_start(96) + width + 16 front porch */
     match_v        = (uint16_t)(height + 24u);  /* vde_start(20) + height + 4 front porch */
+    if (match_n && (low & 0x0Au) == 0x0Au) match_v += GL_ROOM;   /* not at High-Speed: see above */
+    /* A read over two input periods has to end before the next frame is written: that takes one period and
+     * its picture, so the blanking has to be longer than half the input's. 120 Hz -> 1080p30 tore at line
+     * 1068 in 9 of 10 frames with 33 lines */
+    if (match_k > 1u && match_k != match_n) match_v = height + 10u + (height >> 4);
     match_v_max    = (uint16_t)(height + 100u);
     match_htot     = match_h_min;
     match_vtot     = match_v;
     match_best_err = 0xFFFFFFFFuL;
     match_tol      = match_target_px >> 15;     /* ~30 ppm */
+    usb_hid_drain();
 
     /* Initial even h rounded UP at v_min (single 32-bit div + single 32-bit mul) */
     match_den = (uint32_t)match_v << 1;
@@ -809,11 +855,16 @@ static void video_compute_matched_timing(uint16_t width, uint16_t height, uint8_
         }
         match_v++;
         match_prod += (uint32_t)match_h;
+        if (!(match_v & 15u)) usb_hid_drain();
     }
+    if (match_k > 1u) match_vtot *= match_k;
+    /* One buffer and a slow read of every n-th frame: the next one overtakes the read in any phase */
+    if (gl_dbg_small && match_n && match_vtot >= height + 24u + GL_ROOM
+        && (match_n == 1u || match_k > 1u || !frc_low_latency)) match_gl = 1u;
 }
 #pragma restore
 
-static void video_bridge_reset(void);
+static void video_bridge_restart(void);
 static void video_mjpeg_configure(uint16_t width, uint16_t height);
 
 /*
@@ -827,16 +878,17 @@ static void video_mjpeg_configure(uint16_t width, uint16_t height);
  * 36 ms from the source's page flip to the UVC frame instead of 19 without dropping (1440p60 ->
  * 30). Dropping does hide the ~2.5 ms output stalls that happen every few seconds on some hosts
  * (without: 2..4 frames torn near the bottom each time; 0 of 3000 frames against 31), so the
- * latency setting decides: low = no dropping.
+ * latency setting decides: low = no dropping. The same goes for a fast read up to 1080p (match_k).
  */
 static void video_apply_frc_drop(void) {
-    if (match_frc_drop && !(vid_dbg_frc_big && frc_low_latency)) XREG(0xF58E) |= 0x02u;
+    if (match_frc_drop && !(frc_low_latency && (vid_dbg_frc_big || match_k > 1u))) XREG(0xF58E) |= 0x02u;
     else XREG(0xF58E) &= (uint8_t)~0x02u;
     /* Watchdog ticks (~10 Hz, but loop-count based: allow 2x) per output frame */
     wd_frame_ticks = (uint8_t)(match_tout / 1200000uL + 1uL);
 }
 
 extern __xdata uint8_t gl_dbg_state;
+static __xdata uint8_t gl_cnt;           /* output frames; the genlock redoes its slow math at 0, 64, ... */
 
 void video_update_framerate(void) {
     uint8_t f006_changed;
@@ -850,6 +902,7 @@ void video_update_framerate(void) {
         cur_htot = match_htot;
         cur_vtot = match_vtot;
         video_apply_frc_drop();
+        gl_cnt = 0u;
         if (f006_changed) {
             video_apply_pixel_clock(cur_f006);
         }
@@ -860,19 +913,7 @@ void video_update_framerate(void) {
         }
         if (f006_changed && cur_is_mjpeg) {
             /* VPLL relock paused JPEG clock; cleanly re-sync encoder */
-            uint8_t ea_save;
-            video_bridge_reset();
-            delay_loops(500);
-            XREG(0xF050) &= (uint8_t)~0x01;
-            XREG(0xF00B) |= 0x80;
-            XREG(0xF00C) |= 0x01;
-            ea_save = EA;
-            EA = 0;
-            video_mjpeg_configure(cur_out_w, cur_out_h);
-            EA = ea_save;
-            XREG(0xF04C) |= 0x01;
-            XREG(0xF007) |= 0x03;
-            XREG(0xF04D) |= 0x60;
+            video_bridge_restart();
         }
     }
     /* The SDRAM load depends on both line rates: refit if the result changed (last:
@@ -942,7 +983,10 @@ static __xdata uint32_t gl_p;             /* input period, 1/64 uframe */
 static __data int32_t  gl_e;
 static __xdata uint16_t gl_uf;            /* last DSTS.SOFFN */
 static __xdata uint16_t gl_line;          /* output line time, 1/64 uframe */
+static __xdata uint16_t gl_raw;           /* input pixel clock, hdmirx_get_pixclk_raw() */
 static __xdata uint8_t  gl_e0, gl_e1, gl_settle, gl_big;
+static __xdata uint16_t gl_goal;          /* output VSYNC after the input VSYNC (> 1080p), 1/64 uframe */
+static __bit gl_due;  /* gl_big_setup() has to run */
 static __bit gl_big_ok;
 static __xdata uint32_t gl_t_avi;         /* time of the last AVI InfoFrame */
 #define GL_AVI_TIMEOUT  (800uL << 6)      /* 100 ms, 1/64 uframe */
@@ -981,10 +1025,11 @@ static void gl_arm(uint16_t vtot) {
  * Nothing on the input side depends on the picture (all registers 0xD000..0xFFFF compared
  * between still pictures), but the output passes through the USB SRAM, and the last ~6 lines of each
  * frame stay there until the next one overwrites them, ~0.6 ms after the output VSYNC. What
- * they show depends on the phase: at the genlock target they belong to input frame N, with
- * the read about 1.2 ms (PROBE) later the input has already overwritten them with N + 1. So:
- *   - probe: one output frame is started late (the frame before it is made longer by all the
- *     blanking a frame can lose, the next one shorter by the same);
+ * they show depends on when they are read: normally they belong to input frame N, but read as late as
+ * the end of the output period the input has already overwritten them with N + 1 (PROBE). So:
+ *   - probe: the last part of one output frame is read at half the pixel clock, so that it ends
+ *     PAR_LATE after its period. Works at any read clock. The next frame starts late by that much
+ *     and the genlock catches up in its blanking;
  *   - compare line PAR_LINE: PROBE (frame N + 1) with the next frame (N + 2), which are
  *     consecutive input frames. Equal although the picture moves (previous frame against next
  *     frame, N - 2 and N + 2) = N + 1 and N + 2 are a pair, so we take second copies;
@@ -992,7 +1037,7 @@ static void gl_arm(uint16_t vtot) {
  *     the blanking per frame (~14 frames). The frame being overtaken is the same picture, so
  *     this shows no tear and loses no frame (one longer frame would drop a game frame).
  * On the first copy N + 1 is the same picture as N, so probing can't be seen. With 60 fps
- * content the bottom ~50 lines of a probe frame are one input frame newer.
+ * content the bottom ~70 lines of a probe frame are one input frame newer.
  * Only YUY2 (a JPEG's last bytes can't be compared like this), only n = 2, and only with the
  * low-latency setting: tear-free lets the FRC drop the frames a probe has to see.
  */
@@ -1044,7 +1089,11 @@ static __xdata uint8_t  par_buf[3][PAR_N];
 static __xdata uint8_t  par_cls[3];           /* PAR_* of the frame in each slot */
 static __xdata uint8_t  par_i;                /* slot of the frame being output */
 static __xdata uint8_t  par_cmp = PAR_N;      /* next sample to compare; PAR_N = idle */
-static __xdata uint8_t  par_seq;              /* 1 = probe frame scheduled, next one goes back */
+#define PAR_LATE     307u                     /* 0.6 ms, 1/64 uframe */
+static __xdata uint16_t par_sw;               /* line at which a probe slows down */
+static __xdata uint32_t par_t;                /* that time after the output VSYNC, 1/64 uframe */
+static __xdata uint8_t  par_due;              /* the last line of this frame: 1 = to be read, 2 = when 0xF1AC changes */
+static __xdata uint8_t  par_frm;              /* 0xF1AC before that */
 static __xdata uint8_t  par_gap;              /* output frames since the last probe started */
 __xdata uint8_t  par_dbg_hints = 0u;          /* repeated frames that led to a probe (wrap-around) */
 __xdata uint8_t  par_dbg_ival = 0u;           /* frames between probes now */
@@ -1056,6 +1105,9 @@ static __xdata uint8_t  par_rep;              /* 1 = a frame was repeated */
 static __xdata uint8_t  par_hold;             /* frames until a hint counts again */
 static __xdata uint8_t  par_hold_len;         /* the last par_hold */
 static __xdata uint8_t  par_need;             /* par_dbg_need or par_dbg_hneed */
+static __xdata uint8_t  rd_state = 0u;        /* 1 = N running, 2 = N + 1 will be kept out, 3 = fast;
+                                               * probe frame: 4 = not slowed down yet, 5 = slow */
+static __xdata uint32_t gl_t_out;             /* time of the last output VSYNC */
 static __bit par_trip;  /* the comparison is a probe result, not just two frames */
 static __xdata uint16_t par_last;             /* last SAD of two output frames in a row (motion) */
 static __xdata uint16_t par_slide;            /* lines left to slide */
@@ -1069,7 +1121,7 @@ static void par_reset(void) {
     par_cls[0] = PAR_NONE; par_cls[1] = PAR_NONE; par_cls[2] = PAR_NONE;
     par_i = 0u;
     par_cmp = PAR_N;
-    par_seq = 0u;
+    par_due = 0u;
     par_gap = 0u;
     par_soon = 1u;
     par_dbg_ival = PAR_IVAL_MIN >> 1;
@@ -1190,30 +1242,50 @@ static void par_poll(void) {
     if (par_cmp >= PAR_N) par_eval();
 }
 
-/* Output event: read the line of the frame that just ended, then take the next slot. Has to
- * run here: a probe frame ends 4 lines before VSYNC, and the new frame overwrites the line
- * ~0.6 ms after it (20 blank lines, the other half, then up to this line) */
-static void par_next_frame(uint8_t late) {
+/* Read the line of the frame in the current slot. It stays there from the end of the read until ~0.4 ms
+ * (at 240 MHz) after the next output VSYNC: 20 blank lines, the other half, then up to this line */
+static void par_grab(void) {
     uint8_t a, b;
-    if (par_cls[par_i] != PAR_NONE) {
-        if (late) {
-            par_cls[par_i] = PAR_NONE;
-            par_dbg_missed++;
+    par_due = 0u;
+    par_src = DWC3_DMA_VID_BUF1 + PAR_OFFS;
+    par_dst = (uint16_t)&par_buf[par_i][0];
+    par_sample();
+    a = (par_i == 0u) ? 2u : par_i - 1u;         /* the frame before */
+    b = (a == 0u) ? 2u : a - 1u;                 /* and the one before that */
+    par_trip = (par_cls[a] == PAR_PROBE && par_cls[b] == PAR_BASE) ? 1u : 0u;
+    if (par_cls[par_i] == PAR_BASE && (par_trip || par_cls[a] == PAR_BASE)) {
+        par_p0 = par_buf[par_i];
+        par_p1 = par_buf[a];
+        par_p2 = par_buf[par_trip ? b : a];
+        par_dbg_adj = 0u;
+        par_dbg_mot = 0u;
+        par_cmp = 0u;
+    }
+}
+
+/* Every pass until then. 0xF1AC steps at the end of a USB frame, maybe after the VSYNC of a
+ * probe: look at it again in the middle of the frame, no read takes less */
+static void par_wait(void) {
+    uint8_t f = XREG(0xF1AC);
+    if (par_due == 1u) {
+        if (gl_now - gl_t_out < (8uL << 9)) return;          /* 8 ms */
+        par_frm = f;
+        par_due = 2u;
+    } else if (f != par_frm) {
+        par_grab();
+    }
+}
+
+/* Output event: take the next slot. The line of a probe, which ends 8 lines before VSYNC, may still
+ * have to be read; the clock is still the slow one then, so there is time */
+static void par_next_frame(uint8_t late) {
+    if (par_due) {
+        if (!late && par_cls[par_i] == PAR_PROBE) {
+            par_grab();
         } else {
-            par_src = DWC3_DMA_VID_BUF1 + PAR_OFFS;
-            par_dst = (uint16_t)&par_buf[par_i][0];
-            par_sample();
-            a = (par_i == 0u) ? 2u : par_i - 1u;         /* the frame before */
-            b = (a == 0u) ? 2u : a - 1u;                 /* and the one before that */
-            par_trip = (par_cls[a] == PAR_PROBE && par_cls[b] == PAR_BASE) ? 1u : 0u;
-            if (par_cls[par_i] == PAR_BASE && (par_trip || par_cls[a] == PAR_BASE)) {
-                par_p0 = par_buf[par_i];
-                par_p1 = par_buf[a];
-                par_p2 = par_buf[par_trip ? b : a];
-                par_dbg_adj = 0u;
-                par_dbg_mot = 0u;
-                par_cmp = 0u;
-            }
+            par_cls[par_i] = PAR_NONE;
+            par_due = 0u;
+            par_dbg_missed++;
         }
     }
     par_i = (par_i >= 2u) ? 0u : par_i + 1u;
@@ -1233,8 +1305,8 @@ static void par_next_frame(uint8_t late) {
     }
 }
 
-/* Lines to take off the next frame for a probe or slide (negative: add). start: a new probe
- * may begin. Also runs for late output events: the steps don't depend on the measured phase */
+/* Lines to take off the next frame for a slide. start: a new probe may begin. Also runs for late
+ * output events: the steps don't depend on the measured phase */
 static int16_t par_step(uint8_t start) {
     uint16_t n;
     if (par_slide) {
@@ -1250,17 +1322,13 @@ static int16_t par_step(uint8_t start) {
     /* Up to 254, not 255: it stays there while the picture is still or black, and a multiple of 5
      * (below) would keep every later probe from starting */
     if (par_gap < 254u) par_gap++;
-    if (par_seq) {
-        par_seq = 0u;
-        gl_settle = gl_dbg_settle;
-        return (int16_t)par_room;
-    }
     if (!start || par_last < (par_dbg_min >> 1)) return 0;   /* no motion */
     if (par_gap < (par_soon ? par_dbg_fast : par_dbg_ival) || par_gap % 5u == 0u) return 0;
     par_gap = 0u;
-    par_seq = 1u;
     par_dbg_probes++;
-    return -(int16_t)par_room;
+    par_cls[par_i] = PAR_PROBE;
+    rd_state = 4u;                           /* N + 1 has to be written: no freeze */
+    return 0;
 }
 
 /*
@@ -1280,6 +1348,10 @@ static int16_t par_step(uint8_t start) {
  * A host that can't take the data that fast stalls the output (383 MB/s was the most here). No
  * data is lost, but every VSYNC comes late: after a run of those the stream goes on one step slower.
  * Probe and slide frames (par_*) need N + 1 in the buffer: they are read at the base clock.
+ *
+ * With the SDRAM at 282 MHz (video_sdram_calibrate_fast) a 240 MHz read next to the write is
+ * pixel-exact, so the base clock is 240 MHz already: 19.9 ms, about what USB can take. Then only the
+ * freeze is left of the above: N + 1 can't overtake a stalled read.
  */
 __xdata uint8_t  rd_dbg_mode = 3u;            /* bit 0 = freeze N + 1, bit 1 = fast read (needs bit 0) */
 __xdata uint8_t  rd_dbg_div = 1u;             /* 0xF006 of the fast read: 1 = 240 MHz, 2 = 160 MHz */
@@ -1294,7 +1366,6 @@ __xdata uint8_t  rd_dbg_late = 0u;            /* ... still fast at their end (wr
 __xdata uint8_t  rd_dbg_forced = 0u;          /* ... not finished when the clock had to go back */
 __xdata uint8_t  rd_dbg_slow = 0u;            /* late VSYNCs after fast reads: +2 each, -1 if in time */
 #define RD_SLOW_MAX  24u                      /* then one step slower */
-static __xdata uint8_t  rd_state = 0u;        /* 1 = N running, 2 = N + 1 will be kept out, 3 = fast */
 #define RD_FREEZE_AT (4uL << 9)               /* 4 ms after the output VSYNC: well inside N */
 #define RD_THAW_AT   (2uL << 9)               /* 2 ms after the switch: N + 1 has started */
 #define RD_BACK_AT   (2uL << 9)               /* 2 ms before N + 2: the clock has to go back by then */
@@ -1341,6 +1412,7 @@ static void rd_long_line(void) {
 
 static void rd_restore(void) {
     if (rd_state == 3u) rd_base_clock();     /* before the writer may run again */
+    if (rd_state == 5u) XREG(0xF006) = cur_f006;
     if (rd_state >= 2u) REG_FRC_MODE &= (uint8_t)~0x08u;
     rd_state = 0u;
 }
@@ -1392,6 +1464,22 @@ static void rd_vt_fast(uint16_t gain) {
 /* Every pass while rd_state is set */
 static void rd_poll(void) {
     rd_t = gl_now;
+    if (rd_state >= 4u) {
+        if (rd_state == 5u) return;
+        rd_t -= gl_t_out;
+        rd_t -= par_t;
+        if (rd_t & 0x80000000uL) return;
+        rd_state = 0u;
+        if (rd_t > 128uL) {                  /* > 0.25 ms late (a long main loop pass): no probe */
+            par_cls[par_i] = PAR_NONE;
+            par_due = 0u;
+            return;
+        }
+        XREG(0xF006) = (uint8_t)(cur_f006 << 1) | 1u;        /* half the clock */
+        gl_arm(cur_out_h + 28u);
+        rd_state = 5u;
+        return;
+    }
     if (rd_state == 1u) {
         rd_t -= rd_t0;
         if (rd_t < RD_FREEZE_AT) return;
@@ -1400,6 +1488,7 @@ static void rd_poll(void) {
          * at an input VSYNC, and rd_t1 is only known to ~0.25 ms) */
         if ((int32_t)(rd_t1 - gl_now) <= RD_LATCH) {
             rd_restore();
+            par_cls[par_i] = PAR_NONE;       /* may end with N + 1 */
             return;
         }
         REG_FRC_MODE |= 0x08u;
@@ -1468,7 +1557,8 @@ static void rd_poll(void) {
 
 /* After each measured output VSYNC, late by l lines: see the host that can't keep up above */
 static void rd_check(int16_t l) {
-    if (!rd_fast) return;
+    if (cur_f006 == 1u) l >>= 1;             /* shorter lines */
+    else if (!rd_fast) return;
     if (l <= 12) {                           /* 0.26 ms; one time step is 6 lines */
         if (rd_dbg_slow) rd_dbg_slow--;
         return;
@@ -1476,6 +1566,13 @@ static void rd_check(int16_t l) {
     rd_dbg_slow += 2u;
     if (rd_dbg_slow < RD_SLOW_MAX) return;
     rd_dbg_slow = 0u;
+    if (cur_f006 == 1u) {
+        big_slow = 1u;
+        rd_dbg_now = 2u;                     /* nor a faster second part */
+        video_big_calc();
+        low_next = 0x80u | frc_low_latency;  /* new timing at the next VSYNC */
+        return;
+    }
     rd_dbg_now++;
 }
 #pragma restore
@@ -1486,7 +1583,7 @@ static void rd_check(int16_t l) {
  * enough to place the switch, which only needs the input VSYNC. Not if this is a probe or
  * slide frame, or so late that it could be one */
 static void rd_start_late(void) {
-    if (!rd_dbg_ok || par_seq || par_slide || gl_dbg_state != 2u) return;
+    if (!rd_dbg_ok || par_slide || gl_dbg_state != 2u) return;
     gl_e = (int32_t)gl_now;
     gl_e -= (int32_t)gl_t_in;
     if ((uint32_t)gl_e > (gl_p << 5)) return;
@@ -1498,44 +1595,66 @@ static void rd_start_late(void) {
 }
 #pragma restore
 
+/* P: 24 MHz ticks / 3000 = uframes, x 64. Line: htot x (div + 1) / 480 MHz, same units */
+static uint32_t gl_out_lines(uint16_t n) {
+    return (uint32_t)n * cur_htot * (uint16_t)((cur_f006 + 1u) << 1) / 1875uL;
+}
+
+static void gl_period(void) {
+    gl_p = (match_tin << 3) / 375uL;
+    gl_line = (uint16_t)gl_out_lines(1u);
+    if (gl_line == 0u) gl_line = 1u;
+}
+
 #pragma save
 #pragma nogcse /* needs too much internal RAM with it, see Makefile */
-static void gl_on_output(void) {
-    int16_t corr = 0;
-    /* P: 24 MHz ticks / 3000 = uframes, x 64. Line: htot x (div + 1) / 480 MHz, same units */
-    gl_p = (match_tin << 3) / 375uL;
-    gl_line = (uint16_t)(((uint32_t)cur_htot * ((uint32_t)cur_f006 + 1uL) * 2uL) / 1875uL);
-    if (gl_line == 0u) gl_line = 1u;
+/* One input line x n, 1/64 uframe: pixel clock = gl_raw x 375/64 kHz; 32768/375 ~ 437/5. (/ 4 and x 4:
+ * 2160 lines of 5500 pixels (4K24) x 437 is more than 32 bits) */
+static uint32_t gl_in_lines(uint16_t n) {
+    return ((((uint32_t)n * hdmirx_get_input_htot()) >> 2) * 437uL / gl_raw << 2) / 5uL;
+}
+
+/* What gl_on_output() needs of the input and output timing. ~10 slow divisions (~2 ms), so not at the output
+ * VSYNC but late in a frame, every 64 frames and after a change (gl_due): the DWC3 event buffer overflows after
+ * ~5 ms without usb_hid_poll() in a fast read */
+static void gl_big_setup(void) {
+    uint16_t iw, ih;
+    usb_hid_drain();
+    gl_period();
     /* An input slower to write the frame than the output reads it (1440p30: 32.6 vs 31.6 ms)
      * needs the read to start later, else it overtakes the write. Twice the difference: with
      * 1x (0.81 ms at 1440p30 CVT-RB) the tear edge was only ~0.5 ms below the target, while
-     * targets up to half a period later were all clean (300 frames each).
-     * Write: h x htot / pixel clock (raw x 375/64 kHz); 32768/375 ~ 437/5 */
+     * targets up to half a period later were all clean (300 frames each). */
     gl_dbg_slow = 0u;
     par_dbg_ok = 0u;
     rd_dbg_ok = 0u;
     par_room = cur_vtot - cur_out_h - 24u;
-    {
-        uint16_t iw, ih;
-        uint16_t raw = hdmirx_get_pixclk_raw();
-        if (raw && hdmirx_get_input_size(&iw, &ih)) {
-            gl_e = (int32_t)((uint32_t)ih * hdmirx_get_input_htot() * 437uL / raw / 5uL)
-                 - (int32_t)((uint32_t)cur_out_h * cur_htot * ((uint32_t)cur_f006 + 1uL) * 2uL / 1875uL);
-            if (gl_e > 0 && gl_e < (int32_t)(gl_p >> 2)) gl_dbg_slow = (uint16_t)(gl_e << 1);
-            /* Output phase (from the target) from which the last line shows input frame N + 1:
-             * P + (write time - read time). Positive = N is complete before the read ends */
-            gl_e += (int32_t)gl_p - (int32_t)((gl_p * gl_dbg_target) >> 8);
-            if (frc_low_latency && match_n >= 2u && usb_hid_is_superspeed()
-                && ih == cur_out_h && cur_out_w == 2560u && gl_e > (int32_t)(gl_p >> 6)) {
-                rd_dbg_ok = rd_dbg_mode;
-                /* Probing needs it before the probe phase too, 4/256 P clear of both (1440p60:
-                 * 1.27 ms, with 0.52 and 1.7 ms). Not at 1440p50: 7.9 ms, and every probe
-                 * would move a frame by that much (gl_p: 17.6 ms) */
-                if (par_dbg_on && match_n == 2u && !cur_is_mjpeg && gl_p < 9000uL
-                    && gl_e + (int32_t)(gl_p >> 6) < (int32_t)((uint32_t)par_room * gl_line)) par_dbg_ok = 1u;
-            }
-        }
+    gl_goal = (uint16_t)((gl_p * gl_dbg_target) >> 8);
+    gl_raw = hdmirx_get_pixclk_raw();
+    if (!gl_raw || !hdmirx_get_input_size(&iw, &ih)) return;
+    gl_e = (int32_t)gl_in_lines(ih);
+    gl_e -= (int32_t)gl_out_lines(cur_out_h);
+    if (gl_e > 0 && gl_e < (int32_t)(gl_p >> 2)) gl_dbg_slow = (uint16_t)(gl_e << 1);
+    /* Output phase (from the target) from which the last line shows input frame N + 1:
+     * P + (write time - read time). Positive = N is complete before the read ends */
+    gl_e += (int32_t)gl_p - (int32_t)gl_goal;
+    gl_goal += gl_dbg_slow;
+    if (frc_low_latency && match_n >= 2u && usb_hid_is_superspeed()
+        && ih == cur_out_h && cur_out_w == 2560u && gl_e > (int32_t)(gl_p >> 6)) {
+        rd_dbg_ok = rd_dbg_mode;
+        /* Lines x at the base clock and the others at half of it give the output period
+         * + PAR_LATE. ~60 Hz inputs only (gl_p: 17.6 ms) */
+        par_sw = (cur_out_h + 28u) * 2u - cur_vtot - PAR_LATE / gl_line;
+        if (par_dbg_on && match_n == 2u && !cur_is_mjpeg && gl_p < 9000uL
+            && par_sw < cur_out_h) par_dbg_ok = 1u;
+        par_t = gl_out_lines(par_sw);
     }
+}
+
+static void gl_on_output(void) {
+    int16_t corr = 0;
+    uint8_t big = gl_dbg_big;
+    if (cur_f006 == 1u) big <<= 1;           /* shorter lines */
     if (gl_dbg_state == 2u) {
         gl_e = (int32_t)(gl_now - gl_t_in);
         if (gl_p == 0uL || (uint32_t)gl_e > (gl_p << 5)) {
@@ -1543,27 +1662,27 @@ static void gl_on_output(void) {
         } else {
             while ((uint32_t)gl_e >= gl_p) gl_e -= (int32_t)gl_p;
             rd_mark();
-            gl_e -= (int32_t)((gl_p * gl_dbg_target) >> 8) + (int32_t)gl_dbg_slow;
+            gl_e -= (int32_t)gl_goal;
             if (gl_e > (int32_t)(gl_p >> 1)) gl_e -= (int32_t)gl_p;
             else if (gl_e < -(int32_t)(gl_p >> 1)) gl_e += (int32_t)gl_p;
             gl_dbg_err = (int16_t)gl_e;
-            /* Not a probe frame (par_seq was set at the last VSYNC) or a slide. One that starts
-             * late after a stall counts too: N + 1 can't overtake it then */
-            if (rd_dbg_ok && !par_seq && !par_slide) rd_state = rd_near;
-            if (par_dbg_ok && !par_slide) {
-                /* Which frame this one ends with, from the measured phase */
-                uint16_t l = par_room * gl_line;
-                if (gl_e < (int32_t)(l >> 2) && gl_e > -(int32_t)(l >> 2)) par_cls[par_i] = PAR_BASE;
-                else if (gl_e > (int32_t)(l - (l >> 2)) && gl_e < (int32_t)(l + (l >> 2))) par_cls[par_i] = PAR_PROBE;
+            /* Not a slide. One that starts late after a stall or a probe counts too: N + 1 can't
+             * overtake it then, so it ends with N */
+            if (rd_dbg_ok && !par_slide) {
+                rd_state = rd_near;
+                if (par_dbg_ok && rd_near) {
+                    par_cls[par_i] = PAR_BASE;
+                    par_due = 1u;
+                }
             }
             corr = (int16_t)(gl_e / (int32_t)gl_line);              /* error in lines */
             rd_check(corr);
-            if (par_seq || par_slide) {
+            if (par_slide) {
                 corr = 0;                    /* open loop: the steps are exact */
             } else if (gl_settle) {
                 gl_settle--;
                 corr = 0;
-            } else if (corr > (int16_t)gl_dbg_big || corr < -(int16_t)gl_dbg_big) {
+            } else if (corr > (int16_t)big || corr < -(int16_t)big) {
                 if (!gl_big_ok && !(gl_big && gl_new_in)) {
                     /* Only act on a second big error in a row (but on the first reading after
                      * a start): one late reading (a long main loop pass) made a whole-error
@@ -1609,7 +1728,7 @@ static void gl_on_output(void) {
             gl_dbg_log_i = (gl_dbg_log_i + 1u) & 31u;
         }
     }
-    if (par_seq || par_slide)
+    if (par_slide)
         corr = par_step(0u);
     else if (par_dbg_ok && gl_dbg_state == 2u)
         corr += par_step((!gl_settle && !gl_big && par_cls[par_i] == PAR_BASE) ? 1u : 0u);
@@ -1620,11 +1739,101 @@ static void gl_on_output(void) {
 }
 #pragma restore
 
+/*
+ * Genlock up to 1080p. The output runs at exactly the input rate there (or a fraction of it), but in
+ * the phase it happened to start in, and a frame waits in the SDRAM for up to one input period:
+ * 1080p60 took 16.5..32.9 ms (low) or 32.7..48.9 ms (tearfree) from the source's scanout to the
+ * complete UVC frame, different at every stream start, and with one buffer the tear could stand anywhere.
+ * Locked just behind the input it is always the shortest of these. One target serves both settings:
+ *   - low: the read of a line follows its write;
+ *   - tearfree: the last input frame has just been completed, and the FRC switched to it.
+ * Output VSYNC after the input VSYNC (gl_dbg_tgt) = input blanking (all of it: how much is before VSYNC
+ * isn't known, so a few lines are lost) - output blanking in front of the picture + a margin, and if
+ * the picture is read faster than it is written (letterbox, reduced blanking), later by the difference.
+ * Every phase from there to one input period later is free of tears, so unlike above nothing needs
+ * a jump: only the first correction after a start lengthens one frame by up to a period, later ones are
+ * a few lines per frame.
+ */
+__xdata uint8_t  gl_dbg_margin = 50u;     /* 1/64 uframe (0.1 ms), + 4 input lines */
+__xdata int16_t  gl_dbg_tgt = 0;          /* target, 1/64 uframe */
+static __xdata uint16_t gl_iw, gl_ih;
+static __xdata uint32_t gl_t;
+
+#pragma save
+#pragma nogcse /* needs too much internal RAM with it, see Makefile */
+static void gl_small_setup(void) {
+    usb_hid_drain();                         /* ~2 ms */
+    gl_period();
+    gl_dbg_tgt = (int16_t)(gl_p >> 4);                      /* no input timing: 1 ms at 60 Hz */
+    gl_raw = hdmirx_get_pixclk_raw();
+    if (!gl_raw || !hdmirx_get_input_size(&gl_iw, &gl_ih)) return;
+    gl_iw = hdmirx_get_input_vtot();
+    if (gl_iw <= gl_ih || gl_iw - gl_ih > 255u) return;
+    /* (Small steps: internal RAM) */
+    gl_t = gl_in_lines(gl_iw - gl_ih + 4u);
+    gl_e = (int32_t)gl_t;
+    gl_e += gl_dbg_margin;
+    gl_iw = ((cur_out_h - g_disp_h) >> 1) + 20u;            /* output lines before the picture */
+    gl_t = gl_iw;
+    gl_t *= gl_line;
+    gl_e -= (int32_t)gl_t;
+    /* The picture at the output. Not gl_line: it is rounded down (1 in ~30) */
+    match_tmp = gl_out_lines(g_disp_h);
+    gl_t = gl_in_lines(gl_ih);
+    if (gl_t > match_tmp) {
+        gl_t -= match_tmp;
+        gl_e += (int32_t)gl_t;
+    }
+    gl_dbg_tgt = (int16_t)gl_e;
+}
+
+static void gl_on_output_small(void) {
+    static __xdata int16_t err, corr, p;     /* 16 bits: periods up to 64 ms */
+    if (!(gl_cnt & 63u)) gl_small_setup();
+    gl_cnt++;
+    corr = 0;
+    if (gl_dbg_state == 2u) {
+        gl_e = (int32_t)(gl_now - gl_t_in);
+        if ((uint32_t)gl_e > (gl_p << 5)) {
+            gl_dbg_state = 1u;               /* input event too old: wait for a new one */
+            gl_first = 1u;
+            gl_cnt = 0u;
+        } else {
+            while ((uint32_t)gl_e >= gl_p) gl_e -= (int32_t)gl_p;
+            p = (int16_t)gl_p;
+            err = (int16_t)gl_e - gl_dbg_tgt;
+            if (err > (p >> 1)) err -= p;
+            else if (err < -(p >> 1)) err += p;
+            gl_dbg_err = err;
+            if (gl_settle) {
+                gl_settle--;
+            } else {
+                corr = err / (int16_t)gl_line;                      /* error in lines */
+                p = (int16_t)(cur_vtot - cur_out_h - 24u);          /* most lines a frame can lose */
+                if (gl_first) {
+                    gl_first = 0u;
+                    gl_settle = gl_dbg_settle;
+                    gl_dbg_jumps++;
+                    if (corr > p) corr = (err - (int16_t)gl_p) / (int16_t)gl_line;
+                } else {
+                    corr >>= 1;
+                    if (corr > p) corr = p;
+                    if (corr < -(int16_t)gl_dbg_max) corr = -(int16_t)gl_dbg_max;
+                }
+            }
+        }
+    }
+    gl_dbg_corr = (int8_t)corr;
+    corr = (int16_t)cur_vtot - corr;
+    gl_arm((corr > 4095) ? 4095u : (uint16_t)corr);
+}
+#pragma restore
+
 /* Main loop, every pass */
 void video_genlock_poll(void) {
     uint8_t a, b, in, late;
     uint16_t gap;
-    if (!video_streaming || !vid_dbg_frc_big || !gl_dbg_on || !match_n) {
+    if (!video_streaming || !gl_dbg_on || !match_n || !(vid_dbg_frc_big || match_gl)) {
         rd_restore();
         if (low_next) video_low_apply(low_next & 1u);
         if (gl_dbg_state) {
@@ -1639,11 +1848,15 @@ void video_genlock_poll(void) {
         gl_big = 0u;
         gl_big_ok = 1u;
         gl_first = 1u;
+        gl_cnt = 0u;
         par_reset();
+        par_dbg_ok = 0u;                     /* may be left from a 2560x1440 stream */
+        rd_dbg_ok = 0u;
+        if (vid_dbg_frc_big) gl_big_setup();
         rd_restore();
         rd_fast = 0u;
         rd_dbg_slow = 0u;
-        rd_dbg_now = cur_is_mjpeg ? 2u : rd_dbg_div;
+        rd_dbg_now = (cur_is_mjpeg || big_slow) ? 2u : rd_dbg_div;
         (void)gl_avi_event();                /* forget the ones from before the stream */
         gl_t_avi = gl_now - GL_AVI_TIMEOUT - 1uL;
         gl_e0 = XREG(0xE160); gl_e1 = XREG(0xE161);
@@ -1681,19 +1894,51 @@ void video_genlock_poll(void) {
         }
     }
     if (rd_state) rd_poll();
+    if (gl_due && gl_now - gl_t_out > (25uL << 9)) {         /* 25 ms: a fast read is over */
+        gl_due = 0u;
+        gl_big_setup();
+    }
+    if (par_due) par_wait();
     if (par_dbg_ok) par_poll();
     if (!(XREG(REG_TG_LATCH_ADDR) & 0x01u)) {
         gl_dbg_out_ev++;
+        if (!vid_dbg_frc_big) {
+            if (late) {
+                gl_dbg_late_out++;
+                gl_dbg_corr = 0;
+                gl_arm(cur_vtot);
+            } else {
+                gl_on_output_small();
+            }
+            return;
+        }
         if (rd_state == 3u) rd_dbg_late++;
-        rd_restore();
-        if (low_next) video_low_apply(low_next & 1u);
+        if (rd_state != 5u) rd_restore();
+        if (low_next) {
+            /* First, and enough for one pass: serve USB before the next one */
+            rd_restore();
+            par_cls[par_i] = PAR_NONE;
+            par_due = 0u;
+            gl_t_out = gl_now;
+            video_low_apply(low_next & 1u);
+            gl_dbg_corr = 0;
+            gl_arm(cur_vtot);
+            return;
+        }
+        gl_t_out = gl_now;
+        if (!(gl_cnt & 63u)) gl_due = 1u;
+        gl_cnt++;
         par_next_frame(late);
+        if (rd_state == 5u) {
+            rd_restore();
+            gl_big_ok = 1u;                  /* PAR_LATE is no outlier: catch up at once */
+        }
         if (late) {
             gl_dbg_late_out++;
             gl_dbg_corr = 0;
             rd_start_late();
             /* nominal frame, no correction from this one */
-            gl_arm((uint16_t)((int16_t)cur_vtot - ((par_seq || par_slide) ? par_step(0u) : 0)));
+            gl_arm((uint16_t)((int16_t)cur_vtot - (par_slide ? par_step(0u) : 0)));
         } else {
             gl_on_output();
         }
@@ -1778,7 +2023,10 @@ static const __code uint8_t jpeg_qtab_q75[128] = {
     0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32
 };
 
-static __xdata uint32_t jpeg_mcu_tmp;
+/* 0xF80E..0xF81F: YUV 4:2:2 component sampling factors (Y = 2x1, Cb = 1x1, Cr = 1x1) */
+static const __code uint8_t jpeg_sampling[18] = {
+    0x00, 0x01, 0x00, 0x00, 0x21, 0x10, 0x00, 0x00, 0x11, 0x07, 0x00, 0x00, 0x11, 0x07, 0x00, 0x00, 0x00, 0x01
+};
 
 static void video_mjpeg_load_qtables(void) {
     XREG(REG_JPEG_QTAB_ADDR) = 0x00u;
@@ -1790,65 +2038,57 @@ static void video_mjpeg_load_qtables(void) {
 /*
  * Program MS2130 hardware baseline YUV422 MJPEG encoder (0xF800..0xF827).
  * Width must be a multiple of 16 and height a multiple of 8 (16x8 YUV422 MCUs).
+ * Not to be interrupted.
  */
 static void video_mjpeg_configure(uint16_t width, uint16_t height) {
-    uint16_t mcu_m1;
+    uint8_t i, ea_save = EA;
 
-    jpeg_mcu_tmp = ((uint32_t)width * (uint32_t)height) >> 7;
-    mcu_m1 = (uint16_t)(jpeg_mcu_tmp - 1uL);
-
+    EA = 0;
     /* Soft-reset and release hardware JPEG encoder */
     XREG(REG_JPEG_RST) = 0x02u;
-    __asm nop __endasm; __asm nop __endasm; __asm nop __endasm; __asm nop __endasm;
-    __asm nop __endasm; __asm nop __endasm; __asm nop __endasm; __asm nop __endasm;
+    delay_loops(1);
     XREG(REG_JPEG_RST) = 0x00u;
     XREG(REG_JPEG_RST) = 0x01u;
 
     /* Halt encoder & load Q-tables while stopped */
-    XREG(REG_JPEG_CTRL + 0u) = 0x00u;
-    XREG(REG_JPEG_CTRL + 1u) = 0x00u;
-    XREG(REG_JPEG_CTRL + 2u) = 0x00u;
-    XREG(REG_JPEG_CTRL + 3u) = 0x00u;
+    XREG32(REG_JPEG_CTRL) = 0uL;
     video_mjpeg_load_qtables();
 
     /* Frame height (BE), encoder mode/flags, MCU count - 1 (BE), frame width (BE) */
-    XREG(REG_JPEG_HEIGHT_BE + 0u) = (uint8_t)(height >> 8);
-    XREG(REG_JPEG_HEIGHT_BE + 1u) = (uint8_t)(height & 0xFFu);
-    XREG(0xF806) = 0x01u;
-    XREG(0xF807) = 0xE2u;
-    XREG(0xF808) = 0x00u;
-    XREG(0xF809) = 0x00u;
-    XREG(REG_JPEG_MCU_M1_BE + 0u) = (uint8_t)(mcu_m1 >> 8);
-    XREG(REG_JPEG_MCU_M1_BE + 1u) = (uint8_t)(mcu_m1 & 0xFFu);
-    XREG(REG_JPEG_WIDTH_BE + 0u)  = (uint8_t)(width >> 8);
-    XREG(REG_JPEG_WIDTH_BE + 1u)  = (uint8_t)(width & 0xFFu);
-
-    /* YUV 4:2:2 component sampling factors (Y=2x1, Cb=1x1, Cr=1x1) */
-    XREG(0xF80E) = 0x00u; XREG(0xF80F) = 0x01u; XREG(0xF810) = 0x00u; XREG(0xF811) = 0x00u;
-    XREG(0xF812) = 0x21u; XREG(0xF813) = 0x10u; XREG(0xF814) = 0x00u; XREG(0xF815) = 0x00u;
-    XREG(0xF816) = 0x11u; XREG(0xF817) = 0x07u; XREG(0xF818) = 0x00u; XREG(0xF819) = 0x00u;
-    XREG(0xF81A) = 0x11u; XREG(0xF81B) = 0x07u; XREG(0xF81C) = 0x00u; XREG(0xF81D) = 0x00u;
-    XREG(0xF81E) = 0x00u; XREG(0xF81F) = 0x01u;
+    write_u16be(REG_JPEG_HEIGHT_BE, height);
+    XREG32(0xF806) = 0x0000E201uL;
+    write_u16be(REG_JPEG_MCU_M1_BE, (uint16_t)(((uint32_t)width * height) >> 7) - 1u);
+    write_u16be(REG_JPEG_WIDTH_BE, width);
+    for (i = 0u; i < sizeof(jpeg_sampling); i++) XREG(0xF80Eu + i) = jpeg_sampling[i];
 
     /* SOF0 frame dimensions (LE) */
     write_u16le(REG_JPEG_WIDTH_LE, width);
     write_u16le(REG_JPEG_HEIGHT_LE, height);
 
     /* Start hardware JPEG encoder */
-    XREG(REG_JPEG_CTRL + 0u) = 0x00u;
-    XREG(REG_JPEG_CTRL + 1u) = 0x00u;
-    XREG(REG_JPEG_CTRL + 2u) = 0x00u;
-    XREG(REG_JPEG_CTRL + 3u) = 0x01u;
+    XREG32(REG_JPEG_CTRL) = 0x01000000uL;
+    EA = ea_save;
 }
 
-static void video_bridge_enable(void) {
-    /* Release video-to-USB bridge soft reset & enable active YUY2/MJPEG path */
+/* Release the video-to-USB bridge from its reset and enable the YUY2 or MJPEG path */
+static void video_bridge_enable(uint8_t is_mjpeg) {
     XREG(0xF050) &= (uint8_t)~0x01;
     XREG(0xF00B) |= 0x80;
     XREG(0xF00C) |= 0x01;
+    if (is_mjpeg) {
+        XREG(0xF04C) |= 0x02;
+        video_mjpeg_configure(cur_out_w, cur_out_h);
+    }
     XREG(0xF04C) |= 0x01;
     XREG(0xF007) |= 0x03;
     XREG(0xF04D) |= 0x60;
+}
+
+/* After a stall or a pixel clock change: the current stream goes on with a clean bridge and encoder */
+static void video_bridge_restart(void) {
+    video_bridge_reset();
+    delay_loops(500);
+    video_bridge_enable(cur_is_mjpeg);
 }
 
 /*
@@ -1888,46 +2128,93 @@ static void video_frc_apply_buffers(void) {
 
 #pragma save
 #pragma nogcse /* needs too much internal RAM with it, see Makefile */
-/* The read clock of a > 1080p stream after a change of the latency setting (1440p50: 160 or 120 MHz).
- * Same htot and frame period, so only vtot has to follow, and the genlock takes the rounding. Not
- * video_update_framerate(): it takes 5 ms, and during a fast read that overflowed the DWC3 event
- * buffer (64 events, ~12 per ms), which stopped USB until the next replug */
+/* The read clock of a > 1080p stream after a change of the latency setting or for a slow USB host. Runs at
+ * the output VSYNC (video_low_apply). The frame period stays, so vtot follows from it. Not
+ * video_compute_matched_timing() or video_update_framerate(): they take several ms, and during a fast read
+ * that overflowed the DWC3 event buffer (64 events, ~12 per ms), which stopped USB until the next replug */
+static __xdata uint8_t  big_div;         /* the values for that VSYNC */
+static __xdata uint16_t big_htot, big_vtot;
+
+/* vtot for the same frame period with 0xF006 = big_div, 0 = too many lines, as in
+ * video_compute_matched_timing() (A function: internal RAM) */
+static void video_big_vtot(void) {
+    big_htot = (big_div == 1u) ? rd_dbg_htot : vid_dbg_big_htot;
+    match_den = big_div + 1u;
+    match_den *= big_htot;
+    match_tmp = match_den;
+    match_tmp >>= 1;
+    match_tmp += match_num;
+    match_tmp /= match_den;
+    big_vtot = (match_tmp > 4095uL) ? 0u : (uint16_t)match_tmp;
+}
+
+/* Before that VSYNC: the divisions. big_div = 0: nothing to change */
+static void video_big_calc(void) {
+    big_div = video_big_fast_base();
+    if (!big_div) big_div = vid_dbg_big_div;
+    if (big_div != cur_f006) {
+        match_num = cur_f006 + 1u;
+        match_num *= cur_htot;
+        match_num *= cur_vtot;
+        video_big_vtot();
+        if (!big_vtot && big_div == 1u) {
+            big_div = 2u;
+            video_big_vtot();
+        }
+        if (big_vtot && big_div != cur_f006) return;
+    }
+    big_div = 0u;
+}
+
+/* At the VSYNC, before anything else: the registers have to change in the blanking (0.28 ms at 240 MHz),
+ * later in the frame the switch made it a bad one */
 static void video_big_clock(void) {
     match_cache_w = 0u;  /* Invalidate cached timing after a live clock change */
-    if (!video_streaming) return;
-    match_f006 = video_big_fast_base() ? 2u : vid_dbg_big_div;
-    if (match_f006 == cur_f006) return;
-    /* 16 bits: 4095 lines x 4 */
-    match_v = cur_vtot * (uint8_t)(cur_f006 + 1u);
-    match_v += (uint8_t)(match_f006 + 1u) >> 1;
-    match_v /= (uint8_t)(match_f006 + 1u);
-    if (match_v > 4095u) {                           /* as in video_compute_matched_timing() */
-        match_f006 = cur_f006;
-        return;
+    if (!video_streaming || !big_div) return;
+    XREG(0xF006) = big_div;                  /* VPLL: 320 MHz for all of them */
+    if (big_htot < cur_htot) {
+        cur_htot = big_htot;
+        rd_long_line();
+    } else {
+        cur_htot = big_htot;
+        write_u16le(REG_TG_HTOT, cur_htot);
     }
-    match_vtot = match_v;
-    cur_vtot = match_v;
-    cur_f006 = match_f006;
-    video_apply_pixel_clock(cur_f006);
+    match_f006 = big_div;
+    match_htot = big_htot;
+    match_vtot = big_vtot;
+    cur_f006 = big_div;
+    cur_vtot = big_vtot;
+    big_div = 0u;
 }
 #pragma restore
 
 static void video_low_apply(uint8_t enabled) {
     low_next = 0u;
+    if (vid_dbg_frc_big) video_big_clock();
     if (!enabled && frc_low_latency) par_reset();   /* no more steps of a running slide or probe */
+    gl_cnt = 0u;
     if (!enabled) rd_dbg_ok = 0u;            /* no fast read after a late VSYNC (rd_start_late) */
     frc_low_latency = enabled;
     video_frc_apply_buffers();
     video_apply_frc_drop();
-    if (vid_dbg_frc_big) video_big_clock();
+    if (!vid_dbg_frc_big && match_n > 1u) low_retime = 1u;  /* other read speed; done by the ~10 Hz poll */
 }
 
 /* With the genlock running (> 1080p) the setting changes at the next output VSYNC, between two
  * frames: in the middle of one, the FRC would start or stop dropping input frames under the read */
 void video_set_low_latency(uint8_t enabled) {
     enabled = enabled ? 1u : 0u;
-    if (video_streaming && vid_dbg_frc_big && gl_dbg_state) low_next = 0x80u | enabled;
-    else video_low_apply(enabled);
+    if (video_streaming && vid_dbg_frc_big) {
+        uint8_t old = frc_low_latency;
+        frc_low_latency = enabled;           /* for this setting */
+        video_big_calc();
+        frc_low_latency = old;
+        if (gl_dbg_state) {
+            low_next = 0x80u | enabled;
+            return;
+        }
+    }
+    video_low_apply(enabled);
 }
 
 uint8_t video_get_low_latency(void) {
@@ -1939,10 +2226,29 @@ void video_set_first_copy(uint8_t enabled) {
     enabled = enabled ? 1u : 0u;
     if (enabled != par_dbg_on) par_reset();
     par_dbg_on = enabled;
+    if (!enabled) par_dbg_ok = 0u;           /* on: within 64 frames */
 }
 
 uint8_t video_get_first_copy(void) {
     return par_dbg_on;
+}
+
+/* SDRAM clock setting: takes effect at the next stream start. On needs a chip that passed the test, and that
+ * only runs at boot with the setting saved (video_sdram_calibrate_fast) */
+void video_set_fast_sdram(uint8_t enabled) {
+    sdram_turbo = enabled ? 1u : 0u;
+}
+
+uint8_t video_get_fast_sdram(void) {
+    return sdram_turbo;
+}
+
+/* SDRAM clock now, + 0x40 = this boot tested the chip for 282 MHz, + 0x80 = and it passed */
+uint8_t video_get_sdram_clock(void) {
+    uint8_t v = vid_dbg_pll2_fast;
+    if (sdram_dbg_win3 != 0xFFu) v |= 0x40u;
+    if (sdram_dbg_tap3 != 0xFFu) v |= 0x80u;
+    return v;
 }
 
 /*
@@ -1965,7 +2271,8 @@ __xdata uint8_t sdram_dbg_pass[4];       /* test result per tap: tap n = bit (n 
 __xdata uint8_t sdram_dbg_tap2 = 0xFFu;
 __xdata uint8_t sdram_dbg_win2 = 0u;
 __xdata uint8_t sdram_dbg_pass2[4];
-static __bit sdram_cal_fast = 0u;  /* calibrating at 210 MHz: no stock fallback */
+static __bit sdram_cal_fast = 0u;  /* calibrating above 180 MHz: no stock fallback */
+#define SDRAM_WIN3_MIN  7u               /* fewer passing taps there: not fit for it */
 
 static void sdram_tap_load(uint8_t tap) {
     XREG(0xF5C1) = (XREG(0xF5C1) & 0xE0u) | (tap & 0x1Fu);
@@ -1974,16 +2281,20 @@ static void sdram_tap_load(uint8_t tap) {
     XREG(0xF5CF) &= (uint8_t)~0x80u;
 }
 
+/* Test one tap: 1 = pass. The result is there within 0.5 ms; stock waits ~12 ms, kept at its clock */
+static uint8_t sdram_tap_test(uint8_t tap) {
+    uint8_t d;
+    sdram_tap_load(tap);
+    XREG(0xF5C0) |= 0x01u;
+    for (d = sdram_cal_fast ? 2u : 6u; d; d--) delay_loops(2000);
+    return XREG(0xF5C0) & 0x01u;
+}
+
 static void video_sdram_calibrate(void) {
     uint8_t tap, pass, lead = 0u, cur_start = 0u, cur_len = 0u, best_start = 0u, best_len = 0u;
 
     for (tap = 0u; tap < 32u; tap++) {
-        sdram_tap_load(tap);
-        XREG(0xF5C0) |= 0x01u;
-        for (uint8_t d = 0; d < 6u; d++) {
-            delay_loops(2000);
-        }
-        pass = XREG(0xF5C0) & 0x01u;
+        pass = sdram_tap_test(tap);
         if (pass) {
             sdram_dbg_pass[tap >> 3] |= (uint8_t)(1u << (tap & 7u));
             if (cur_start == 0u) lead++;           /* run that starts at tap 0 */
@@ -2022,33 +2333,56 @@ static void video_sdram_calibrate(void) {
 }
 
 /*
+ * Which tap at 210 MHz (tap2), and with the fast-sdram setting saved, is this chip fit for 282 MHz (tap3)?
+ * Without the setting the SDRAM never runs above 210 MHz, not even for the test. (A later "on" can't make up
+ * for it: with an HDMI input the test is noise.) Chips differ, so 282 MHz has to be earned: at least SDRAM_WIN3_MIN taps in a row pass there, and the middle one and two to each side of
+ * it still do at 306 MHz. On the UltraSemi stick 20 of 32 taps pass at 210 MHz, 10 at 282, 9 at 306
+ * and the last ones fail at ~335; the picture agreed with the test within one tap at 282 MHz.
  * Tap map at 210 MHz, in the state every stream runs in (gated pipeline brought back by
  * video_power_up, VPLL running, FRC set up but no HDMI input yet, so no FRC traffic). The
- * 180 MHz results stay in sdram_dbg_tap/win/pass. Blocks ~0.5 s at boot.
+ * 180 MHz results stay in sdram_dbg_tap/win/pass. Changing PLL2 with the SDRAM up but idle gives the same
+ * map as a new power-up. Blocks ~0.4 s at boot.
  */
 static void video_sdram_calibrate_fast(void) {
     uint8_t i, tap = sdram_dbg_tap, win = sdram_dbg_win;
     uint8_t p0 = sdram_dbg_pass[0], p1 = sdram_dbg_pass[1], p2 = sdram_dbg_pass[2], p3 = sdram_dbg_pass[3];
 
-    video_pll2_rate(1u);
-    video_power_up(0x02u);
     sdram_cal_fast = 1u;
-    video_sdram_calibrate();
+    if (settings_get(SETTING_FAST_SDRAM) == 1u) {
+        sdram_turbo = 1u;
+        sdram_dbg_win3 = 0u;
+        if (video_pll2_rate(SDRAM_282)) {
+            video_power_up(0x02u);
+            video_sdram_calibrate();
+            sdram_dbg_win3 = sdram_dbg_win;
+            if (sdram_dbg_win >= SDRAM_WIN3_MIN && video_pll2_rate(SDRAM_306)) {
+                sdram_dbg_tap3 = sdram_dbg_tap;
+                for (i = 0u; i < 15u; i++) { /* three times each */
+                    if (!sdram_tap_test(sdram_dbg_tap - 2u + i % 5u)) sdram_dbg_tap3 = 0xFFu;
+                }
+            }
+        }
+    }
+    if (video_pll2_rate(SDRAM_210)) {        /* else the sweep would say nothing: tap2 stays 0xFF */
+        video_power_up(0x02u);               /* unless the test did */
+        video_sdram_calibrate();
+        sdram_dbg_tap2 = sdram_dbg_tap;
+        sdram_dbg_win2 = sdram_dbg_win;
+        for (i = 0u; i < 4u; i++) sdram_dbg_pass2[i] = sdram_dbg_pass[i];
+    }
     sdram_cal_fast = 0u;
-    sdram_dbg_tap2 = sdram_dbg_tap;
-    sdram_dbg_win2 = sdram_dbg_win;
-    for (i = 0u; i < 4u; i++) sdram_dbg_pass2[i] = sdram_dbg_pass[i];
     sdram_dbg_tap = tap;
     sdram_dbg_win = win;
     sdram_dbg_pass[0] = p0; sdram_dbg_pass[1] = p1; sdram_dbg_pass[2] = p2; sdram_dbg_pass[3] = p3;
-    video_power_down_now();
-    video_pll2_rate(0u);
+    if (!vid_dbg_pwr_gated) video_power_down_now();   /* gated already: it would save 0xF003 as 0 */
+    video_pll2_rate(SDRAM_180);              /* not locked: the next stream start sees it and tries again */
 }
 
 /* After a PLL2 rate change: the read tap calibrated for that clock (the 180 MHz one if no
  * tap passed at 210 MHz) */
 static void video_sdram_tap_for_clock(void) {
     uint8_t tap = (vid_dbg_pll2_fast && sdram_dbg_tap2 != 0xFFu) ? sdram_dbg_tap2 : sdram_dbg_tap;
+    if (vid_dbg_pll2_fast == SDRAM_282) tap = sdram_dbg_tap3;
     sdram_tap_load((tap == 0xFFu) ? 0u : tap);   /* 0xFF: stock's fallback tap 0 */
 }
 
@@ -2056,63 +2390,115 @@ static void video_sdram_tap_for_clock(void) {
  * SDRAM & Frame Rate Converter (FRC) initialization. Buffer 1 placement (tear-free
  * double-buffer vs low-latency single-buffer) comes from frc_low_latency.
  */
-static void video_sdram_frc_init(void) {
+static const __code regop_t frc_reset_table[] = {
     /* 1. Set SDRAM clock divider before releasing SDRAM reset */
-    XREG(0xF00B) &= (uint8_t)~0x40;
-    XREG(0xF014)  = 0x33;
+    REG_CLR(0xF00B, 0x40),
+    REG_WR (0xF014, 0x33),
 #ifdef BOARD_MS2131
-    XREG(0xF015)  = (XREG(0xF015) & (uint8_t)~0x11) | 0x06; /* bit 4 = 0: codec audio */
+    REG_MOD(0xF015, 0x11, 0x06), /* bit 4 = 0: codec audio */
 #else
-    XREG(0xF015)  = (XREG(0xF015) & (uint8_t)~0x01) | 0x16;
+    REG_MOD(0xF015, 0x01, 0x16),
 #endif
-    XREG(0xF003) |= 0x40;
-    delay_loops(500);
-    XREG(0xF00B) |= 0x40;
-    XREG(0xF014)  = 0x23;
+    REG_SET(0xF003, 0x40),
+    REG_END
+};
 
+static const __code regop_t frc_power_table[] = {
+    REG_SET(0xF00B, 0x40),
+    REG_WR (0xF014, 0x23),
     /* 2. SDRAM controller timing */
-    XREG(0xF5EA) &= (uint8_t)~0x06;
-    XREG(0xF5E5)  = 0x51;
-    XREG(0xF508) &= (uint8_t)~0x70;
-    XREG(0xF507) |= 0x04;
-    XREG(0xF513)  = 0x30;
-    XREG(0xF510)  = 0x19;
-    XREG(0xF514) &= (uint8_t)~0x02;
+    REG_CLR(0xF5EA, 0x06),
+    REG_WR (0xF5E5, 0x51),
+    REG_CLR(0xF508, 0x70),
+    REG_SET(0xF507, 0x04),
+    REG_WR (0xF513, 0x30),
+    REG_WR (0xF510, 0x19),
+    REG_CLR(0xF514, 0x02),
+    /* 3. Power up SDRAM */
+    REG_SET(0xF5ED, 0x01),
+    REG_END
+};
 
-    /* 3. Power up SDRAM & release refresh/write inhibit */
-    XREG(0xF5ED) |= 0x01;
-    for (uint8_t d = 0; d < 20u; d++) {
-        delay_loops(2000);
-    }
-    XREG(0xF5CF) &= (uint8_t)~0x20;
+static const __code regop_t frc_map_table[] = {
+    /* 5. FRC memory map */
+    REG_WR (0xF583, 0x10),
+    REG_WR (0xF58C, 0x25),
+    REG_SET(0xF056, 0x01),
+    /* Stride = 1920/2 = 0x03C0 */
+    REG_WR (0xF597, 0xC0), REG_WR(0xF598, 0x03),
+    REG_WR (0xF599, 0xC0), REG_WR(0xF59A, 0x03),
+    /* Buffer 0: 0x000000..0x0FFFFF */
+    REG_WR (0xF591, 0x00), REG_WR(0xF592, 0x00), REG_WR(0xF593, 0x00),
+    REG_WR (0xF584, 0xFF), REG_WR(0xF585, 0xFF), REG_WR(0xF586, 0x0F),
+    REG_END
+};
+
+static const __code regop_t frc_start_table[] = {
+    /* Aux/audio buffer: 0x180000..0x1FFFFF (overlaps Buffer 1 exactly as stock does) */
+    REG_WR (0xF5A5, 0x00), REG_WR(0xF5A6, 0x00), REG_WR(0xF5A7, 0x18),
+    REG_WR (0xF5A8, 0xFF), REG_WR(0xF5A9, 0xFF), REG_WR(0xF5AA, 0x1F),
+    REG_SET(0xF581, 0x21),
+    REG_SET(0xF58B, 0x80),
+    REG_SET(0xF500, 0x01), /* Trigger SDRAM init once */
+    REG_END
+};
+
+static void video_sdram_frc_init(void) {
+    run_table(frc_reset_table);
+    delay_loops(500);
+    run_table(frc_power_table);
+    delay_loops(40000u);
+    XREG(0xF5CF) &= (uint8_t)~0x20;     /* release refresh/write inhibit */
 
     /* 4. Pick the SDRAM read-capture delay tap (stock's sweep, not the 0xF5E0 BIST) */
     video_sdram_calibrate();
 
-    /* 5. FRC memory map */
-    XREG(0xF583)  = 0x10;
-    XREG(0xF58C)  = 0x25;
-    XREG(0xF056) |= 0x01;
-
-    /* Stride = 1920/2 = 0x03C0 */
-    write_u16le(0xF597, 0x03C0u);
-    write_u16le(0xF599, 0x03C0u);
-
-    /* Buffer 0: 0x000000..0x0FFFFF */
-    XREG(0xF591) = 0x00; XREG(0xF592) = 0x00; XREG(0xF593) = 0x00;
-    XREG(0xF584) = 0xFF; XREG(0xF585) = 0xFF; XREG(0xF586) = 0x0F;
-
+    run_table(frc_map_table);
     /* Buffer 1: 0x100000..0x1FFFFF (tear-free) or aliased to Buffer 0 (low-latency) */
     video_frc_apply_buffers();
-
-    /* Aux/audio buffer: 0x180000..0x1FFFFF (overlaps Buffer 1 exactly as stock does) */
-    XREG(0xF5A5) = 0x00; XREG(0xF5A6) = 0x00; XREG(0xF5A7) = 0x18;
-    XREG(0xF5A8) = 0xFF; XREG(0xF5A9) = 0xFF; XREG(0xF5AA) = 0x1F;
-
-    XREG(0xF581) |= 0x21;
-    XREG(0xF58B) |= 0x80;
-    XREG(0xF500) |= 0x01; /* Trigger SDRAM init once */
+    run_table(frc_start_table);
 }
+
+static const __code regop_t video_init_table[] = {
+    /* 2. Enable video pipeline clocks & release soft resets (keep F00B bit 6 for SDRAM init) */
+    REG_WR (0xF003, 0xBF),
+    REG_SET(0xF004, 0x01),
+    REG_WR (0xF006, 0x02), /* Output clock divider (480/3 = 160 MHz -> 1080p60 / 720p120) */
+    REG_MOD(0xF00B, 0x40, 0xBC),
+    REG_SET(0xF00D, 0x04),
+
+    REG_WR (0xF017, 0x22),
+    REG_WR (0xF018, 0x22),
+#ifdef BOARD_MS2131 /* as its stock firmware: more pads than the MS2130 */
+    REG_WR (0xF019, 0x22),
+    REG_WR (0xF01A, 0x22),
+    REG_WR (0xF01B, 0x88),
+    REG_WR (0xF01C, 0x88),
+    REG_WR (0xF01D, 0x82),
+#else
+    REG_WR (0xF019, 0x88),
+    REG_WR (0xF01A, 0x88),
+    REG_WR (0xF01B, 0x82),
+#endif
+
+    REG_SET(0xF031, 0x01),
+    REG_SET(0xF030, 0x10),
+    REG_MOD(0xF039, 0x0E, 0x04),
+    REG_SET(0xF03A, 0x0A),
+    REG_WR (0xF03B, 0x01),
+    REG_WR (0xF03E, 0x01),
+
+    REG_WR (0xF010, 0x44),
+    REG_WR (0xF011, 0x44),
+#ifdef BOARD_MS2131
+    REG_WR (0xF012, 0x44),
+    REG_WR (0xF013, 0x04),
+#else
+    REG_WR (0xF012, 0x04),
+#endif
+    REG_SET(0xF056, 0x01),
+    REG_END
+};
 
 void video_init(void) {
     current_vpll_div = 0xFF;
@@ -2125,56 +2511,20 @@ void video_init(void) {
     frc_low_latency = 0u;
 
     /* 1. Bring up PLL2 (video/SDRAM clock) and VPLL (320 MHz for default 1080p60) */
-    video_pll2_init();
+    pll_start(0xD120u, 0x02u, 0x02u, pll2_cfg);
     REG_PLL_PWR0 |= 0x04;
     REG_PLL_PWR1 |= 0x04;
     REG_PLL_RST  &= (uint8_t)~0x04;
     video_vpll_set(2u);
 
-    /* 2. Enable video pipeline clocks & release soft resets (keep F00B bit 6 for SDRAM init) */
-    XREG(0xF003)  = 0xBF;
-    XREG(0xF004) |= 0x01;
-    XREG(0xF006)  = 0x02; /* Output clock divider (480/3 = 160 MHz -> 1080p60 / 720p120) */
-    XREG(0xF00B)  = (XREG(0xF00B) | 0xBCu) & (uint8_t)~0x40;
-    XREG(0xF00D) |= 0x04;
-
-    XREG(0xF017) = 0x22;
-    XREG(0xF018) = 0x22;
-#ifdef BOARD_MS2131 /* as its stock firmware: more pads than the MS2130 */
-    XREG(0xF019) = 0x22;
-    XREG(0xF01A) = 0x22;
-    XREG(0xF01B) = 0x88;
-    XREG(0xF01C) = 0x88;
-    XREG(0xF01D) = 0x82;
-#else
-    XREG(0xF019) = 0x88;
-    XREG(0xF01A) = 0x88;
-    XREG(0xF01B) = 0x82;
-#endif
-
-    XREG(0xF031) |= 0x01;
-    XREG(0xF030) |= 0x10;
-    XREG(0xF039)  = (XREG(0xF039) & (uint8_t)~0x0E) | 0x04;
-    XREG(0xF03A) |= 0x0A;
-    XREG(0xF03B)  = 0x01;
-    XREG(0xF03E)  = 0x01;
-
-    XREG(0xF010) = 0x44;
-    XREG(0xF011) = 0x44;
-#ifdef BOARD_MS2131
-    XREG(0xF012) = 0x44;
-    XREG(0xF013) = 0x04;
-#else
-    XREG(0xF012) = 0x04;
-#endif
-    XREG(0xF056) |= 0x01;
+    run_table(video_init_table);
 
     /* 3. Initialize SDRAM & FRC (tear-free double-buffer until a host selects low-latency) */
     video_sdram_frc_init();
 
     /* 4. Pre-load JPEG Q-tables, enable video-to-USB bridge (YUY2 default) & pre-configure 1080p60 */
     XREG(0xF04C) &= (uint8_t)~0x02;
-    video_bridge_enable();
+    video_bridge_enable(0u);
     video_mjpeg_load_qtables();
     video_timing_configure(1920u, 1080u, 0u);
 
@@ -2295,6 +2645,11 @@ void video_watchdog_poll(void) {
         return;
     }
     if (wd_ticks != 0xFFu) wd_ticks++;
+    if (low_retime) {
+        low_retime = 0u;
+        video_update_framerate();
+        if (!video_streaming) return;
+    }
     if (wd_f12a_pulse) {
         wd_f12a_pulse = 0u;
         wd_stall_cnt = 0u;
@@ -2331,20 +2686,7 @@ void video_watchdog_poll(void) {
             for (i = 0u; i < 24u; i++) wd_dbg_snap[10u + i] = XREG(0xF120u + i);
             wd_dbg_snap_n = 1u;
         }
-        video_bridge_reset();
-        delay_loops(500);
-        XREG(0xF050) &= (uint8_t)~0x01;
-        XREG(0xF00B) |= 0x80;
-        XREG(0xF00C) |= 0x01;
-        if (cur_is_mjpeg) {
-            uint8_t ea_save = EA;
-            EA = 0;
-            video_mjpeg_configure(cur_out_w, cur_out_h);
-            EA = ea_save;
-        }
-        XREG(0xF04C) |= 0x01;
-        XREG(0xF007) |= 0x03;
-        XREG(0xF04D) |= 0x60;
+        video_bridge_restart();
     }
     /* Clear while the genlock runs: a VSYNC it hasn't seen yet. Arming here would lose that
      * event, and the frame would repeat the last vtot (e.g. a shortened one) */
@@ -2385,10 +2727,10 @@ static __xdata uint16_t pkt_fill1;
 __xdata uint8_t vid_dbg_start_trb = 0u;      /* DWC3 start TRB chosen by the last video_stream_start */
 __xdata uint8_t vid_dbg_start_cnt[2] = {0u, 0u}; /* starts at TRB0 / TRB1 (wrap-around) */
 
-void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval_100ns, uint8_t is_mjpeg) {
+uint8_t video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval_100ns, uint8_t is_mjpeg) {
     uint8_t is_120hz = (!is_mjpeg && width == 1280u && height == 720u
                         && frame_interval_100ns <= 100000uL) ? 1u : 0u;
-    uint8_t fast, gated;
+    uint8_t gated;
     cur_ival = frame_interval_100ns ? frame_interval_100ns : 166666uL;
     video_pkt_flush_end();
     video_aborted = 0u;
@@ -2399,13 +2741,24 @@ void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval
 
     /* 0. Pre-compute frame-rate matched timing (pure computation; gives cur_f006 for
      *    video_power_up, which also relocks the VPLL), halt packetizer & JPEG, hold bridge in reset */
+    video_want_fast(width);
+    big_slow = 0u;
     video_compute_matched_timing(width, height, is_120hz);
-    fast = video_want_fast(width);
     gated = vid_dbg_pwr_gated;
-    if (fast != vid_dbg_pll2_fast) {
+    if (sd_level != vid_dbg_pll2_fast || !(XREG(0xD12B) & 0x01u)) {
         /* SDRAM clock change: only with the SDRAM powered down (as boot calibrated it) */
         if (!gated) video_power_down_now();
-        video_pll2_rate(fast);
+        if (!video_pll2_rate(sd_level) && sd_level == SDRAM_282) {
+            sdram_dbg_tap3 = 0xFFu;          /* not fit after all: 210 MHz until the next boot */
+            video_want_fast(width);
+            video_pll2_rate(sd_level);
+            video_compute_matched_timing(width, height, is_120hz);
+        }
+        if (vid_dbg_pll2_fast != sd_level) { /* not locked: leave the SDRAM off and start no DMA */
+            video_streaming = 0u;            /* still set when a running stream is started again */
+            video_stream_stop();
+            return 0u;
+        }
         gated = 1u;
     }
     video_power_up(match_f006);
@@ -2423,40 +2776,23 @@ void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval
 
     /* 1. Apply frame-rate matched VPLL/pixel clock (0xF006) & Timing Gen */
     video_timing_configure(width, height, is_120hz);
-    if (video_aborted) return;
+    if (video_aborted) return 1u;
 
     /* 2. Release bridge reset, select MJPEG vs YUY2 mode (0xF04C bit 1), init JPEG if
      *    needed, and enable bridge output right at VBLANK BEFORE arming 0xF120 + DWC3
      *    (matches stock 0x4555 so DWC3 TRB0 and 0xF120 BUF0 always start in phase). */
-    XREG(0xF050) &= (uint8_t)~0x01;
-    XREG(0xF00B) |= 0x80;
-    XREG(0xF00C) |= 0x01;
-    if (is_mjpeg) {
-        uint8_t ea_save = EA;
-        XREG(0xF04C) |= 0x02;
-        EA = 0;
-        video_mjpeg_configure(width, height);
-        EA = ea_save;
-    }
-    XREG(0xF04C) |= 0x01;
-    XREG(0xF007) |= 0x03;
-    XREG(0xF04D) |= 0x60;
+    video_bridge_enable(is_mjpeg);
 
     /* 3. Configure Hardware Video Packetizer (0xF10C..0xF12F) while stopped (0xF120=0x80) */
-    XREG(REG_PKT_EVT_BASE_L)  = (uint8_t)(DWC3_DMA_EVT_BUF & 0xFFu);
-    XREG(REG_PKT_EVT_BASE_H)  = (uint8_t)(DWC3_DMA_EVT_BUF >> 8);
+    write_u16le(REG_PKT_EVT_BASE_L, DWC3_DMA_EVT_BUF);
     XREG(REG_VID_PKT_CTRL)    = VID_PKT_STOP;
 
-    XREG(REG_VID_PKT_BASE_L)  = (uint8_t)(DWC3_DMA_VID_BUF0 & 0xFFu);
-    XREG(REG_VID_PKT_BASE_H)  = (uint8_t)(DWC3_DMA_VID_BUF0 >> 8);
+    write_u16le(REG_VID_PKT_BASE_L, DWC3_DMA_VID_BUF0);
     /* Ping-pong halves = one UVC payload each: 2 x 30 KB at SuperSpeed, 2 x 15 KB at
      * High-Speed (as stock), so a payload fits one 512 B-packet uvcvideo URB (see uvc.h) */
-    XREG(REG_VID_PKT_TOTAL_L) = 0x00;
-    XREG(REG_VID_PKT_TOTAL_H) = usb_hid_is_superspeed() ? 0xF0u : 0x78u;
-    XREG(REG_VID_PKT_HALF_L)  = 0x00;
-    XREG(REG_VID_PKT_HALF_H)  = usb_hid_is_superspeed() ? 0x78u : 0x3Cu;
-    XREG(REG_VID_PKT_TRB_L)   = (uint8_t)(DWC3_DMA_BULK_TRB & 0xFFu);
-    XREG(REG_VID_PKT_TRB_H)   = (uint8_t)(DWC3_DMA_BULK_TRB >> 8);
+    write_u16le(REG_VID_PKT_TOTAL_L, uvc_max_payload() << 1);
+    write_u16le(REG_VID_PKT_HALF_L, uvc_max_payload());
+    write_u16le(REG_VID_PKT_TRB_L, DWC3_DMA_BULK_TRB);
     XREG(REG_VID_PKT_MODE)    = 0x00;
 
     /* 4. Stamp 12-byte UVC headers & arm circular 3-TRB ring, then start 0xF120 + DWC3 */
@@ -2481,14 +2817,15 @@ void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval
      *    "holding a tail": the packetizer fills BUF0 next. Reading it as one started DWC3 on
      *    TRB1, and every following lower-rate stream began with a 4-byte error frame
      *    and a VSYNC-stall bridge reset (10/10 for @15 -> @8 at High-Speed). */
-    pkt_fill0 = (uint16_t)XREG(0xF134) | ((uint16_t)XREG(0xF135) << 8);
-    pkt_fill1 = (uint16_t)XREG(0xF136) | ((uint16_t)XREG(0xF137) << 8);
+    pkt_fill0 = XREG16(0xF134);
+    pkt_fill1 = XREG16(0xF136);
     vid_dbg_start_trb = (pkt_fill1 == 0x000Cu && pkt_fill0 > 0x000Cu) ? 1u : 0u;
     vid_dbg_start_cnt[vid_dbg_start_trb]++;
 
     video_streaming = 1u;
     XREG(REG_VID_PKT_CTRL) = VID_PKT_RUN;
-    dwc3_ep_bulk_in_kick_hw_ring(DWC3_EP_BULK_IN_NUM, vid_dbg_start_trb);
+    dwc3_ep_bulk_in_kick_hw_ring(vid_dbg_start_trb);
+    return 1u;
 }
 
 void video_stream_stop(void) {
@@ -2504,7 +2841,7 @@ void video_stream_stop(void) {
     XREG(REG_JPEG_RST)       = 0x02u;
     XREG(0xF04C) &= (uint8_t)~0x02u;
     video_bridge_reset(); /* Flush video-to-USB bridge FIFO */
-    dwc3_ep_bulk_in_stop(DWC3_EP_BULK_IN_NUM);
+    dwc3_ep_bulk_in_stop();
     if (was_live) video_pkt_flush_begin(); /* EP 7 is ending: nothing reaches the host */
     else          video_idle_power_down(); /* the flush tick gates it after a live stop */
 }
@@ -2526,10 +2863,10 @@ static uint32_t jpeg_read_frame_size(void) {
     uint8_t tries = 3u;
     /* The encoder updates the 3 bytes once per frame; re-read to avoid a torn value */
     do {
-        a = (uint32_t)XREG(REG_JPEG_FRAME_SIZE) | ((uint32_t)XREG(REG_JPEG_FRAME_SIZE + 1u) << 8)
-          | ((uint32_t)XREG(REG_JPEG_FRAME_SIZE + 2u) << 16);
-        b = (uint32_t)XREG(REG_JPEG_FRAME_SIZE) | ((uint32_t)XREG(REG_JPEG_FRAME_SIZE + 1u) << 8)
-          | ((uint32_t)XREG(REG_JPEG_FRAME_SIZE + 2u) << 16);
+        a = XREG16(REG_JPEG_FRAME_SIZE);
+        a |= (uint32_t)XREG(REG_JPEG_FRAME_SIZE + 2u) << 16;
+        b = XREG16(REG_JPEG_FRAME_SIZE);
+        b |= (uint32_t)XREG(REG_JPEG_FRAME_SIZE + 2u) << 16;
     } while (a != b && --tries);
     return b;
 }
@@ -2571,6 +2908,7 @@ uint8_t video_check_input(uint16_t out_w, uint16_t out_h, uint32_t frame_interva
     }
     /* cur_ival is the committed interval whenever video is live, so this doesn't disturb it */
     cur_ival = frame_interval_100ns ? frame_interval_100ns : 166666uL;
+    if (!video_streaming) video_want_fast(out_w);
     video_compute_matched_timing(out_w, out_h, is_120hz);
     return video_calc_geometry(out_w, out_h);
 }

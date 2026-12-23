@@ -11,6 +11,7 @@
 static uint8_t regs[0x10000];
 static uint8_t *simreg(unsigned addr);
 #define XREG(addr) (*simreg(addr))
+#define XREG16(addr) (*(uint16_t *)(void *)simreg(addr))
 #define __sfr extern unsigned char
 #define __sbit extern unsigned char
 #define __at(x)
@@ -50,6 +51,7 @@ void dwc_hdmi_mod32(uint16_t a, uint32_t mask, uint32_t v) {
     fifo_reset = (int)v;
 }
 void usb_hid_poll(void) {}
+void delay_ms_approx(uint8_t ms) { (void)ms; }
 uint8_t usb_hid_audio_alt(void) { return alt; }
 static uint32_t uframes;
 uint32_t dwc3_reg_read(uint16_t a) { (void)a; return (uframes++ & 0x3FFF) << 3; }
@@ -61,8 +63,8 @@ void dwc3_mem_write32(uint16_t a, uint32_t v) {
     CHECK(v == 0); if (a < lo) lo = a; if (a + 3u > hi) hi = a + 3u; }
 void dwc3_ep_cmd0(uint8_t ep, uint8_t cmd) { CHECK(ep == 5 && cmd == DWC3_DEPCMD_CLEARSTALL && !ending); clearstalls++; }
 void dwc3_ep_isoch_in_prepare_hw_ring(void) { CHECK(regs[0xF700] == 0); ring++; }
-void dwc3_ep_isoch_in_kick_hw_ring(uint8_t ep, uint16_t uf) { (void)uf; CHECK(ep == 2 && regs[0xF700] == 5); kicks++; active = 1; }
-void dwc3_ep_isoch_in_stop(uint8_t ep) { CHECK(ep == 2 && regs[0xF700] == 0); if (active) { stops++; ending = 1; } active = 0; }
+void dwc3_ep_isoch_in_kick_hw_ring(uint16_t uf) { (void)uf; CHECK(regs[0xF700] == 5); kicks++; active = 1; }
+void dwc3_ep_isoch_in_stop(void) { CHECK(regs[0xF700] == 0); if (active) { stops++; ending = 1; } active = 0; }
 uint8_t dwc3_ep_isoch_in_is_active(void) { return (uint8_t)active; }
 uint8_t dwc3_ep_isoch_in_is_ending(void) { return (uint8_t)ending; }
 void dwc3_ep_isoch_in_force_end_done(void) { ending = 0; }

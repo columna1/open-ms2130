@@ -22,7 +22,8 @@ void    nosig_stream_start(uint16_t width, uint16_t height, uint8_t is_mjpeg, ui
 void    nosig_poll(void);
 void    nosig_stream_stop(void);
 /* End the CPU-drawn stream at the next frame boundary: nosig_on_xfer_complete() then returns 1
- * and the caller starts live video, or restarts the screen (e.g. with a new message). */
+ * and the caller starts live video, or restarts the screen (e.g. with a new message). In MJPEG
+ * one plain reset frame (DRI 0, see nosig.c) goes out first, so that is a frame later. */
 void    nosig_request_hdmi_handover(void);
 
 /* Screen text, applied at the next nosig_stream_start() (re-renders DWC3 SRAM if changed) */

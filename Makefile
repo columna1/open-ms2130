@@ -23,7 +23,7 @@ endif
 CFLAGS = -mmcs51 --model-large --opt-code-size --std-c99 -Isrc -I$(B) $(BOARD_FLAGS)
 LDFLAGS = -mmcs51 --model-large --code-loc 0x0000 --code-size 0xFC00 --xram-loc 0x1000 --xram-size 0x1000
 
-SRCS = src/main.c src/spi_flash.c src/dwc3.c src/uvc.c src/video.c src/audio.c src/nosig.c src/hdmirx.c src/settings.c src/edid.c src/usb_hid.c
+SRCS = src/main.c src/hw.c src/spi_flash.c src/dwc3.c src/uvc.c src/video.c src/audio.c src/nosig.c src/hdmirx.c src/settings.c src/edid.c src/usb_hid.c
 ifeq ($(BOARD),ms2131)
 SRCS += src/hdmitx.c src/codec.c
 endif
@@ -38,19 +38,21 @@ endif
 NOOPT_dwc3      = --noinvariant --nogcse
 NOOPT_edid      = --noinvariant
 NOOPT_flash_update = --noinvariant --nogcse
+NOOPT_hw        = --nogcse
 NOOPT_nosig     = --noinvariant
 NOOPT_spi_flash = --noinvariant
 NOOPT_uvc       = --noinvariant --noinduction
 
 # Functions that run on every main-loop pass while streaming (or every frame, or at 10 Hz) and the register
 # accessors they call: tools/outline.py leaves their code inline, so the passes stay as short as before (the
-# 2560x1440 genlock needs passes under 250 us; see the script).
-OUTLINE_KEEP = aclk_t0_isr video_genlock_poll gl_time gl_avi_event gl_on_output gl_arm par_poll par_sample par_eval par_next_frame par_step rd_poll rd_setup rd_inv rd_check rd_base_clock rd_long_line rd_restore rd_mark rd_start_late rd_vt_fast \
+# 2560x1440 genlock needs passes under 250 us; see the script). Not listed: gl_on_output and the other parts of the
+# genlock that only run once per output frame; with the flash nearly full (MS2131) their size counts more.
+OUTLINE_KEEP = aclk_t0_isr video_genlock_poll gl_time gl_avi_event gl_arm par_poll par_sample par_wait rd_poll rd_base_clock rd_long_line rd_restore \
             video_watchdog_poll video_stats_poll \
             hdmirx_poll hdmirx_poll_framerate hdmirx_get_frame_ticks audio_watchdog_poll audio_poll_rate \
             usb_hid_poll handle_dwc3_event uvc_poll nosig_poll uvc_stream_on_xfer_complete \
-            dwc3_reg_read dwc3_reg_write dwc3_mem_read32 dwc3_mem_write32 \
-            dwc_hdmi_read32 dwc_hdmi_write32 dwc_hdmi_mod32 xdata_read xdata_write \
+            dwc3_uframe dwc3_reg_read dwc3_reg_write dwc3_mem_read32 dwc3_mem_write32 \
+            dwc_hdmi_read32 dwc_hdmi_write32 dwc_hdmi_mod32 \
             hdmirx_get_input_size hdmirx_get_pixclk_raw hdmirx_dc_to_px hdmirx_clk_band hdmirx_clk_moved \
             hdmirx_hpd_poll hdmirx_read_frame_ticks u32_abs_diff write_u16le \
             video_pkt_progress jpeg_read_frame_size hdmitx_poll hdmitx_has_monitor
@@ -68,7 +70,7 @@ $(B)/fw_version.h: FORCE | $(B)
 $(B)/usb_hid.rel: $(B)/fw_version.h
 
 .DELETE_ON_ERROR:
-$(B)/%.rel: src/%.c Makefile tools/outline.py src/ms2130_regs.h src/spi_flash.h src/dwc3.h src/uvc.h src/video.h src/audio.h src/nosig.h src/hdmirx.h src/settings.h src/edid.h src/usb_hid.h src/hdmitx.h src/codec.h src/flash_update.h | $(B)
+$(B)/%.rel: src/%.c Makefile tools/outline.py $(wildcard src/*.h) | $(B)
 	$(SDCC) $(CFLAGS) $(NOOPT_$*) -S $< -o $(B)/$*.asm
 	$(SDAS) -plosgffw $@ $(B)/$*.asm
 	$(PYTHON) tools/outline.py $(B)/$*.asm --keep "$(OUTLINE_KEEP)"
@@ -136,25 +138,29 @@ ctl-win-test: tests/ctl_win_test.c tools/open_ms2130_ctl.c | $(B)
 
 # Host-side test of the HDMI OUT hot-plug / EDID code with simulated registers
 TEST_CC = $(CC) -O1 -g -Wall -Wextra -fsanitize=undefined -fsanitize-trap=all -D_FORTIFY_SOURCE=2 -D__xdata= -D__code= '-D__interrupt(n)=' -D__naked= -DBOARD_MS2131 -Isrc
-test: tests/hdmitx_test.c tests/codec_test.c src/hdmitx.c src/hdmitx.h src/codec.c src/codec.h tests/flash_update_test.c src/flash_update.c src/flash_update.h src/spi_flash.c src/spi_flash.h tests/hdmirx_s_test.c tests/video_s_test.c tests/audio_s_test.c src/watchdog.h src/video_s.c src/audio.c src/audio.h src/hdmirx.c src/hdmirx.h src/ms2130_regs.h | $(B)
+test: $(wildcard tests/*_test.c) tests/nosig_check.py tests/test_ms2130s.py tools/nosig_jpeg.py $(wildcard src/*.c) $(wildcard src/*.h) | $(B)
 	$(PYTHON) -m unittest discover -s tests -p 'test_*.py'
 	$(TEST_CC) tests/hdmitx_test.c -o $(B)/hdmitx_test
 	$(TEST_CC) tests/codec_test.c -o $(B)/codec_test
 	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S tests/flash_update_test.c -o $(B)/flash_update_test
-	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S -Wno-int-to-pointer-cast tests/hdmirx_s_test.c -o $(B)/hdmirx_s_test
-	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S -Wno-int-to-pointer-cast tests/video_s_test.c -o $(B)/video_s_test
-	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S -Wno-int-to-pointer-cast -fno-sanitize=shift tests/audio_s_test.c -o $(B)/audio_s_test
+	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S -Wno-int-to-pointer-cast -Wno-unknown-pragmas -fno-sanitize=alignment tests/hdmirx_s_test.c -o $(B)/hdmirx_s_test
+	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S -Wno-int-to-pointer-cast -Wno-unknown-pragmas tests/video_s_test.c -o $(B)/video_s_test
+	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S -Wno-int-to-pointer-cast -Wno-unknown-pragmas -fno-sanitize=alignment,shift tests/audio_s_test.c -o $(B)/audio_s_test
+	$(TEST_CC) -Wno-unknown-pragmas -fno-sanitize=alignment tests/nosig_test.c -o $(B)/nosig_test
 	$(B)/hdmitx_test
 	$(B)/codec_test
 	$(B)/flash_update_test
 	$(B)/hdmirx_s_test
 	$(B)/video_s_test
 	$(B)/audio_s_test
+	mkdir -p $(B)/nosig_frames
+	$(B)/nosig_test $(B)/nosig_frames
+	$(PYTHON) tests/nosig_check.py $(B)/nosig_frames
 
 # Leave local research, backups and release artifacts alone.
 GENERATED = *.rel *.asm *.lst *.rst *.sym open_ms2130.ihx open_ms2130.lk open_ms2130.map \
             open_ms2130.mem open_ms2130.bin fw_version.h open-ms2130-ctl open-ms2130-ctl.exe \
-            ctl_win_test.exe hdmitx_test codec_test flash_update_test hdmirx_s_test video_s_test \
+            ctl_win_test.exe hdmitx_test codec_test flash_update_test hdmirx_s_test video_s_test audio_s_test nosig_test nosig_frames/* \
             open-ms2130-flash
 clean:
 	rm -f $(foreach dir,build build-ms2131 build-ms2130s,$(addprefix $(dir)/,$(GENERATED)))

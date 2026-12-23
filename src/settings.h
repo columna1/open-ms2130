@@ -26,6 +26,7 @@
 #define SETTING_FIRST_COPY    5u      /* 0 = no first-copy search at 2560x1440, 1 = search (default) */
 #define SETTING_HDR           6u      /* MS2131: 1 = pass the monitor's HDR support on to the source */
 #define SETTING_OUT_LEVEL     7u      /* MS2131 output jack level, 0..0x7F (codec.h); not a boolean */
+#define SETTING_FAST_SDRAM    8u      /* 1 = SDRAM at 282 MHz if the chip passes the boot test, 0 = never above 210 (default) */
 #define SETTINGS_NUM_FIELDS   12u
 
 /* settings_state() */

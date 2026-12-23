@@ -12,10 +12,6 @@
  * MJPEG goes through the encoder at 0xFE00 between the output timing and the packetizer.
  * Replaces video.c, whose clock, scaler and timing registers the S does not have.
  */
-#ifndef XREG
-#define XREG(addr) (*((volatile __xdata uint8_t *)(addr)))
-#endif
-
 /* Clock generator channel n at 0xD100 + n * 0x40. 1 = USB, 2 = SDRAM, 3 = output pixel clock
  * (and the receiver's reference until a stream starts). Rates in kHz. */
 #define CLK_SDRAM     2u
@@ -67,7 +63,7 @@ static void wait_ms(uint8_t ms) {
     while (ms--) {
         for (uint16_t i = 0u; i < 2000u; i++) {
             /* a USB event that waits a millisecond can cost an audio packet */
-            if ((uint8_t)i == 0u) usb_hid_collect();
+            if ((uint8_t)i == 0u) usb_hid_drain();
             __asm nop __endasm;
         }
     }
@@ -369,7 +365,7 @@ static void jpeg_configure(uint16_t w, uint16_t h) {
         jpeg_put(reg + 6u, (uint8_t)(count >> 8));
         jpeg_put(reg + 7u, (uint8_t)count);
         reg = i ? reg + 8u : 0xFE30u;
-        usb_hid_collect();
+        usb_hid_drain();
     }
     jpeg_put(0xFE0C, (uint8_t)(w >> 8));
     jpeg_put(0xFE0D, (uint8_t)w);
@@ -382,7 +378,7 @@ static void jpeg_configure(uint16_t w, uint16_t h) {
     jpeg_put(0xFE26, 0u);
     for (i = 0u; i < 128u; i++) {
         jpeg_put(0xFE27, jpeg_qtab_q75[i]);
-        if ((i & 15u) == 0u) usb_hid_collect();
+        if ((i & 15u) == 0u) usb_hid_drain();
     }
     jpeg_put(0xFE21u, (uint8_t)w);        /* low byte first here */
     jpeg_put(0xFE22u, (uint8_t)(w >> 8));
@@ -504,7 +500,7 @@ static void packetizer_setup(void) {
 
 /* The packetizer has to run before the output starts: the timing generator stops for good when
  * nothing takes its first lines. */
-void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval_100ns, uint8_t is_mjpeg) {
+uint8_t video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval_100ns, uint8_t is_mjpeg) {
     uint8_t i, fps;
     for (i = 0u; i < VMODES - 1u; i++) {
         if (vmodes[i].w == width && vmodes[i].h == height) break;
@@ -517,21 +513,22 @@ void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval
     packetizer_setup();
     dwc3_ep_bulk_in_prepare_hw_ring();
     XREG(REG_VID_PKT_CTRL) = VID_PKT_RUN;
-    dwc3_ep_bulk_in_kick_hw_ring(DWC3_EP_BULK_IN_NUM, 0u);
-    if (vid_dbg_opts & 0x04u) return;
+    dwc3_ep_bulk_in_kick_hw_ring(0u);
+    if (vid_dbg_opts & 0x04u) return 1u;
     if (!hdmirx_get_input_size(&width, &height)) {
         width = vmodes[i].w;
         height = vmodes[i].h;
     }
     src_w = width;
     src_h = height;
-    usb_hid_collect();
+    usb_hid_drain();
     input_format();
     pipeline_configure(vmodes[i].w, vmodes[i].h, fps);
-    usb_hid_collect();
+    usb_hid_drain();
     timing_configure(&vmodes[i], fps, is_mjpeg);
-    usb_hid_collect();
+    usb_hid_drain();
     pipeline_start(&vmodes[i], fps, is_mjpeg);
+    return 1u;
 }
 
 void video_stream_stop(void) {
@@ -542,7 +539,7 @@ void video_stream_stop(void) {
         jpeg_put(0xFE20, 0x02u);
         pipeline_stop();
     }
-    dwc3_ep_bulk_in_stop(DWC3_EP_BULK_IN_NUM);
+    dwc3_ep_bulk_in_stop();
 }
 
 /* The picture controls have stock's ranges in the same registers as the MS2130 */
@@ -585,5 +582,8 @@ void     video_set_low_latency(uint8_t enabled) { (void)enabled; }
 uint8_t  video_get_low_latency(void) { return 0u; }
 void     video_set_first_copy(uint8_t enabled) { (void)enabled; }
 uint8_t  video_get_first_copy(void)  { return 0u; }
+void     video_set_fast_sdram(uint8_t enabled) { (void)enabled; }
+uint8_t  video_get_fast_sdram(void)  { return 0u; }
+uint8_t  video_get_sdram_clock(void) { return 3u; }     /* none of the MS2130's */
 void     video_idle_power_down(void) { }
 void     video_pkt_flush_end(void)   { }

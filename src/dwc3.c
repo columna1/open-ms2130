@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "dwc3.h"
+#include "hw.h"
 #include "ms2130_regs.h"
 #include "settings.h"
 
@@ -10,66 +11,106 @@ __xdata uint8_t dwc3_forced_hs = 0u;
  * Synopsys DWC3 USB 3.0 / 2.0 device controller driver for MS2130.
  */
 
-uint32_t dwc3_reg_read(uint16_t addr) {
-    uint8_t ea_save = EA;
-    uint8_t b0, b1, b2, b3;
-    EA = 0;
-    DWC3_REG_ADDR_L = (uint8_t)(addr & 0xFFu);
-    DWC3_REG_ADDR_H = (uint8_t)(addr >> 8);
-    b0 = DWC3_REG_D0;
-    b1 = DWC3_REG_D1;
-    b2 = DWC3_REG_D2;
-    b3 = DWC3_REG_D3;
-    EA = ea_save;
-    return ((uint32_t)b0) | ((uint32_t)b1 << 8) | ((uint32_t)b2 << 16) | ((uint32_t)b3 << 24);
+/*
+ * 32-bit access to the core's registers and to its SRAM, each through an address and a data port of
+ * SFRs. Interrupts are off in between. In assembly because these run several times in every main loop
+ * pass: SDCC needs ~100 instructions to put the four bytes of a read together.
+ * SDCC's calling convention: addr in DPTR, val in XDATA (PARM_2), a uint32_t is returned in A:B:DPH:DPL.
+ */
+uint32_t dwc3_reg_read(uint16_t addr) __naked {
+    (void)addr;
+    __asm
+        mov     c,_EA
+        clr     _EA
+        mov     _DWC3_REG_ADDR_L,dpl
+        mov     _DWC3_REG_ADDR_H,dph
+        mov     dpl,_DWC3_REG_D0
+        mov     dph,_DWC3_REG_D1
+        mov     b,_DWC3_REG_D2
+        mov     a,_DWC3_REG_D3
+        mov     _EA,c
+        ret
+    __endasm;
 }
 
-void dwc3_reg_write(uint16_t addr, uint32_t val) {
-    uint8_t ea_save = EA;
-    EA = 0;
-    DWC3_REG_ADDR_L = (uint8_t)(addr & 0xFFu);
-    DWC3_REG_ADDR_H = (uint8_t)(addr >> 8);
-    DWC3_REG_D0 = (uint8_t)(val & 0xFFu);
-    DWC3_REG_D1 = (uint8_t)((val >> 8) & 0xFFu);
-    DWC3_REG_D2 = (uint8_t)((val >> 16) & 0xFFu);
-    DWC3_REG_D3 = (uint8_t)((val >> 24) & 0xFFu);
-    EA = ea_save;
+uint32_t dwc3_mem_read32(uint16_t addr) __naked {
+    (void)addr;
+    __asm
+        mov     c,_EA
+        clr     _EA
+        mov     _DWC3_MEM_ADDR_L,dpl
+        mov     _DWC3_MEM_ADDR_H,dph
+        mov     dpl,_DWC3_MEM_D0
+        mov     dph,_DWC3_MEM_D1
+        mov     b,_DWC3_MEM_D2
+        mov     a,_DWC3_MEM_D3
+        mov     _EA,c
+        ret
+    __endasm;
 }
 
-uint32_t dwc3_mem_read32(uint16_t addr) {
-    uint8_t ea_save = EA;
-    uint8_t b0, b1, b2, b3;
-    EA = 0;
-    DWC3_MEM_ADDR_L = (uint8_t)(addr & 0xFFu);
-    DWC3_MEM_ADDR_H = (uint8_t)(addr >> 8);
-    b0 = DWC3_MEM_D0;
-    b1 = DWC3_MEM_D1;
-    b2 = DWC3_MEM_D2;
-    b3 = DWC3_MEM_D3;
-    EA = ea_save;
-    return ((uint32_t)b0) | ((uint32_t)b1 << 8) | ((uint32_t)b2 << 16) | ((uint32_t)b3 << 24);
+void dwc3_reg_write(uint16_t addr, uint32_t val) __naked {
+    (void)addr; (void)val;
+    __asm
+        mov     c,_EA
+        clr     _EA
+        mov     _DWC3_REG_ADDR_L,dpl
+        mov     _DWC3_REG_ADDR_H,dph
+        mov     dptr,#_dwc3_reg_write_PARM_2
+        movx    a,@dptr
+        mov     _DWC3_REG_D0,a
+        inc     dptr
+        movx    a,@dptr
+        mov     _DWC3_REG_D1,a
+        inc     dptr
+        movx    a,@dptr
+        mov     _DWC3_REG_D2,a
+        inc     dptr
+        movx    a,@dptr
+        mov     _DWC3_REG_D3,a
+        mov     _EA,c
+        ret
+    __endasm;
 }
 
-void dwc3_mem_write32(uint16_t addr, uint32_t val) {
-    uint8_t ea_save = EA;
-    EA = 0;
-    DWC3_MEM_ADDR_L = (uint8_t)(addr & 0xFFu);
-    DWC3_MEM_ADDR_H = (uint8_t)(addr >> 8);
-    DWC3_MEM_D0 = (uint8_t)(val & 0xFFu);
-    DWC3_MEM_D1 = (uint8_t)((val >> 8) & 0xFFu);
-    DWC3_MEM_D2 = (uint8_t)((val >> 16) & 0xFFu);
-    DWC3_MEM_D3 = (uint8_t)((val >> 24) & 0xFFu);
-    EA = ea_save;
+void dwc3_mem_write32(uint16_t addr, uint32_t val) __naked {
+    (void)addr; (void)val;
+    __asm
+        mov     c,_EA
+        clr     _EA
+        mov     _DWC3_MEM_ADDR_L,dpl
+        mov     _DWC3_MEM_ADDR_H,dph
+        mov     dptr,#_dwc3_mem_write32_PARM_2
+        movx    a,@dptr
+        mov     _DWC3_MEM_D0,a
+        inc     dptr
+        movx    a,@dptr
+        mov     _DWC3_MEM_D1,a
+        inc     dptr
+        movx    a,@dptr
+        mov     _DWC3_MEM_D2,a
+        inc     dptr
+        movx    a,@dptr
+        mov     _DWC3_MEM_D3,a
+        mov     _EA,c
+        ret
+    __endasm;
 }
 
-void dwc3_mem_read_bytes(uint16_t addr, __xdata uint8_t *dst, uint16_t len) {
-    uint16_t i = 0;
-    while (i < len) {
-        uint32_t w = dwc3_mem_read32((uint16_t)(addr + i));
-        for (uint8_t b = 0; b < 4 && i < len; b++, i++) {
-            dst[i] = (uint8_t)(w & 0xFFu);
-            w >>= 8;
+/* DSTS.SOFFN: the USB time in 125 us microframes, 14 bits */
+uint16_t dwc3_uframe(void) {
+    return (uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3) & 0x3FFFu;
+}
+
+void dwc3_mem_read_bytes(uint16_t addr, __xdata uint8_t *dst, uint8_t len) {
+    static __xdata uint8_t word[4];
+    uint8_t i;
+    for (i = 0u; i < len; i++) {
+        if ((i & 3u) == 0u) {
+            LE32(word) = dwc3_mem_read32(addr);
+            addr += 4u;
         }
+        *dst++ = word[i & 3u];
     }
 }
 
@@ -108,19 +149,6 @@ void dwc3_mem_write_page(uint16_t addr, const __xdata uint8_t *src) {
     EA = ea_save;
 }
 #endif
-
-void dwc3_mem_write_bytes(uint16_t addr, const uint8_t *src, uint16_t len) {
-    uint16_t i = 0;
-    while (i < len) {
-        uint32_t w = 0;
-        for (uint8_t b = 0; b < 4; b++) {
-            uint8_t v = (i + b < len) ? src[i + b] : 0u;
-            w |= ((uint32_t)v << (b * 8u));
-        }
-        dwc3_mem_write32((uint16_t)(addr + i), w);
-        i += 4;
-    }
-}
 
 /* Debug: DEPCMD completion instrumentation (read over HID, see docs/DEVELOPMENT.md).
  * A command that never clears CmdAct blocks the whole main loop for ~1 s. */
@@ -180,23 +208,38 @@ static void ep_start_xfer(uint8_t ep, uint16_t cmd_hi, uint16_t trb) {
     dwc3_ep_cmd(ep, DWC3_DEPCMD_STARTTRANSFER | ((uint32_t)cmd_hi << 16), 0uL, (uint32_t)trb, 0uL);
 }
 
-/* One 16-byte TRB: buffer pointer (low), 0 (high), size, control */
-static void trb_write(uint16_t at, uint16_t buf, uint16_t len, uint32_t ctrl) {
-    dwc3_mem_write32(at, (uint32_t)buf);
-    dwc3_mem_write32(at + 4u, 0uL);
-    dwc3_mem_write32(at + 8u, (uint32_t)len);
-    dwc3_mem_write32(at + 12u, ctrl);
+static __xdata uint16_t trb_at;
+
+static void trb_word(uint32_t v) {
+    dwc3_mem_write32(trb_at, v);
+    trb_at += 4u;
+}
+
+/* Write a 16-byte TRB at trb_at, which then points to the next one: buffer pointer (low), 0 (high),
+ * size, control */
+static void trb_write(uint16_t buf, uint16_t len, uint32_t ctrl) {
+    trb_word(buf);
+    trb_word(0uL);
+    trb_word(len);
+    trb_word(ctrl);
+}
+
+/* A circular ring at trb_at: two TRBs with a buffer of len bytes each, then a link back to the first */
+static __xdata uint32_t ring_ctrl;
+static void trb_ring(uint16_t buf0, uint16_t buf1, uint16_t len) {
+    trb_write(buf0, len, ring_ctrl);
+    trb_write(buf1, len, ring_ctrl);
+    trb_write(trb_at - 32u, 0u, DWC3_TRBCTL_LINK | DWC3_TRB_CTRL_HWO);
 }
 
 /* DEPCFG + DEPXFERCFG (1 resource) for an IN endpoint, then enable it in DALEPENA */
-static void ep_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint32_t p0_bits, uint32_t p1_bits) {
-    uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
+static void ep_in_cfg(uint8_t phys_ep, uint16_t mps, uint32_t p0_bits, uint32_t p1_bits) {
     cfg_p0 = ((uint32_t)mps << 3) | p0_bits;
     cfg_p1 = p1_bits | ((uint32_t)phys_ep << 25);
     dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_DEPCFG, cfg_p0, cfg_p1, 0uL);
     dwc3_ep_cmd(phys_ep, DWC3_DEPCMD_DEPXFERCFG, 1uL, 0uL, 0uL);
     cfg_p0 = dwc3_reg_read(DWC3_DALEPENA);
-    dwc3_reg_write(DWC3_DALEPENA, cfg_p0 | (1uL << phys_ep));
+    dwc3_reg_write(DWC3_DALEPENA, cfg_p0 | (uint16_t)(1u << phys_ep));
 }
 
 void dwc3_ep0_cfg(uint8_t ep, uint16_t mps, uint8_t modify) {
@@ -215,38 +258,67 @@ void dwc3_ep0_cfg(uint8_t ep, uint16_t mps, uint8_t modify) {
     }
 }
 
-static __xdata uint8_t bulk_xfer_active = 0;
-static __xdata uint8_t bulk_xfer_rsc = 0;
-static __xdata uint8_t bulk_ep_ending = 0;
+/* The transfer of a streaming endpoint. Its functions are the ep_*() ones below; the public
+ * dwc3_ep_bulk_in_*() and dwc3_ep_isoch_in_*() are thin wrappers for the two endpoints. */
+typedef struct {
+    uint8_t active;   /* a transfer runs */
+    uint8_t rsc;      /* its resource index, needed to end it */
+    uint8_t ending;   /* End Transfer issued, its EPCMDCMPLT hasn't come yet */
+} ep_xfer_t;
+
+static __xdata ep_xfer_t bulk;
+static __xdata ep_xfer_t isoch;
 static __xdata uint8_t bulk_clearstall_pending = 0;
 
-static __xdata uint8_t isoch_xfer_active = 0;
-static __xdata uint8_t isoch_xfer_rsc = 0;
-static __xdata uint8_t isoch_ep_ending = 0;
+static void ep_reset(__xdata ep_xfer_t *x) {
+    x->active = 0u;
+    x->rsc = 0u;
+    x->ending = 0u;
+}
+
+#define CMDSTS_STUCK 0xFFu   /* MS2130S: the command is still running after CMD_POLLS */
+
+/* Start at a TRB and note the resource index. Returns CMDSTS (0 = started) */
+static uint8_t ep_start(__xdata ep_xfer_t *x, uint8_t ep, uint16_t cmd_hi, uint16_t trb) {
+    uint32_t res;
+    ep_start_xfer(ep, cmd_hi, trb);
+    res = dwc3_reg_read(DWC3_DEPCMD(ep));
+#ifdef BOARD_MS2130S
+    if (res & DWC3_DEPCMD_CMDACT) return CMDSTS_STUCK;
+#endif
+    x->rsc = (uint8_t)(res >> 16) & 0x7Fu;
+    return (uint8_t)((uint16_t)res >> 8) >> 4;
+}
+
+/* DEPENDXFER with CmdIOC (bit 8), ForceRM (bit 11) and the saved resource index (bits 22:16).
+ * The core signals completion asynchronously via EPCMDCMPLT (ev_type = 7). */
+static void ep_stop(__xdata ep_xfer_t *x, uint8_t ep) {
+    if (!x->active || x->ending) return;
+    x->ending = 1u;
+    x->active = 0u;
+    dwc3_ep_cmd(ep, DWC3_DEPCMD_ENDTRANSFER | DWC3_DEPCMD_CMDIOC | DWC3_DEPCMD_FORCERM
+                    | ((uint32_t)x->rsc << 16), 0uL, 0uL, 0uL);
+}
 
 void dwc3_ep_bulk_in_reset_state(void) {
-    bulk_xfer_active = 0u;
-    bulk_xfer_rsc = 0u;
-    bulk_ep_ending = 0u;
+    ep_reset(&bulk);
     bulk_clearstall_pending = 0u;
 }
 
 void dwc3_ep_isoch_in_reset_state(void) {
-    isoch_xfer_active = 0u;
-    isoch_xfer_rsc = 0u;
-    isoch_ep_ending = 0u;
+    ep_reset(&isoch);
 }
 
 uint8_t dwc3_ep_bulk_in_is_ending(void) {
-    return bulk_ep_ending;
+    return bulk.ending;
 }
 
 uint8_t dwc3_ep_isoch_in_is_ending(void) {
-    return isoch_ep_ending;
+    return isoch.ending;
 }
 
 uint8_t dwc3_ep_isoch_in_is_active(void) {
-    return isoch_xfer_active;
+    return isoch.active;
 }
 
 void dwc3_ep_start_cfg(void) {
@@ -254,18 +326,18 @@ void dwc3_ep_start_cfg(void) {
     dwc3_ep_cmd(0, DWC3_DEPCMD_DEPSTARTCFG | (2uL << 16), 0uL, 0uL, 0uL);
 }
 
-void dwc3_ep_bulk_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t max_burst) {
+void dwc3_ep_bulk_in_cfg(uint16_t mps, uint8_t max_burst) {
     /*
-     * Physical EP for Bulk IN = (usb_ep_num << 1) | 1 (e.g. EP 0x83 -> phys EP 7).
+     * Bulk IN EP 0x83 -> phys EP 7 (IN endpoint n is physical 2n + 1).
      * DEPCFG: EPType=2 (Bulk, bits 2:1), MPS=[13:3], FIFONum=1 ([21:17]), BrstSiz=[25:22]
      * p1: XferCompleteEn (bit 8) | XferNotReadyEn (bit 10) | EPCmdCmpltEn (bit 13) | USB EP num
      */
-    ep_in_cfg(usb_ep_num, mps, (2uL << 1) | (1uL << 17) | ((uint32_t)(max_burst & 0x0Fu) << 22),
+    ep_in_cfg(DWC3_EP_BULK_IN_PHYS, mps, (2uL << 1) | (1uL << 17) | ((uint32_t)(max_burst & 0x0Fu) << 22),
               (1uL << 8) | (1uL << 10) | (1uL << 13));
     dwc3_ep_bulk_in_reset_state();
 }
 
-void dwc3_ep_isoch_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t binterval) {
+void dwc3_ep_isoch_in_cfg(uint16_t mps, uint8_t binterval) {
     /*
      * Physical EP for Isoch IN EP 0x82 -> phys EP 5.
      * DEPCFG: EPType=1 (Isoch, bits 2:1), MPS=[13:3], FIFONum=2 ([21:17]), BrstSiz=0
@@ -277,12 +349,12 @@ void dwc3_ep_isoch_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t binterval) {
      * DWC3 Event Buffer during HDMI hot-plug PHY lock delays.
      */
     uint8_t binterval_m1 = (binterval > 0u) ? (uint8_t)(binterval - 1u) : 0u;
-    ep_in_cfg(usb_ep_num, mps, (1uL << 1) | (2uL << 17),
+    ep_in_cfg(DWC3_EP_ISOCH_IN_PHYS, mps, (1uL << 1) | (2uL << 17),
               ((uint32_t)binterval_m1 << 16) | (1uL << 8) | (1uL << 10) | (1uL << 13));
     dwc3_ep_isoch_in_reset_state();
 }
 
-void dwc3_ep_intr_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t binterval) {
+void dwc3_ep_intr_in_cfg(uint16_t mps, uint8_t binterval) {
     /*
      * HID Interrupt IN EP 0x84 -> phys EP 9. It exists only so the HID interface
      * descriptor is valid for Linux usbhid; no transfer is ever started, so the
@@ -292,66 +364,46 @@ void dwc3_ep_intr_in_cfg(uint8_t usb_ep_num, uint16_t mps, uint8_t binterval) {
      * p1: no event enables (no XferNotReady per poll), bInterval_m1 ([23:16]), USB EP num.
      */
     uint8_t binterval_m1 = (binterval > 0u) ? (uint8_t)(binterval - 1u) : 0u;
-    ep_in_cfg(usb_ep_num, mps, (3uL << 1) | (3uL << 17), (uint32_t)binterval_m1 << 16);
+    ep_in_cfg(DWC3_EP_HID_IN_PHYS, mps, (3uL << 1) | (3uL << 17), (uint32_t)binterval_m1 << 16);
 }
 
-void dwc3_ep_bulk_in_start(uint8_t usb_ep_num, uint16_t buf_addr, uint16_t len) {
-    uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
-    uint32_t ctrl = DWC3_TRBCTL_NORMAL | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_LST | DWC3_TRB_CTRL_IOC;
-    uint32_t res;
+void dwc3_ep_bulk_in_start(uint16_t buf_addr, uint16_t len) {
+    if (bulk.ending || bulk.active) return;
 
-    if (bulk_ep_ending || bulk_xfer_active) return;
-
-    trb_write(DWC3_DMA_BULK_TRB, buf_addr, len, ctrl);
-
-    ep_start_xfer(phys_ep, 0u, DWC3_DMA_BULK_TRB);
-    res = dwc3_reg_read(DWC3_DEPCMD(phys_ep));
-    bulk_xfer_rsc = (uint8_t)((res >> 16) & 0x7Fu);
-    bulk_xfer_active = 1u;
+    trb_at = DWC3_DMA_BULK_TRB;
+    trb_write(buf_addr, len,
+              DWC3_TRBCTL_NORMAL | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_LST | DWC3_TRB_CTRL_IOC);
+    ep_start(&bulk, DWC3_EP_BULK_IN_PHYS, 0u, DWC3_DMA_BULK_TRB);
+    bulk.active = 1u;
 }
 
 void dwc3_ep_bulk_in_on_xfer_complete(void) {
-    bulk_xfer_active = 0u;
+    bulk.active = 0u;
 }
 
-void dwc3_ep_bulk_in_stop(uint8_t usb_ep_num) {
-    uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
-    if (!bulk_xfer_active || bulk_ep_ending) return;
-    /* DEPENDXFER with CmdIOC (bit 8), ForceRM (bit 11) and saved XferRscIdx (bits 22:16).
-     * DWC3 signals completion asynchronously via EPCMDCMPLT (ev_type = 7). */
-    bulk_ep_ending = 1u;
-    bulk_xfer_active = 0u;
-    dwc3_ep_cmd(phys_ep,
-                DWC3_DEPCMD_ENDTRANSFER | DWC3_DEPCMD_CMDIOC | DWC3_DEPCMD_FORCERM | ((uint32_t)bulk_xfer_rsc << 16),
-                0uL, 0uL, 0uL);
+void dwc3_ep_bulk_in_stop(void) {
+    ep_stop(&bulk, DWC3_EP_BULK_IN_PHYS);
 }
 
-void dwc3_ep_bulk_in_clear_halt(uint8_t usb_ep_num) {
-    uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
-    if (bulk_ep_ending) {
+void dwc3_ep_bulk_in_clear_halt(void) {
+    if (bulk.ending) {
         /* Defer CLEARSTALL until DEPENDXFER's EPCMDCMPLT arrives */
         bulk_clearstall_pending = 1u;
     } else {
-        dwc3_ep_cmd0(phys_ep, DWC3_DEPCMD_CLEARSTALL);
+        dwc3_ep_cmd0(DWC3_EP_BULK_IN_PHYS, DWC3_DEPCMD_CLEARSTALL);
     }
 }
 
-void dwc3_ep_bulk_in_on_cmd_complete(uint8_t usb_ep_num) {
-    uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
-    if (bulk_ep_ending) {
-        bulk_ep_ending = 0u;
-        if (bulk_clearstall_pending) {
-            bulk_clearstall_pending = 0u;
-            dwc3_ep_cmd0(phys_ep, DWC3_DEPCMD_CLEARSTALL);
-        }
+void dwc3_ep_bulk_in_on_cmd_complete(void) {
+    if (!bulk.ending) return;
+    bulk.ending = 0u;
+    if (bulk_clearstall_pending) {
+        bulk_clearstall_pending = 0u;
+        dwc3_ep_cmd0(DWC3_EP_BULK_IN_PHYS, DWC3_DEPCMD_CLEARSTALL);
     }
 }
 
 void dwc3_ep_bulk_in_prepare_hw_ring(void) {
-    uint16_t t0 = DWC3_DMA_BULK_TRB;
-    uint16_t t1 = DWC3_DMA_BULK_TRB + 16u;
-    uint16_t t2 = DWC3_DMA_BULK_TRB + 32u;
-
     /* Must be called while hardware video packetizer is stopped (0xF120 = 0x80)
      * so 8051 TRB writes never race with 0xF12x hardware TRB length updates. */
 #ifdef BOARD_MS2130S
@@ -359,106 +411,81 @@ void dwc3_ep_bulk_in_prepare_hw_ring(void) {
 #else
 #define RING_LEN 0u
 #endif
-    trb_write(t0, DWC3_DMA_VID_BUF0, RING_LEN, DWC3_TRBCTL_NORMAL | DWC3_TRB_CTRL_CSP | DWC3_TRB_CTRL_HWO);
-
-    trb_write(t1, DWC3_DMA_VID_BUF1, RING_LEN, DWC3_TRBCTL_NORMAL | DWC3_TRB_CTRL_CSP | DWC3_TRB_CTRL_HWO);
-
-    trb_write(t2, t0, 0u, DWC3_TRBCTL_LINK | DWC3_TRB_CTRL_HWO);
+    trb_at = DWC3_DMA_BULK_TRB;
+    ring_ctrl = DWC3_TRBCTL_NORMAL | DWC3_TRB_CTRL_CSP | DWC3_TRB_CTRL_HWO;
+    trb_ring(DWC3_DMA_VID_BUF0, DWC3_DMA_VID_BUF1, RING_LEN);
 }
 
-void dwc3_ep_bulk_in_kick_hw_ring(uint8_t usb_ep_num, uint8_t start_trb) {
-    uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
-    uint32_t res;
-
-    if (bulk_ep_ending || bulk_xfer_active) return;
+void dwc3_ep_bulk_in_kick_hw_ring(uint8_t start_trb) {
+    if (bulk.ending || bulk.active) return;
 
     /* start_trb (0 = BUF0, 1 = BUF1) must match the half the 0xF120 packetizer
      * will fill next; the ring is TRB0 -> TRB1 -> LINK(TRB0) either way. */
-    ep_start_xfer(phys_ep, 0u, (uint16_t)(DWC3_DMA_BULK_TRB + (start_trb ? 16u : 0u)));
-    res = dwc3_reg_read(DWC3_DEPCMD(phys_ep));
-    bulk_xfer_rsc = (uint8_t)((res >> 16) & 0x7Fu);
-    bulk_xfer_active = 1u;
+    ep_start(&bulk, DWC3_EP_BULK_IN_PHYS, 0u, start_trb ? DWC3_DMA_BULK_TRB + 16u : DWC3_DMA_BULK_TRB);
+    bulk.active = 1u;
 }
 
 void dwc3_ep_isoch_in_prepare_hw_ring(void) {
-    uint16_t t0 = DWC3_DMA_AUDIO_TRB;
-    uint16_t t1 = DWC3_DMA_AUDIO_TRB + 16u;
-    uint16_t t2 = DWC3_DMA_AUDIO_TRB + 32u;
-
-    /* Populate circular 3-TRB Isoch IN ring while 0xF100 = 0x00 */
-    trb_write(t0, DWC3_DMA_AUDIO_BUF, 0x00C0u, /* 192 bytes (1 ms @ 48 kHz 16b 2ch) */
-              DWC3_TRBCTL_ISOCHRONOUS_FIRST | DWC3_TRB_CTRL_CSP | DWC3_TRB_CTRL_HWO);
-
-    trb_write(t1, DWC3_DMA_AUDIO_BUF1, 0x00C0u,
-              DWC3_TRBCTL_ISOCHRONOUS_FIRST | DWC3_TRB_CTRL_CSP | DWC3_TRB_CTRL_HWO);
-
-    trb_write(t2, t0, 0u, DWC3_TRBCTL_LINK | DWC3_TRB_CTRL_HWO);
+    /* Populate circular 3-TRB Isoch IN ring while 0xF100 = 0x00:
+     * 192 bytes per TRB (1 ms @ 48 kHz 16b 2ch) */
+    trb_at = DWC3_DMA_AUDIO_TRB;
+    ring_ctrl = DWC3_TRBCTL_ISOCHRONOUS_FIRST | DWC3_TRB_CTRL_CSP | DWC3_TRB_CTRL_HWO;
+    trb_ring(DWC3_DMA_AUDIO_BUF, DWC3_DMA_AUDIO_BUF1, 0x00C0u);
 }
 
-void dwc3_ep_isoch_in_kick_hw_ring(uint8_t usb_ep_num, uint16_t cur_uframe) {
-    uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
+void dwc3_ep_isoch_in_kick_hw_ring(uint16_t cur_uframe) {
     uint16_t target_uf = (uint16_t)((cur_uframe + 16u) & 0xFFF8u);
-    uint32_t res = 0uL;
+    uint8_t sts, tries = 64u;
 
-    if (isoch_ep_ending || isoch_xfer_active) return;
+    if (isoch.ending || isoch.active) return;
 
     /* Retry on CMDSTS == 3 (Bus Expiry) by advancing target microframe */
-    for (uint8_t tries = 0; tries < 64u; tries++) {
-        ep_start_xfer(phys_ep, target_uf, DWC3_DMA_AUDIO_TRB);
-        res = dwc3_reg_read(DWC3_DEPCMD(phys_ep));
+    do {
+        sts = ep_start(&isoch, DWC3_EP_ISOCH_IN_PHYS, target_uf, DWC3_DMA_AUDIO_TRB);
 #ifdef BOARD_MS2130S
-        if (res & DWC3_DEPCMD_CMDACT) return;   /* stuck: the watchdog poll tries again */
+        if (sts == CMDSTS_STUCK) return;        /* the watchdog poll tries again */
 #endif
-        if (((res >> 12) & 0x0FuL) != DWC3_CMDSTS_BUS_EXPIRY) {
-            break;
-        }
-        target_uf = (uint16_t)((target_uf + 8u) & 0xFFF8u);
-    }
+        target_uf += 8u;
+    } while (sts == DWC3_CMDSTS_BUS_EXPIRY && --tries);
 
-    if (((res >> 12) & 0x0FuL) == 0uL) {
-        isoch_xfer_rsc = (uint8_t)((res >> 16) & 0x7Fu);
-        isoch_xfer_active = 1u;
-    }
+    if (sts == 0u) isoch.active = 1u;
 }
 
-void dwc3_ep_isoch_in_stop(uint8_t usb_ep_num) {
-    uint8_t phys_ep = (uint8_t)((usb_ep_num << 1) | 1u);
-    if (!isoch_xfer_active || isoch_ep_ending) return;
-    isoch_ep_ending = 1u;
-    isoch_xfer_active = 0u;
-    dwc3_ep_cmd(phys_ep,
-                DWC3_DEPCMD_ENDTRANSFER | DWC3_DEPCMD_CMDIOC | DWC3_DEPCMD_FORCERM | ((uint32_t)isoch_xfer_rsc << 16),
-                0uL, 0uL, 0uL);
+void dwc3_ep_isoch_in_stop(void) {
+    ep_stop(&isoch, DWC3_EP_ISOCH_IN_PHYS);
 }
 
 void dwc3_ep_isoch_in_on_cmd_complete(void) {
-    isoch_ep_ending = 0u;
+    isoch.ending = 0u;
 }
 
 void dwc3_ep_isoch_in_force_end_done(void) {
     /* EPCMDCMPLT for End Transfer never arrived: drop the pending state so the
      * audio path can re-arm (see audio_watchdog_poll). */
-    isoch_ep_ending = 0u;
-    isoch_xfer_active = 0u;
+    isoch.ending = 0u;
+    isoch.active = 0u;
 }
 
 void dwc3_ep_isoch_in_on_xfer_complete(void) {
-    isoch_xfer_active = 0u;
+    isoch.active = 0u;
 }
 
 void dwc3_ep0_start_trb(uint8_t ep, uint16_t buf_addr, uint16_t len, uint32_t trb_type) {
-    uint32_t ctrl = trb_type | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_LST
-                  | DWC3_TRB_CTRL_ISP_IMI | DWC3_TRB_CTRL_IOC;
 #ifdef BOARD_MS2130S
     uint16_t trb = ep ? DWC3_DMA_EP0_IN_TRB
                  : (trb_type == DWC3_TRBCTL_CONTROL_SETUP) ? DWC3_DMA_EP0_TRB : DWC3_DMA_EP0_OUT_TRB;
 #else
-    const uint16_t trb = DWC3_DMA_EP0_TRB;
+#define trb DWC3_DMA_EP0_TRB
 #endif
-    trb_write(trb, buf_addr, len, ctrl);
+    trb_at = trb;
+    trb_write(buf_addr, len, trb_type | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_LST
+                             | DWC3_TRB_CTRL_ISP_IMI | DWC3_TRB_CTRL_IOC);
 
     ep_start_xfer(ep, 0u, trb);
 }
+#ifndef BOARD_MS2130S
+#undef trb
+#endif
 
 /*
  * Control IN data stage over 1 KB (the UVC configuration descriptors): two chained TRBs,
@@ -466,9 +493,10 @@ void dwc3_ep0_start_trb(uint8_t ep, uint16_t buf_addr, uint16_t len, uint32_t tr
  * DWC3_DMA_EP0_DATA, then the rest from DWC3_DMA_EP0_DATA2. One XferComplete at the end.
  */
 void dwc3_ep0_start_data_in_chained(uint16_t len1) {
-    trb_write(DWC3_DMA_EP0_CHAIN_TRB, DWC3_DMA_EP0_DATA, DWC3_DMA_EP0_MAXLEN,
+    trb_at = DWC3_DMA_EP0_CHAIN_TRB;
+    trb_write(DWC3_DMA_EP0_DATA, DWC3_DMA_EP0_MAXLEN,
               DWC3_TRBCTL_CONTROL_DATA | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_CHN | DWC3_TRB_CTRL_ISP_IMI);
-    trb_write(DWC3_DMA_EP0_CHAIN_TRB + 16u, DWC3_DMA_EP0_DATA2, len1,
+    trb_write(DWC3_DMA_EP0_DATA2, len1,
               DWC3_TRBCTL_CONTROL_DATA | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_LST | DWC3_TRB_CTRL_ISP_IMI
               | DWC3_TRB_CTRL_IOC);
 
@@ -482,95 +510,52 @@ void dwc3_ep0_stall(void) {
 void dwc3_set_address(uint8_t addr) {
     uint32_t dcfg = dwc3_reg_read(DWC3_DCFG);
     dcfg &= ~(0x7FuL << 3);
-    dcfg |= ((uint32_t)(addr & 0x7Fu) << 3);
+    dcfg |= (uint16_t)(addr & 0x7Fu) << 3;
     dwc3_reg_write(DWC3_DCFG, dcfg);
 }
 
-static void delay_short(uint16_t loops) {
-    while (loops--) {
-        __asm nop __endasm;
-    }
-}
-
 #ifdef BOARD_MS2130S
-#define S_REG(addr) (*((volatile __xdata uint8_t *)(addr)))
-
 /* The S clock generator has a 0x40-byte stride. See docs/MS2130S.md
  * for the stock channel 1 trace and the assumed 24 MHz reference. */
 static void ms2130s_usb_clock_init(void) {
-    S_REG(0xF003) |= 0xFCu;
-    S_REG(0xF004) |= 0x6Fu;
+    XREG(0xF003) |= 0xFCu;
+    XREG(0xF004) |= 0x6Fu;
     REG_CLK_USB1 |= 0xFCu;
-    S_REG(0xF00C) |= 0x7Bu;
-    S_REG(0xF050) &= 0xFEu;
+    XREG(0xF00C) |= 0x7Bu;
+    XREG(0xF050) &= 0xFEu;
 
-    S_REG(0xD141) &= 0xBFu;
-    S_REG(0xD140) |= 7u;
+    XREG(0xD141) &= 0xBFu;
+    XREG(0xD140) |= 7u;
     REG_PLL_GATE &= 0xFDu;
-    S_REG(0xD141) &= 0xFDu;
+    XREG(0xD141) &= 0xFDu;
 
-    S_REG(0xD148) = 100u;
-    S_REG(0xD149) = 0u;
-    S_REG(0xD14A) = 0u;
-    S_REG(0xD14B) = 0u;
-    S_REG(0xD147) &= 0xFEu;
-    S_REG(0xD140) = (S_REG(0xD140) & 0x0Fu) | 0x20u;
-    S_REG(0xD143) = 0x20u;
-    S_REG(0xD145) = 3u;
-    S_REG(0xD147) &= 0xDFu;
-    S_REG(0xD14F) = 0u;
+    XREG(0xD148) = 100u;
+    XREG(0xD149) = 0u;
+    XREG(0xD14A) = 0u;
+    XREG(0xD14B) = 0u;
+    XREG(0xD147) &= 0xFEu;
+    XREG(0xD140) = (XREG(0xD140) & 0x0Fu) | 0x20u;
+    XREG(0xD143) = 0x20u;
+    XREG(0xD145) = 3u;
+    XREG(0xD147) &= 0xDFu;
+    XREG(0xD14F) = 0u;
 
-    S_REG(0xD140) &= 0xF8u;
-    delay_short(200u);
+    XREG(0xD140) &= 0xF8u;
+    delay_loops(200u);
     REG_PLL_GATE |= 2u;
-    S_REG(0xD141) |= 2u;
-    S_REG(0xD150) = 1u;
+    XREG(0xD141) |= 2u;
+    XREG(0xD150) = 1u;
     /* The stock loop is bounded. On a live link we also saw 2 and 3. */
     for (uint8_t n = 0; n < 100u; n++) {
-        if ((S_REG(0xD156) & 7u) == 7u) break;
-        delay_short(200u);
+        if ((XREG(0xD156) & 7u) == 7u) break;
+        delay_loops(200u);
     }
     REG_CLK_USB0 &= 0xBFu;
     REG_CLK_USB1 |= 3u;
 }
 #else
-static void ms2130_usb_pll1_init(void) {
-    /*
-     * Bring up PLL #1 (250 MHz USB3 clock, base 0xD110).
-     */
-    REG_PLL_RST  |= 0x01;
-    delay_short(2000);
-    REG_PLL_PWR0 |= 0x01;
-    delay_short(2000);
-    REG_PLL_PWR1 |= 0x01;
-    REG_PLL_RST  &= (uint8_t)~0x01;
-
-    REG_PLL1_CTRL |= 0x10;
-    REG_PLL1_CFG7  = 0x2C;
-    REG_PLL1_CFG8  = 0x90;
-
-    /* Gate output while updating dividers */
-    REG_PLL1_CTRL &= (uint8_t)~0x01;
-    REG_PLL_GATE  &= (uint8_t)~0x04;
-
-    REG_PLL1_CFG1  = 0x02;
-    REG_PLL1_CFG2  = 0x01;
-    REG_PLL1_CFG3  = 0x2E;
-    REG_PLL1_CFG4  = 0xF2;
-    REG_PLL1_CFG5  = 0x02;
-    REG_PLL1_CFG6  = 0x00;
-    REG_PLL1_CFG9  = 0x10;
-    REG_PLL1_CFGA  = 0x04;
-
-    /* Enable PLL1 output & wait for lock (D11B bit 0) */
-    REG_PLL1_CTRL |= 0x01;
-    delay_short(2000);
-    REG_PLL_GATE  |= 0x04;
-
-    for (uint16_t t = 0; t < 50000u; t++) {
-        if (REG_PLL1_STAT & 0x01) break;
-    }
-}
+/* PLL1: 250 MHz USB3 clock */
+static const __code uint8_t pll1_cfg[6] = { 0x02, 0x01, 0x2E, 0xF2, 0x02, 0x00 };
 
 static void ms2130_dwc3_sram_init(void) {
     /* Pre-stamp video UVC ping-pong headers & zero audio ping-pong buffers */
@@ -590,10 +575,10 @@ void dwc3_core_init(void) {
 #ifdef BOARD_MS2130S
 retry_reset:
     ms2130s_usb_clock_init();
-    S_REG(0xF73D) |= 3u; /* stock 0x5BDA, before the PHY writes */
+    XREG(0xF73D) |= 3u; /* stock 0x5BDA, before the PHY writes */
 #else
     /* 1. Power up & lock USB3 250 MHz PLL1, enable USB3 clocks & PHY wrappers */
-    ms2130_usb_pll1_init();
+    pll_start(0xD110u, 0x01u, 0x04u, pll1_cfg);
     REG_CLK_SYS0 &= (uint8_t)~0x04;
     REG_CLK_USB0 |= 0x40;
     REG_CLK_USB1 |= 0x03;
@@ -664,8 +649,8 @@ retry_reset:
     REG_USB_MISC  = 0x00;
     REG_USBPHY_15 = 0x01;
 #ifdef BOARD_MS2130S
-    S_REG(0xF72A) = 0u;
-    S_REG(0xF73C) |= 2u;
+    XREG(0xF72A) = 0u;
+    XREG(0xF73C) |= 2u;
 #else
     REG_VPLL_2A   = 0x00;
 #endif

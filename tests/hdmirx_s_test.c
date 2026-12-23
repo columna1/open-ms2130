@@ -11,6 +11,9 @@
 static uint8_t regs[0x10000];
 static uint8_t *simreg(unsigned addr);
 #define XREG(addr) (*simreg(addr)) /* lets the simulated hardware react before every access */
+static uint8_t *simreg32(unsigned addr);
+#define XREG16(addr) (*(uint16_t *)(void *)simreg(addr))
+#define XREG32(addr) (*(uint32_t *)(void *)simreg32(addr))
 #define __sfr extern unsigned char
 #define __sbit extern unsigned char
 #define __at(x)
@@ -79,6 +82,12 @@ static uint8_t *simreg(unsigned addr) {
     hardware();
     last_addr = addr;
     return &regs[addr];
+}
+
+static uint8_t *simreg32(unsigned addr) {
+    uint8_t *p = simreg(addr);
+    last_addr = addr + 3;             /* its last byte is written, too */
+    return p;
 }
 
 /* What the receiver shows after 100 ms */

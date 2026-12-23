@@ -41,7 +41,7 @@ static uint8_t sda_in(void) { half_bit_sim(); return line(); }
 #define BUS_GIVE() do { CHECK(taken && SDA && SCL); taken = 0; } while (0)
 #define __asm__(x) ((void)0)
 
-/* --- stand-ins for audio.c and hdmitx.c --- */
+/* --- stand-ins for audio.c --- */
 static uint8_t muted; static int16_t volume;
 uint8_t audio_get_mute(void) { return muted; }
 int16_t audio_get_volume(void) { return volume; }
@@ -49,9 +49,13 @@ int16_t audio_get_volume(void) { return volume; }
 #define half_bit half_bit_sim
 #define SCL_LOW() do { SCL = 0; scl_fell(); } while (0)
 #define CODEC_TEST
+/* hw.c's PLL registers (pll_start() isn't tested here) */
+#define REG_PLL_GATE XREG(0xF00E)
+#define REG_PLL_PWR0 XREG(0xF026)
+#define REG_PLL_PWR1 XREG(0xF027)
+#define REG_PLL_RST  XREG(0xF028)
+#include "../src/hw.c"
 #include "../src/codec.c"
-
-void run_table(const regop_t *t) { for (; t->reg; t++) regs[t->reg] = (uint8_t)((regs[t->reg] & ~t->clr) | t->set); }
 
 int main(void) {
     static const struct { uint8_t r; uint16_t v; } want[] = { {0,0x12A},{1,0x12A},{2,0x17F},{3,0x17F},{5,0},{7,0x00A},{10,0x1E8},{11,0x1E8},{21,0x100},{22,0x100},{23,0x001},{25,0x17C},{26,0x1F8},{32,0x050},{33,0x050},{34,0x152},{37,0x150} };

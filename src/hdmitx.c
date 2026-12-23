@@ -1,13 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 #include "hdmitx.h"
+#include "hw.h"
 #include "edid.h"
 #include "hdmirx.h"
 #include "ms2130_regs.h"
 #include "settings.h"
-
-#ifndef XREG /* tests/hdmitx_test.c brings its own */
-#define XREG(addr) (*((volatile __xdata uint8_t *)(addr)))
-#endif
 
 /*
  * The MS2131's HDMI transmitter. Its DDC master is laid out like the Synopsys DesignWare HDMI
@@ -151,10 +148,6 @@ static const __code regop_t run_ops[] = {
     { 0xFB07,            0x04, 0x00 },
     { 0, 0, 0 }
 };
-
-void run_table(const __code regop_t *t) {
-    for (; t->reg != 0u; t++) XREG(t->reg) = (uint8_t)((XREG(t->reg) & (uint8_t)~t->clr) | t->set);
-}
 
 /* PHY registers: the first four are the same for every mode, the last three depend on the link
  * rate. Numbered as in Linux's dw-hdmi: MSM_CTRL, VLEVCTRL, CKSYMTXCTRL, TXTERM, CPCE_CTRL,

@@ -62,20 +62,6 @@ __xdata __at(0xF038) volatile uint8_t REG_VID_IN_FMT;  /* bit 1 = YCbCr input en
 __xdata __at(0xF039) volatile uint8_t REG_VID_ROUTE9;  /* bits 3:0 = 0x04 | CSC mode */
 __xdata __at(0xF082) volatile uint8_t REG_USB_MISC;
 
-/* PLL #1 (250 MHz USB3 system PLL, base 0xD110) */
-__xdata __at(0xD110) volatile uint8_t REG_PLL1_CTRL;
-__xdata __at(0xD111) volatile uint8_t REG_PLL1_CFG1;
-__xdata __at(0xD112) volatile uint8_t REG_PLL1_CFG2;
-__xdata __at(0xD113) volatile uint8_t REG_PLL1_CFG3;
-__xdata __at(0xD114) volatile uint8_t REG_PLL1_CFG4;
-__xdata __at(0xD115) volatile uint8_t REG_PLL1_CFG5;
-__xdata __at(0xD116) volatile uint8_t REG_PLL1_CFG6;
-__xdata __at(0xD117) volatile uint8_t REG_PLL1_CFG7;
-__xdata __at(0xD118) volatile uint8_t REG_PLL1_CFG8;
-__xdata __at(0xD119) volatile uint8_t REG_PLL1_CFG9;
-__xdata __at(0xD11A) volatile uint8_t REG_PLL1_CFGA;
-__xdata __at(0xD11B) volatile uint8_t REG_PLL1_STAT;
-
 __xdata __at(0xF12A) volatile uint8_t REG_VPLL_2A;
 
 __xdata __at(0xF209) volatile uint8_t REG_USBPHY_09;
@@ -117,6 +103,7 @@ __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
 #define HDMI_MD_HACT_PX         0xE150u  /* Detected active horizontal pixels (16-bit LE) */
 #define HDMI_MD_FRAME_TICKS     0xE160u  /* Measured VSYNC-to-VSYNC period in 24 MHz ticks */
 #define HDMI_MD_VAL             0xE168u  /* Detected active vertical lines (16-bit LE) */
+#define HDMI_MD_VTL             0xE170u  /* Detected total vertical lines (16-bit LE) */
 #define HDMI_PDEC_ASP_CTRL      0xE16Cu
 #define HDMI_VM_CFG_CH2         0xE174u
 #define HDMI_AUD_FIFO_CTRL      0xE240u  /* bit 0 = audio FIFO soft reset */
@@ -240,13 +227,20 @@ __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
 #define REG_ASRC_OUT_RATE       0xF845u  /* 24-bit LE output rate (192000 = 48 kHz * 4 B) */
 #define REG_EDID_RAM_BASE       0xF900u  /* 256-byte DDC EDID RAM */
 
-/* Direct XDATA helpers */
-static inline uint8_t xdata_read(uint16_t addr) {
-    return *((__xdata volatile uint8_t *)addr);
-}
+/*
+ * Register access by address. Macros, not inline functions: SDCC emits an unused static inline
+ * function in every module that includes it (56 B each time). The 16 and 32-bit ones are for
+ * little-endian registers; SDCC reads and writes them from the low byte up.
+ */
+#ifndef XREG   /* the host tests bring their own */
+#define XREG(addr)   (*(volatile __xdata uint8_t *)(addr))
+#define XREG16(addr) (*(volatile __xdata uint16_t *)(addr))
+#define XREG32(addr) (*(volatile __xdata uint32_t *)(addr))
+#endif
 
-static inline void xdata_write(uint16_t addr, uint8_t val) {
-    *((__xdata volatile uint8_t *)addr) = val;
-}
+/* Little-endian values in XDATA buffers (USB requests, descriptors, flash records). The mcs51 port
+ * is little-endian and needs no alignment, so no byte-by-byte conversion is needed */
+#define LE16(p) (*(__xdata uint16_t *)(p))
+#define LE32(p) (*(__xdata uint32_t *)(p))
 
 #endif /* MS2130_REGS_H */

@@ -7,6 +7,8 @@
 
 #define CHECK(c) do { if (!(c)) { printf("FAILED %s:%d: %s\n", __func__, __LINE__, #c); exit(1); } } while (0)
 #define MS2130_REGS_H /* SFR declarations only SDCC understands */
+#define LE16(p) (*(uint16_t *)(void *)(p))
+#define LE32(p) (*(uint32_t *)(void *)(p))
 
 #define FLASH_SIZE 0x80000u
 #define IMAGE_LEN  0x18034u

@@ -3,6 +3,7 @@
 
 Usage: nosig_jpeg.py W H [phase] [out.jpg] [msg]   -> writes a JPEG and prints row stats.
 msg: 0 = "NO SIGNAL" (default), 1 = "OUT OF RANGE" (amber indicator).
+       nosig_jpeg.py W H reset [out.jpg]          -> the reset frame sent before live video.
 """
 import sys
 
@@ -153,14 +154,15 @@ def row_kinds(L, phase):
     return kinds
 
 
-def headers(w, h):
+def headers(w, h, dri=None):
     out = bytearray(b'\xff\xd8')
     out += b'\xff\xdb\x00\x43\x00' + bytes([8] + [1] * 63)       # DQT: DC q=8, AC q=1
     out += b'\xff\xc0\x00\x11\x08' + h.to_bytes(2, 'big') + w.to_bytes(2, 'big')
     out += b'\x03\x01\x21\x00\x02\x11\x00\x03\x11\x00'           # 4:2:2, all use Q0
     dht = bytes([0x00]) + bytes(DC_BITS) + bytes(DC_VALS) + bytes([0x10]) + bytes(AC_BITS) + bytes(AC_VALS)
     out += b'\xff\xc4' + (len(dht) + 2).to_bytes(2, 'big') + dht
-    out += b'\xff\xdd\x00\x04' + (w // 16).to_bytes(2, 'big')      # DRI = 1 MCU row
+    dri = w // 16 if dri is None else dri
+    out += b'\xff\xdd\x00\x04' + dri.to_bytes(2, 'big')             # DRI = 1 MCU row
     out += b'\xff\xda\x00\x0c\x03\x01\x00\x02\x00\x03\x00\x00\x3f\x00'
     return bytes(out)
 
@@ -181,8 +183,28 @@ def build(w, h, phase=0):
     return bytes(jpg), rows, L
 
 
+def reset_frame(w, h):
+    """Flat background with DRI 0 and no RSTn, sent before the handover to live video: the
+    hardware encoder's frames have no DRI, and a decoder that keeps the last one (Intel QSV)
+    then decodes only their first MCU row (issue #21)."""
+    b = Bits()
+    enc_dc(b, BG[0] - 128)                      # first Y block; the predictors then stay flat
+    for _ in range(3):
+        enc_dc(b, 0)
+    for _ in range((w // 16) * (h // 8) - 1):
+        for _ in range(4):
+            enc_dc(b, 0)
+    b.flush()
+    return headers(w, h, 0) + bytes(b.out) + b'\xff\xd9'
+
+
 if __name__ == '__main__':
     w, h = int(sys.argv[1]), int(sys.argv[2])
+    if len(sys.argv) > 3 and sys.argv[3] == 'reset':
+        jpg = reset_frame(w, h)
+        open(sys.argv[4] if len(sys.argv) > 4 else '/dev/null', 'wb').write(jpg)
+        print(f'{w}x{h}: reset frame={len(jpg)} B')
+        sys.exit(0)
     phase = int(sys.argv[3]) if len(sys.argv) > 3 else 0
     MSG = MSGS[int(sys.argv[5])] if len(sys.argv) > 5 else MSGS[0]
     jpg, rows, L = build(w, h, phase)

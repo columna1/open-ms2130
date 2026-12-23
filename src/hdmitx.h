@@ -46,8 +46,4 @@ extern __xdata uint8_t hdmitx_dbg_errors; /* failed attempts (NACK, timeout, bad
 extern __xdata uint8_t hdmitx_dbg_out;    /* 0 = off, 1 = powering up, 2 = on */
 extern __xdata uint8_t hdmitx_dbg_starts; /* transmitter starts since boot */
 
-/* Register sequence: address, bits to clear, bits to set; ends with address 0 */
-typedef struct { uint16_t reg; uint8_t clr, set; } regop_t;
-void run_table(const __code regop_t *t);
-
 #endif /* HDMITX_H */
