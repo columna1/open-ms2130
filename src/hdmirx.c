@@ -502,9 +502,7 @@ static void hdmirx_update_colorspace(uint8_t force) {
     if (force || cs != hdmi_last_cs || full != hdmi_last_full) {
         hdmi_last_cs = cs;
         hdmi_last_full = full;
-#ifndef BOARD_MS2130S /* the S video path is not ported yet */
         video_set_input_colorspace(cs, full);
-#endif
     }
 }
 
@@ -855,7 +853,7 @@ static uint8_t hdmirx_s_link_errors(void) {
     return bad;
 }
 
-void hdmirx_poll(void) {
+static void hdmirx_s_poll(void) {
     static __xdata uint32_t v;
     uint16_t clk_rate, w, h;
     uint8_t ready, errors;
@@ -930,6 +928,16 @@ void hdmirx_poll(void) {
             hdmirx_s_acquire(clk_rate);
         }
     }
+}
+
+static __xdata uint8_t hdmi_s_told = 0u;    /* lock state the video stream knows about */
+
+void hdmirx_poll(void) {
+    hdmirx_s_poll();
+    if (hdmi_locked == hdmi_s_told) return;
+    hdmi_s_told = hdmi_locked;
+    if (hdmi_locked) uvc_on_hdmi_locked();
+    else             uvc_on_hdmi_unlocked();
 }
 #else
 void hdmirx_poll(void) {

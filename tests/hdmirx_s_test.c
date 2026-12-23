@@ -25,6 +25,11 @@ static int usb_polls;
 uint32_t dwc3_reg_read(uint16_t a) { (void)a; return (frames & 0x3FFFu) << 3; }
 void usb_hid_poll(void) { usb_polls++; }
 uint8_t uvc_is_streaming(void) { return 0; }
+static int told_locked = 0;  /* what the video stream was told last */
+void uvc_on_hdmi_locked(void) { CHECK(!told_locked && hdmirx_is_locked()); told_locked = 1; }
+void uvc_on_hdmi_unlocked(void) { CHECK(told_locked && !hdmirx_is_locked()); told_locked = 0; }
+static uint8_t video_cs = 0;
+void video_set_input_colorspace(uint8_t cs, uint8_t full) { (void)full; video_cs = cs; }
 uint8_t audio_is_streaming(void) { return 0; }
 
 /* --- source, cable, PHY and mode detector --- */

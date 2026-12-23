@@ -348,9 +348,14 @@ void dwc3_ep_bulk_in_prepare_hw_ring(void) {
 
     /* Must be called while hardware video packetizer is stopped (0xF120 = 0x80)
      * so 8051 TRB writes never race with 0xF12x hardware TRB length updates. */
-    trb_write(t0, DWC3_DMA_VID_BUF0, 0u, DWC3_TRBCTL_NORMAL | DWC3_TRB_CTRL_CSP | DWC3_TRB_CTRL_HWO);
+#ifdef BOARD_MS2130S
+#define RING_LEN 12u    /* start with two header-only payloads, like stock */
+#else
+#define RING_LEN 0u
+#endif
+    trb_write(t0, DWC3_DMA_VID_BUF0, RING_LEN, DWC3_TRBCTL_NORMAL | DWC3_TRB_CTRL_CSP | DWC3_TRB_CTRL_HWO);
 
-    trb_write(t1, DWC3_DMA_VID_BUF1, 0u, DWC3_TRBCTL_NORMAL | DWC3_TRB_CTRL_CSP | DWC3_TRB_CTRL_HWO);
+    trb_write(t1, DWC3_DMA_VID_BUF1, RING_LEN, DWC3_TRBCTL_NORMAL | DWC3_TRB_CTRL_CSP | DWC3_TRB_CTRL_HWO);
 
     trb_write(t2, t0, 0u, DWC3_TRBCTL_LINK | DWC3_TRB_CTRL_HWO);
 }

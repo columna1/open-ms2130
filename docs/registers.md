@@ -294,3 +294,17 @@ Both report framings are accepted. libusb clients send and read the 8 data bytes
 | `8` out timing | `d0` live `0xF006` divider, `d1..2` htot, `d3..4` vtot, `d5` b0 = hardware path live; output fps = 480 MHz / (div + 1) / (htot × vtot) — *protocol ≥ 2* |
 | `9` mjpeg peak | `d0..2` largest sampled frame size in the last ~1 s window — *protocol ≥ 2* |
 | `5`/`6`/`10` uid | SPI flash 128-bit Unique ID bytes `0..5` / `6..11` / `12..15` (`d0..3`); also the USB iSerial as 32 hex chars. Before protocol 3 the UID was 64-bit and page 6 carried only bytes `6..7` |
+
+## MS2130S video path (`src/video_s.c`)
+
+Measured on the card in [MS2130S.md](MS2130S.md) unless marked *stock* (taken from the stock firmware's order, effect not isolated).
+
+* `0xD100 + n * 0x40`: clock generator channel n (1 USB, 2 SDRAM, 3 output pixel clock and receiver reference); gates in `0xF00E` bit n. VCO = 24 MHz × (`+8` integer + `+9..+11` 20-bit fraction), output = VCO / (2 << `+5`). `+0x10 = 1` applies a new ratio, also on a running clock. `+0x16` bits 2:0 read 3 or 7 while running.
+* `0xF007`: bit 7 = output follows the input frame by frame (keep the output clock slightly fast), bits 1:0 = output enables.
+* `0xF130`: bits 1:0 = input encoding (*stock*: 0 RGB, 2 4:2:2, 1 4:4:4, 3 4:2:0; only RGB tested), bit 4 = BT.709 instead of BT.601 for RGB input. `0xF131` bit 4 = scale full-range RGB to limited-range YCbCr. `0xF135` bit 0 has nearly the same effect. Clearing `0xF131` bit 3 stopped the stream.
+* `0xF5xx`: SDRAM and frame buffer, laid out as on the MS2130. `0xF5B5 = 0` also stopped the periodic drops with a slow output clock (not used).
+* `0xF610..0xF617`: input and stored width/height; `0xF622..0xF629`: stored and output width/height. The scalers take sizes instead of ratios (`0xF632`/`0xF633` bit 7).
+* `0xF638..0xF64F`, `0xF65A..0xF65D`: output timing, see `timing_configure()`.
+* `0xF620`: bit 0 = timing latch, clears at an output VSYNC.
+* `0xF70C`, `0xF720..0xF73B`: packetizer, same layout as `0xF10C`, `0xF120..0xF13B`. Halves of `0x7400` bytes.
+* `0xFC80` bit 0 = sharpening. `0xFC90..0xFC93` = brightness (signed), contrast, saturation, hue (signed). `0xFCB9` bit 0 = blank to black.

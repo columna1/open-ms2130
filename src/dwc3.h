@@ -79,7 +79,11 @@
 
 /* MS2130 DWC3 DMA SRAM map (64 KB) */
 #define DWC3_DMA_VID_BUF0   0x0000u  /* 30 KB Video Bulk IN ping-pong buffer 0 */
+#ifdef BOARD_MS2130S
+#define DWC3_DMA_VID_BUF1   0x7400u  /* 29 KB halves, up to 0xE7FF (as stock) */
+#else
 #define DWC3_DMA_VID_BUF1   0x7800u  /* 30 KB Video Bulk IN ping-pong buffer 1 */
+#endif
 #define DWC3_DMA_AUDIO_BUF  0xF000u  /* 1 KB Audio Isoch IN ping-pong buffer (0xF000 & 0xF200) */
 #define DWC3_DMA_AUDIO_BUF1 0xF200u  /* Second 512 B Audio Isoch IN half */
 #define DWC3_DMA_EP0_DATA2  0xF400u  /* 1 KB EP0 IN overflow (0xF400..0xF7FF): chained 2nd data TRB */

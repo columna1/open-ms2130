@@ -56,7 +56,13 @@
  */
 #define B2(v) ((v) & 0xFFu), (((v) >> 8) & 0xFFu)
 
+#ifdef BOARD_MS2130S
+#define UVC_FRAMES_NUM 11u   /* stock's sizes, YUY2 only so far */
+#define UVC_FORMATS    1u
+#else
 #define UVC_FRAMES_NUM 14u   /* + 2560x1440 (15) where listed */
+#define UVC_FORMATS    2u
+#endif
 
 /* Frame sizes for bFrameIndex 1..15: width / 16, height / 8 */
 static const __code uint8_t frame_size[15][2] = {
@@ -102,7 +108,10 @@ static const __code uint8_t rate_lists[] = {
 /* High-Speed YUY2, bFrameIndex 1..14 (no 2560x1440: 221 MB/s at 30 fps) */
 static const __code uint8_t hs_yuy2_rates[UVC_FRAMES_NUM] = {
     RL_HS10, RL_HS10, RL_HS15, RL_HS15, RL_HS15, RL_HS20, RL_HS20,
-    RL_HS30, RL_HS50, RL_HS60, RL_HS60, RL_5R, RL_5R, RL_5R
+    RL_HS30, RL_HS50, RL_HS60, RL_HS60
+#ifndef BOARD_MS2130S
+    , RL_5R, RL_5R, RL_5R
+#endif
 };
 
 /* VS_COLORFORMAT (6 B; BT.709 primaries/transfer, BT.601 matrix = the CSC's output) */
@@ -121,6 +130,12 @@ static const __code uint8_t hs_yuy2_rates[UVC_FRAMES_NUM] = {
  * + colour, MJPEG format + frames + colour */
 #define UVC_VS_SS_TOTAL (15u + 27u + 690u + 6u + 11u + 686u + 6u)  /* 1441 */
 #define UVC_VS_HS_TOTAL (15u + 27u + 540u + 6u + 11u + 686u + 6u)  /* 1291 */
+
+/* MS2130S: one format, 11 frames of 5 rates (SuperSpeed) or 29 rates in all (High-Speed) */
+#define UVC_VS_S_SS_TOTAL (14u + 27u + 11u * 46u + 6u)
+#define UVC_VS_S_HS_TOTAL (14u + 27u + 11u * 26u + 4u * 29u + 6u)
+#define UVC_CFG_S_SS_LEN  (9u + 68u + UVC_VS_S_SS_TOTAL + 13u + 18u + 31u)
+#define UVC_CFG_S_HS_LEN  (9u + 68u + UVC_VS_S_HS_TOTAL + 7u + 18u + 25u)
 
 #define UAC_COMMON_AC_AND_AS_HEAD \
     /* IAD: Audio Interface Collection (IF 2..3) (8 B) */ \
@@ -203,6 +218,10 @@ static __xdata uint32_t fr_px;
 
 static uint8_t uvc_frame(uint8_t fmt, uint8_t fidx) {
     uint8_t i = (uint8_t)(fidx - 1u);
+#ifdef BOARD_MS2130S
+    if (fmt != 1u || i >= UVC_FRAMES_NUM) return 0u;
+    fr_rl = usb_hid_is_superspeed() ? RL_5R : hs_yuy2_rates[i];
+#else
     if ((uint8_t)(fmt - 1u) >= 2u || i >= UVC_FRAMES_NUM + 1u) return 0u;
     if (fmt == 1u && !usb_hid_is_superspeed()) {
         if (i == UVC_FRAMES_NUM) return 0u;
@@ -212,6 +231,7 @@ static uint8_t uvc_frame(uint8_t fmt, uint8_t fidx) {
     } else {
         fr_rl = (fmt == 1u && fidx == 6u) ? RL_120 : RL_5R;
     }
+#endif
     fr_w = (uint16_t)frame_size[i][0] << 4;
     fr_h = (uint16_t)frame_size[i][1] << 3;
     fr_px = (uint32_t)fr_w * fr_h;
@@ -251,12 +271,26 @@ void uvc_put_config(void) {
     ep0_put(9u);
     ep0_put(0x02u);
 #ifdef BOARD_MS2130S
-    /* ms213x_flash addresses interface 4. Reserve 0..3 as endpoint-free
-       vendor interfaces so no capture driver starts the unported engines. */
-    ep0_put16(ss ? 76u : 70u);
+    /* Video (IF 0..1) and HID (IF 4, which ms213x_flash addresses). Until audio is ported,
+       2 and 3 are endpoint-free vendor interfaces. */
+    ep0_put16(ss ? UVC_CFG_S_SS_LEN : UVC_CFG_S_HS_LEN);
     ep0_put_bytes(cfg_head, sizeof(cfg_head));
     ep0_put(ss ? 62u : 250u);
-    for (uint8_t i = 0; i < 4u; i++) {
+    ep0_put_bytes(cfg_vc, sizeof(cfg_vc) - 4u);
+    ep0_put(14u);                                    /* VS_INPUT_HEADER, one format */
+    ep0_put(0x24u);
+    ep0_put(0x01u);
+    ep0_put(1u);
+    ep0_put16(ss ? UVC_VS_S_SS_TOTAL : UVC_VS_S_HS_TOTAL);
+    ep0_put_bytes(cfg_vs_head, 8u);
+    ep0_put_bytes(cfg_vs_head + 9, sizeof(cfg_vs_head) - 9u);
+    ep0_put(UVC_FRAMES_NUM);
+    ep0_put_bytes(cfg_yuy2_tail, sizeof(cfg_yuy2_tail));
+    put_frames(1u, 0x05u);
+    ep0_put_bytes(cfg_bulk, sizeof(cfg_bulk));
+    if (ss) ep0_put_bytes(cfg_bulk_ss, sizeof(cfg_bulk_ss));
+    else    ep0_put16(0x0002u);
+    for (uint8_t i = 2u; i < 4u; i++) {
         ep0_put(9u);
         ep0_put(4u);
         ep0_put(i);
@@ -368,7 +402,7 @@ void uvc_init(void) {
 /* Clamp a (format, frame, interval) request to something the active descriptors list; leaves
  * the frame in fr_* */
 static void uvc_resolve(uint8_t *fmt, uint8_t *fidx, uint32_t *ival) {
-    if (*fmt < 1u || *fmt > 2u) *fmt = 1u;
+    if (*fmt < 1u || *fmt > UVC_FORMATS) *fmt = 1u;
     if (!uvc_frame(*fmt, *fidx)) {
         *fidx = 1u;
         uvc_frame(*fmt, 1u);

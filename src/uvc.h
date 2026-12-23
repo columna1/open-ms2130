@@ -34,7 +34,11 @@
 #define UVC_FRAME_720P_SIZE   1843200uL /* 1280 * 720 * 2 */
 #define UVC_FRAME_1024_SIZE   1572864uL /* 1024 * 768 * 2 */
 #define UVC_FRAME_640_SIZE    614400uL  /* 640 * 480 * 2 */
+#ifdef BOARD_MS2130S
+#define UVC_MAX_PAYLOAD_SIZE  29696uL   /* SuperSpeed: 29 KB (0x7400 ping-pong half) */
+#else
 #define UVC_MAX_PAYLOAD_SIZE  30720uL   /* SuperSpeed: 30 KB (0x7800 ping-pong half) */
+#endif
 /* High-Speed: 15 KB (0x3C00 half, as stock). Linux uvcvideo sizes bulk URBs as
  * min(dwMaxPayloadTransferSize / wMaxPacketSize, 32) packets: 30720 B at 512 B packets
  * gave 16 KB URBs, and a payload that spans two URBs swallows the next payload's header. */

@@ -934,8 +934,8 @@ static void ep0_handle_setup(void) {
                 audio_alt = 0u;
                 if (usb_config_val == 1u) {
                     dwc3_ep_start_cfg();
-#ifndef BOARD_MS2130S
                     dwc3_ep_bulk_in_cfg(DWC3_EP_BULK_IN_NUM, usb_is_ss ? 1024u : 512u, usb_is_ss ? 15u : 0u);
+#ifndef BOARD_MS2130S
                     dwc3_ep_isoch_in_cfg(DWC3_EP_ISOCH_IN_NUM, 192u, 4u);
 #endif
                     dwc3_ep_intr_in_cfg(DWC3_EP_HID_IN_NUM, 64u, 16u);
@@ -957,7 +957,8 @@ static void ep0_handle_setup(void) {
                 return;
             case USB_REQ_CLEAR_FEATURE:
 #ifdef BOARD_MS2130S
-                if ((bmReq & USB_RT_RECIP_MASK) == USB_RT_RECIP_EP && wIdx != USB_EP_HID_IN) goto stall;
+                if ((bmReq & USB_RT_RECIP_MASK) == USB_RT_RECIP_EP && wIdx != USB_EP_HID_IN
+                    && wIdx != USB_EP_VIDEO_IN) goto stall;
 #endif
                 if ((bmReq & USB_RT_RECIP_MASK) == USB_RT_RECIP_EP && wIdx == USB_EP_VIDEO_IN) {
                     uvc_stream_stop();
@@ -1025,9 +1026,9 @@ static void ep0_handle_setup(void) {
         uint8_t cs    = (uint8_t)(wVal >> 8);
 
 #ifdef BOARD_MS2130S
-        if (wIdx != USB_IF_HID) goto stall;
+        if (iface > USB_IF_UVC_VS && wIdx != USB_IF_HID) goto stall;
         /* ms213x_flash asks an S device for 64 bytes and gets the 9 there are */
-        if ((bReq == HID_REQ_GET_REPORT || bReq == HID_REQ_SET_REPORT) &&
+        if (iface == USB_IF_HID && (bReq == HID_REQ_GET_REPORT || bReq == HID_REQ_SET_REPORT) &&
             (wVal != 0x0301u || wLen < 8u || (bReq == HID_REQ_SET_REPORT && wLen > 9u))) goto stall;
 #endif
         if (iface == USB_IF_HID) {
@@ -1171,6 +1172,7 @@ static void handle_dwc3_event(uint32_t ev) {
             /* A page transfer must not span two host sessions. */
             flash_write_len = 0u;
             flash_update_abort();
+            uvc_stream_stop();
 #else
             uvc_stream_stop();
             audio_stream_stop();
@@ -1227,6 +1229,7 @@ static void handle_dwc3_event(uint32_t ev) {
             }
             return;
         }
+#endif
 
         if (ep == DWC3_EP_BULK_IN_PHYS) { /* Bulk IN EP 0x83 (UVC Video) */
             if (ev_type == DWC3_DEPEVT_EPCMDCMPLT) {
@@ -1250,7 +1253,6 @@ static void handle_dwc3_event(uint32_t ev) {
             }
             return;
         }
-#endif
         if (ep > 1u) return;
 
         if (ev_type == DWC3_DEPEVT_XFERCOMPLETE) {
@@ -1329,9 +1331,7 @@ void usb_hid_init(void) {
     usb_is_ss = 0;
     usb_config_val = 0;
     build_serial_from_uid(); /* before dwc3_core_init(): the host reads iSerial during enumeration */
-#ifndef BOARD_MS2130S
     uvc_init();
-#endif
     dwc3_core_init();
 }
 

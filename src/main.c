@@ -101,16 +101,18 @@ void main(void) {
     xinit_fixup();
 
 #ifdef BOARD_MS2130S
-    /* USB recovery and HDMI input. The capture pipeline waits until its
-       clock and packetizer maps have been ported. */
+    /* USB recovery first, then video (YUY2) and HDMI input. No audio yet. */
     spi_flash_init();
     flash_trial_clear_header();
     settings_init();
     usb_hid_init();
+    video_init();
     hdmirx_init(edid_init());
     for (;;) {
         usb_hid_poll();
         hdmirx_poll();
+        uvc_poll();
+        nosig_poll();
     }
 #else
     /* Early GPIO defaults */

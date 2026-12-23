@@ -160,28 +160,33 @@ __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
 #define HDMI_DMI_RESET          0x0000DF00uL
 
 /* MS2130 Hardware Audio & Video Packetizers (0xF100..0xF12A) */
-#define REG_AUD_PKT_CTRL        0xF100u  /* 0x00 = stop, 0x05 = run Isoch IN */
-#define REG_AUD_PKT_BASE_L      0xF102u
-#define REG_AUD_PKT_BASE_H      0xF103u
-#define REG_AUD_PKT_SIZE_L      0xF104u
-#define REG_AUD_PKT_SIZE_H      0xF105u
-#define REG_AUD_PKT_LEN_L       0xF106u
-#define REG_AUD_PKT_LEN_H       0xF107u
-#define REG_AUD_PKT_TRB_L       0xF108u
-#define REG_AUD_PKT_TRB_H       0xF109u
-#define REG_PKT_EVT_BASE_L      0xF10Cu
-#define REG_PKT_EVT_BASE_H      0xF10Du
+#ifdef BOARD_MS2130S
+#define PKT_REG_BASE            0xF700u  /* same layout, moved */
+#else
+#define PKT_REG_BASE            0xF100u
+#endif
+#define REG_AUD_PKT_CTRL        (PKT_REG_BASE + 0x00u)  /* 0x00 = stop, 0x05 = run Isoch IN */
+#define REG_AUD_PKT_BASE_L      (PKT_REG_BASE + 0x02u)
+#define REG_AUD_PKT_BASE_H      (PKT_REG_BASE + 0x03u)
+#define REG_AUD_PKT_SIZE_L      (PKT_REG_BASE + 0x04u)
+#define REG_AUD_PKT_SIZE_H      (PKT_REG_BASE + 0x05u)
+#define REG_AUD_PKT_LEN_L       (PKT_REG_BASE + 0x06u)
+#define REG_AUD_PKT_LEN_H       (PKT_REG_BASE + 0x07u)
+#define REG_AUD_PKT_TRB_L       (PKT_REG_BASE + 0x08u)
+#define REG_AUD_PKT_TRB_H       (PKT_REG_BASE + 0x09u)
+#define REG_PKT_EVT_BASE_L      (PKT_REG_BASE + 0x0Cu)
+#define REG_PKT_EVT_BASE_H      (PKT_REG_BASE + 0x0Du)
 
-#define REG_VID_PKT_CTRL        0xF120u  /* 0x80 = stop, 0x89 = run Bulk IN */
-#define REG_VID_PKT_BASE_L      0xF122u
-#define REG_VID_PKT_BASE_H      0xF123u
-#define REG_VID_PKT_TOTAL_L     0xF124u
-#define REG_VID_PKT_TOTAL_H     0xF125u
-#define REG_VID_PKT_HALF_L      0xF126u
-#define REG_VID_PKT_HALF_H      0xF127u
-#define REG_VID_PKT_TRB_L       0xF128u
-#define REG_VID_PKT_TRB_H       0xF129u
-#define REG_VID_PKT_MODE        0xF12Au
+#define REG_VID_PKT_CTRL        (PKT_REG_BASE + 0x20u)  /* 0x80 = stop, 0x89 = run Bulk IN */
+#define REG_VID_PKT_BASE_L      (PKT_REG_BASE + 0x22u)
+#define REG_VID_PKT_BASE_H      (PKT_REG_BASE + 0x23u)
+#define REG_VID_PKT_TOTAL_L     (PKT_REG_BASE + 0x24u)
+#define REG_VID_PKT_TOTAL_H     (PKT_REG_BASE + 0x25u)
+#define REG_VID_PKT_HALF_L      (PKT_REG_BASE + 0x26u)
+#define REG_VID_PKT_HALF_H      (PKT_REG_BASE + 0x27u)
+#define REG_VID_PKT_TRB_L       (PKT_REG_BASE + 0x28u)
+#define REG_VID_PKT_TRB_H       (PKT_REG_BASE + 0x29u)
+#define REG_VID_PKT_MODE        (PKT_REG_BASE + 0x2Au)
 
 #define AUD_PKT_STOP            0x00u
 #define AUD_PKT_RUN             0x05u

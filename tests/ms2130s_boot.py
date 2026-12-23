@@ -107,7 +107,7 @@ def simulate(build, ss, dead_flash=False):
         cmds.append(put(0x3b00, bytes.fromhex(setup)))
         events(0x40)  # SETUP complete
         if setup.startswith(('80', '81', 'a1', 'c1')):
-            cmds.extend(['dx 0x3810 0x381f', 'dx 0x3c00 0x3c4f'])
+            cmds.extend(['dx 0x3810 0x381f', 'dx 0x3c00 0x3eff'])
             events(0x42, 0x20c0)  # IN complete, OUT status ready
             # The S core can write the old SETUP TRB back this late. It must
             # not land on the OUT status TRB.
@@ -124,9 +124,10 @@ def simulate(build, ss, dead_flash=False):
     events(0x101, 0x201)  # bus reset, connect done
     control("80 06 00 01 00 00 12 00")
     control("00 05 03 00 00 00 00 00")
-    control("80 06 00 02 00 00 ff 00")
+    control("80 06 00 02 00 00 00 04")
     control("00 09 01 00 00 00 00 00")
     control("81 06 00 22 04 00 17 00")
+    control("a1 81 00 01 01 00 22 00")  # UVC probe
 
     def report(payload):
         control("21 09 01 03 04 00 09 00", bytes.fromhex("01 " + payload).ljust(9, b"\0"))
@@ -185,8 +186,8 @@ def simulate(build, ss, dead_flash=False):
     assert rows[0x5700][0][4:] == bytes.fromhex("00 00 00 80")  # DCTL.RUN_STOP
     assert rows[0x3800][0][:4] == bytes.fromhex("00 fb 00 00")  # SETUP buffer
     lengths = [int.from_bytes(row[:4], "little") for row in rows[0x3818]]
-    assert lengths == [18, 76 if ss else 70, 23, 9, 9, 9, 8, 512, 18], lengths
-    responses = [b"".join(rows[addr][i] for addr in range(0x3c00, 0x3c50, 8))[:n]
+    assert lengths == [18, 692 if ss else 576, 23, 34, 9, 9, 9, 8, 512, 18], lengths
+    responses = [b"".join(rows[addr][i] for addr in range(0x3c00, 0x3f00, 8))[:n]
                  for i, n in enumerate(lengths)]
     # DEPCMDPAR1 and the TRB size/control words for every status-OUT stage.
     for status, out_cmd, in_cmd in zip(rows[0x3828], rows[0x5800], rows[0x5810], strict=True):
@@ -194,16 +195,31 @@ def simulate(build, ss, dead_flash=False):
         assert out_cmd[4:] == struct.pack("<I", 0xf820)
         assert in_cmd[4:] == struct.pack("<I", 0xf810)
     assert len(rows[0x3828]) == len(lengths)
-    device, config, hid, reg, info, flash, status, _, reset = responses
+    device, config, hid, probe, reg, info, flash, status, _, reset = responses
     assert device == reset and device[8:12] == bytes.fromhex("5f 34 32 21")
     assert device[7] == (9 if ss else 64)
-    assert config[2:5] == bytes([len(config), 0, 5])
-    for i in range(4):
-        assert config[9+i*9:18+i*9] == bytes([9, 4, i, 0, 0, 255, 0, 0, 0])
-    assert config[45:51] == bytes([9, 4, 4, 0, 1, 3])
-    assert config[60:63] == bytes([0x22, len(hid), 0])
-    assert config[63:70] == bytes.fromhex("07 05 84 03 40 00 10")
-    assert config[70:] == (bytes.fromhex("06 30 00 00 40 00") if ss else b"")
+    assert config[2:5] == struct.pack("<HB", len(config), 5)
+    parts, at = [], 0
+    while at < len(config):
+        assert config[at], at
+        parts.append(config[at:at + config[at]])
+        at += config[at]
+    assert at == len(config)
+    interfaces = {p[2]: (p[4], p[5], p[6]) for p in parts if p[1] == 4}
+    assert interfaces == {0: (0, 14, 1), 1: (1, 14, 2), 2: (0, 255, 0), 3: (0, 255, 0), 4: (1, 3, 0)}
+    first = next(i for i, p in enumerate(parts) if p[1] == 4 and p[2] == 1)
+    streaming = [p for p in parts[first:] if p[1] == 0x24]
+    assert streaming[0][3] == 1 and len(streaming[0]) == 14
+    assert int.from_bytes(streaming[0][4:6], "little") == sum(map(len, streaming))
+    frames = [p for p in streaming if p[2] == 5]
+    assert streaming[1][4] == len(frames) == 11 and [p[3] for p in frames] == list(range(1, 12))
+    assert all(len(p) == 26 + 4 * p[25] for p in frames)
+    assert [p for p in parts if p[1] in (5, 0x30)] == [bytes.fromhex(x) for x in (
+        ("07 05 83 02 00 04 00", "06 30 0f 00 00 00", "07 05 84 03 40 00 10", "06 30 00 00 40 00") if ss else
+        ("07 05 83 02 00 02 00", "07 05 84 03 40 00 10"))]
+    assert next(p for p in parts if p[1] == 0x21)[6:9] == bytes([0x22, len(hid), 0])
+    size, payload = struct.unpack("<2I", probe[18:26])
+    assert probe[2:4] == b"\1\1" and size == 1920 * 1080 * 2 and payload == (29696 if ss else 15360)
     assert hid[7:9] == bytes([0x85, 1]) and hid[-5:] == bytes.fromhex("95 08 b1 02 c0")
     assert reg == bytes.fromhex("01 b5 d1 48 64 00 00 00 00")
     assert info[:3] == bytes.fromhex("01 a1 04") and info[3] >= 15, info.hex()
