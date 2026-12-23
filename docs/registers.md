@@ -313,7 +313,7 @@ Measured on the card in [MS2130S.md](MS2130S.md) unless marked *stock* (taken fr
 
 * `0xD100 + n * 0x40`: clock generator channel n (1 USB, 2 SDRAM, 3 output pixel clock and receiver reference); gates in `0xF00E` bit n. VCO = 24 MHz × (`+8` integer + `+9..+11` 20-bit fraction), output = VCO / (2 << `+5`). `+0x10 = 1` applies a new ratio, also on a running clock. `+0x16` bits 2:0 read 3 or 7 while running.
 * `0xF007`: bit 7 = output follows the input frame by frame (needs an output clock 1 to 2 % fast; with less it runs free or drops frames, depending on the size), bits 1:0 = output enables.
-* `0xF130`: bits 1:0 = input encoding (*stock*: 0 RGB, 2 4:2:2, 1 4:4:4, 3 4:2:0; only RGB tested), bit 4 = BT.709 instead of BT.601 for RGB input. `0xF131` bit 4 = scale full-range RGB to limited-range YCbCr. `0xF135` bit 0 has nearly the same effect. Clearing `0xF131` bit 3 stopped the stream.
+* `0xF130`: bits 1:0 = input encoding (*stock*: 0 RGB, 2 4:2:2, 1 4:4:4, 3 4:2:0; 4:2:0 not tested), bit 4 = BT.709 instead of BT.601 for RGB input. `0xF131` bit 4 = scale full-range RGB to limited-range YCbCr. `0xF135` bit 0 has nearly the same effect. Clearing `0xF131` bit 3 stopped the stream.
 * `0xF5xx`: SDRAM and frame buffer, laid out as on the MS2130. `0xF5B5 = 0` also stopped the periodic drops with a slow output clock (not used).
 * `0xF610..0xF617`: input and stored width/height; `0xF622..0xF629`: stored and output width/height. The scalers take sizes instead of ratios (`0xF632`/`0xF633` bit 7).
 * `0xF638..0xF64F`, `0xF65A..0xF65D`: output timing, see `timing_configure()`.
