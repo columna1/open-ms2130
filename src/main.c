@@ -101,7 +101,7 @@ void main(void) {
     xinit_fixup();
 
 #ifdef BOARD_MS2130S
-    /* USB recovery first, then video (YUY2) and HDMI input. No audio yet. */
+    /* USB recovery first, then video and HDMI input. No audio yet. */
     spi_flash_init();
     flash_trial_clear_header();
     settings_init();

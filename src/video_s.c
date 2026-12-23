@@ -9,7 +9,8 @@
  * MS2130S video path, in the register order of the stock firmware (docs/MS2130S.md):
  * HDMI input -> pre-scaler (0xF60x) -> frame buffer (0xF58x, SDRAM) -> scaler (0xF62x)
  * -> output timing (0xF638..0xF65D) -> packetizer (0xF72x) -> DWC3 SRAM -> EP 0x83.
- * Replaces video.c, whose clock, scaler and timing registers the S does not have. YUY2 only.
+ * MJPEG goes through the encoder at 0xFE00 between the output timing and the packetizer.
+ * Replaces video.c, whose clock, scaler and timing registers the S does not have.
  */
 #ifndef XREG
 #define XREG(addr) (*((volatile __xdata uint8_t *)(addr)))
@@ -312,16 +313,86 @@ static void pipeline_configure(uint16_t out_w, uint16_t out_h, uint8_t fps) {
     set8(0xF620u, 0x01u);
 }
 
-static void timing_configure(const __code vmode_t *m, uint8_t fps) {
+/* --- MJPEG encoder ---
+ * The MS2130's block at 0xFE00 instead of 0xF800, with eight engines that take turns, one
+ * 16x8 MCU each. Every MCU starts with a restart marker (DRI = 1). The registers are
+ * write-only: reads return whatever was on the bus. */
+
+/* The same IJG quality 75 tables as video.c, zig-zag, luma then chroma */
+static const __code uint8_t jpeg_qtab_q75[128] = {
+    /* Luma (K.1 * 0.50, zig-zag order) */
+    0x08, 0x06, 0x06, 0x07, 0x06, 0x05, 0x08, 0x07, 0x07, 0x07, 0x09, 0x09, 0x08, 0x0A, 0x0C, 0x14,
+    0x0D, 0x0C, 0x0B, 0x0B, 0x0C, 0x19, 0x12, 0x13, 0x0F, 0x14, 0x1D, 0x1A, 0x1F, 0x1E, 0x1D, 0x1A,
+    0x1C, 0x1C, 0x20, 0x24, 0x2E, 0x27, 0x20, 0x22, 0x2C, 0x23, 0x1C, 0x1C, 0x28, 0x37, 0x29, 0x2C,
+    0x30, 0x31, 0x34, 0x34, 0x34, 0x1F, 0x27, 0x39, 0x3D, 0x38, 0x32, 0x3C, 0x2E, 0x33, 0x34, 0x32,
+    /* Chroma (K.2 * 0.50, zig-zag order; hardware inserts DQT table ID 0x01 automatically) */
+    0x09, 0x09, 0x09, 0x0C, 0x0B, 0x0C, 0x18, 0x0D, 0x0D, 0x18, 0x32, 0x21, 0x1C, 0x21, 0x32, 0x32,
+    0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
+    0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
+    0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32
+};
+
+#define JPEG_ENGINES 8u
+
+/* Once per start, before the pipeline runs: done again on a running bridge, as stock does,
+ * the SOF0 marker had a height or width of 0. */
+static void jpeg_configure(uint16_t w, uint16_t h) {
+    uint16_t reg = 0xFE04u, count;
+    uint16_t rows = h >> 3;
+    uint8_t cols = (uint8_t)(w >> 4);
+    uint8_t rem = cols & 7u, i, ea = EA;
+
+    EA = 0;
+    XREG(0xFE20) = 0x02u;
+    __asm nop __endasm; __asm nop __endasm; __asm nop __endasm; __asm nop __endasm;
+    __asm nop __endasm; __asm nop __endasm; __asm nop __endasm; __asm nop __endasm;
+    XREG(0xFE20) = 0u;
+    XREG(0xFE20) = 0x01u;                 /* 7:6 = 0: eight engines */
+    for (i = 0u; i < 4u; i++) XREG(0xFE00u + i) = 0u;
+    cols >>= 3;
+    for (i = 0u; i < JPEG_ENGINES; i++) {
+        count = rows * (uint8_t)(cols + (i < rem ? 1u : 0u)) - 1u;
+        XREG(reg) = (uint8_t)(h >> 8);
+        XREG(reg + 1u) = (uint8_t)h;
+        XREG(reg + 2u) = 0x01u;
+        XREG(reg + 3u) = 0xE6u;           /* the MS2130's 0xE2 + restart markers */
+        XREG(reg + 4u) = 0u;
+        XREG(reg + 5u) = 0u;
+        XREG(reg + 6u) = (uint8_t)(count >> 8);
+        XREG(reg + 7u) = (uint8_t)count;
+        reg = i ? reg + 8u : 0xFE30u;
+    }
+    XREG(0xFE0C) = (uint8_t)(w >> 8);
+    XREG(0xFE0D) = (uint8_t)w;
+    for (i = 0u; i < 18u; i++) {
+        static const __code uint8_t comp[18] = {  /* 4:2:2 */
+            0, 0, 0, 0, 0x21, 0x10, 0, 0, 0x11, 0x07, 0, 0, 0x11, 0x07, 0, 0, 0, 1
+        };
+        XREG(0xFE0Eu + i) = comp[i];
+    }
+    XREG(0xFE26) = 0u;
+    for (i = 0u; i < 128u; i++) XREG(0xFE27) = jpeg_qtab_q75[i];
+    put16(0xFE21u, w);
+    put16(0xFE23u, h);
+    for (i = 0u; i < 3u; i++) XREG(0xFE00u + i) = 0u;
+    XREG(0xFE03) = 0x01u;
+    EA = ea;
+}
+
+static void timing_configure(const __code vmode_t *m, uint8_t fps, uint8_t is_mjpeg) {
     static __xdata uint16_t t[8];
     static __xdata uint32_t rate;
     uint8_t i;
     cur_htot = m->ht;
     cur_vtot = m->vt;
-    /* 0.05 % fast: with 0xF007 bit 7 the output waits for the input and follows it frame by frame.
-     * Only 0.004 % slower than the input it dropped one frame in 17 (1280x1024) or 68 (1024x768). */
+    /* With 0xF007 bit 7 the output waits for the input and follows it frame by frame, if its own
+     * clock is fast enough. At 0.05 % some sizes ran free and 1280x960 dropped one frame in 6
+     * (1280x720 one in 44); 0.5 % was still not enough, 1 % and 2 % were for every size.
+     * At other rates there is nothing to follow, and the margin would change the frame rate. */
     rate = (uint32_t)m->ht * m->vt * fps / 1000uL;
-    vid_dbg_clk3 = clock_set(CLK_PIXEL, rate + (rate >> 11) + 1uL);
+    rate += 1uL + (rate >> ((vid_dbg_mode == 2u
+                             && vid_dbg_src_rate <= (uint16_t)fps * 101u) ? 6 : 11));
+    vid_dbg_clk3 = clock_set(CLK_PIXEL, rate);
     t[0] = m->ht;
     t[1] = m->vt;
     t[2] = m->hs;
@@ -334,18 +405,19 @@ static void timing_configure(const __code vmode_t *m, uint8_t fps) {
     for (i = 4u; i < 8u; i++) put16(0xF640u + ((uint16_t)i << 1), t[i]);
     put16(0xF65Au, t[7]);
     put16(0xF65Cu, t[1] - t[7]);
-    clr8(0xF04Cu, 0x02u);          /* YUY2 */
+    mod8(0xF04Cu, 0x02u, is_mjpeg ? 0x02u : 0u);
     clr8(0xFC80u, 0x01u);          /* no sharpening (stock turns it on): 1:1 is pixel-exact */
     clr8(0xFC85u, 0x02u);
 }
 
 /* Stock 0xAB86 */
-static void pipeline_start(uint8_t fps) {
+static void pipeline_start(const __code vmode_t *m, uint8_t fps, uint8_t is_mjpeg) {
     set8(0xF003u, 0xFCu);
     set8(0xF004u, 0x6Fu);
     set8(0xF00Bu, 0xFCu);
     set8(0xF00Cu, 0x7Bu);
     clr8(0xF050u, 0x01u);
+    if (is_mjpeg) jpeg_configure(m->w, m->h);
     set8(0xF007u, (vid_dbg_mode == 2u) ? 0x83u : 0x03u);
     wait_ms(50u);                           /* an input and an output frame */
     if (fps < 30u) wait_ms(20u);
@@ -421,7 +493,6 @@ static void packetizer_setup(void) {
  * nothing takes its first lines. */
 void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval_100ns, uint8_t is_mjpeg) {
     uint8_t i, fps;
-    (void)is_mjpeg;
     for (i = 0u; i < VMODES - 1u; i++) {
         if (vmodes[i].w == width && vmodes[i].h == height) break;
     }
@@ -443,14 +514,16 @@ void video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval
     src_h = height;
     input_format();
     pipeline_configure(vmodes[i].w, vmodes[i].h, fps);
-    timing_configure(&vmodes[i], fps);
-    pipeline_start(fps);
+    timing_configure(&vmodes[i], fps, is_mjpeg);
+    pipeline_start(&vmodes[i], fps, is_mjpeg);
 }
 
 void video_stream_stop(void) {
     if (video_streaming) {
         video_streaming = 0u;
         XREG(REG_VID_PKT_CTRL) = VID_PKT_STOP;
+        XREG(0xFE03) = 0u;             /* encoder off */
+        XREG(0xFE20) = 0x02u;
         pipeline_stop();
     }
     dwc3_ep_bulk_in_stop(DWC3_EP_BULK_IN_NUM);

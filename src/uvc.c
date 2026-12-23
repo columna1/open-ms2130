@@ -57,11 +57,11 @@
 #define B2(v) ((v) & 0xFFu), (((v) >> 8) & 0xFFu)
 
 #ifdef BOARD_MS2130S
-#define UVC_FRAMES_NUM 11u   /* stock's sizes, YUY2 only so far */
-#define UVC_FORMATS    1u
+#define UVC_FRAMES_NUM 11u   /* stock's sizes */
+#define UVC_FRAMES_MJPEG UVC_FRAMES_NUM
 #else
 #define UVC_FRAMES_NUM 14u   /* + 2560x1440 (15) where listed */
-#define UVC_FORMATS    2u
+#define UVC_FRAMES_MJPEG (UVC_FRAMES_NUM + 1u)
 #endif
 
 /* Frame sizes for bFrameIndex 1..15: width / 16, height / 8 */
@@ -124,16 +124,16 @@ static const __code uint8_t hs_yuy2_rates[UVC_FRAMES_NUM] = {
 
 /* MJPEG format #2 (11 B; 15 frames, same at both speeds) */
 #define UVC_VS_FORMAT_MJPEG \
-    11, 0x24, 0x06, 2, UVC_FRAMES_NUM + 1u, 0x01, 1, 0, 0, 0, 0
+    11, 0x24, 0x06, 2, UVC_FRAMES_MJPEG, 0x01, 1, 0, 0, 0, 0
 
 /* VS class-specific totals (wTotalLength of VS_INPUT_HEADER): header, YUY2 format + frames
  * + colour, MJPEG format + frames + colour */
 #define UVC_VS_SS_TOTAL (15u + 27u + 690u + 6u + 11u + 686u + 6u)  /* 1441 */
 #define UVC_VS_HS_TOTAL (15u + 27u + 540u + 6u + 11u + 686u + 6u)  /* 1291 */
 
-/* MS2130S: one format, 11 frames of 5 rates (SuperSpeed) or 29 rates in all (High-Speed) */
-#define UVC_VS_S_SS_TOTAL (14u + 27u + 11u * 46u + 6u)
-#define UVC_VS_S_HS_TOTAL (14u + 27u + 11u * 26u + 4u * 29u + 6u)
+/* MS2130S: 11 frames of 5 rates per format, but 29 rates in all for High-Speed YUY2 */
+#define UVC_VS_S_SS_TOTAL (15u + 27u + 11u * 46u + 6u + 11u + 11u * 46u + 6u)
+#define UVC_VS_S_HS_TOTAL (15u + 27u + 11u * 26u + 4u * 29u + 6u + 11u + 11u * 46u + 6u)
 #define UVC_CFG_S_SS_LEN  (9u + 68u + UVC_VS_S_SS_TOTAL + 13u + 18u + 31u)
 #define UVC_CFG_S_HS_LEN  (9u + 68u + UVC_VS_S_HS_TOTAL + 7u + 18u + 25u)
 
@@ -219,8 +219,8 @@ static __xdata uint32_t fr_px;
 static uint8_t uvc_frame(uint8_t fmt, uint8_t fidx) {
     uint8_t i = (uint8_t)(fidx - 1u);
 #ifdef BOARD_MS2130S
-    if (fmt != 1u || i >= UVC_FRAMES_NUM) return 0u;
-    fr_rl = usb_hid_is_superspeed() ? RL_5R : hs_yuy2_rates[i];
+    if ((uint8_t)(fmt - 1u) >= 2u || i >= UVC_FRAMES_NUM) return 0u;
+    fr_rl = (fmt == 2u || usb_hid_is_superspeed()) ? RL_5R : hs_yuy2_rates[i];
 #else
     if ((uint8_t)(fmt - 1u) >= 2u || i >= UVC_FRAMES_NUM + 1u) return 0u;
     if (fmt == 1u && !usb_hid_is_superspeed()) {
@@ -276,17 +276,14 @@ void uvc_put_config(void) {
     ep0_put16(ss ? UVC_CFG_S_SS_LEN : UVC_CFG_S_HS_LEN);
     ep0_put_bytes(cfg_head, sizeof(cfg_head));
     ep0_put(ss ? 62u : 250u);
-    ep0_put_bytes(cfg_vc, sizeof(cfg_vc) - 4u);
-    ep0_put(14u);                                    /* VS_INPUT_HEADER, one format */
-    ep0_put(0x24u);
-    ep0_put(0x01u);
-    ep0_put(1u);
+    ep0_put_bytes(cfg_vc, sizeof(cfg_vc));
     ep0_put16(ss ? UVC_VS_S_SS_TOTAL : UVC_VS_S_HS_TOTAL);
-    ep0_put_bytes(cfg_vs_head, 8u);
-    ep0_put_bytes(cfg_vs_head + 9, sizeof(cfg_vs_head) - 9u);
+    ep0_put_bytes(cfg_vs_head, sizeof(cfg_vs_head));
     ep0_put(UVC_FRAMES_NUM);
     ep0_put_bytes(cfg_yuy2_tail, sizeof(cfg_yuy2_tail));
     put_frames(1u, 0x05u);
+    ep0_put_bytes(cfg_mjpeg, sizeof(cfg_mjpeg));
+    put_frames(2u, 0x07u);
     ep0_put_bytes(cfg_bulk, sizeof(cfg_bulk));
     if (ss) ep0_put_bytes(cfg_bulk_ss, sizeof(cfg_bulk_ss));
     else    ep0_put16(0x0002u);
@@ -402,7 +399,7 @@ void uvc_init(void) {
 /* Clamp a (format, frame, interval) request to something the active descriptors list; leaves
  * the frame in fr_* */
 static void uvc_resolve(uint8_t *fmt, uint8_t *fidx, uint32_t *ival) {
-    if (*fmt < 1u || *fmt > UVC_FORMATS) *fmt = 1u;
+    if (*fmt < 1u || *fmt > 2u) *fmt = 1u;
     if (!uvc_frame(*fmt, *fidx)) {
         *fidx = 1u;
         uvc_frame(*fmt, 1u);

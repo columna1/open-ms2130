@@ -107,7 +107,7 @@ def simulate(build, ss, dead_flash=False):
         cmds.append(put(0x3b00, bytes.fromhex(setup)))
         events(0x40)  # SETUP complete
         if setup.startswith(('80', '81', 'a1', 'c1')):
-            cmds.extend(['dx 0x3810 0x381f', 'dx 0x3c00 0x3eff'])
+            cmds.extend(['dx 0x3810 0x381f', 'dx 0x3890 0x38af', 'dx 0x3400 0x37ff', 'dx 0x3c00 0x3fff'])
             events(0x42, 0x20c0)  # IN complete, OUT status ready
             # The S core can write the old SETUP TRB back this late. It must
             # not land on the OUT status TRB.
@@ -124,7 +124,7 @@ def simulate(build, ss, dead_flash=False):
     events(0x101, 0x201)  # bus reset, connect done
     control("80 06 00 01 00 00 12 00")
     control("00 05 03 00 00 00 00 00")
-    control("80 06 00 02 00 00 00 04")
+    control("80 06 00 02 00 00 00 08")
     control("00 09 01 00 00 00 00 00")
     control("81 06 00 22 04 00 17 00")
     control("a1 81 00 01 01 00 22 00")  # UVC probe
@@ -186,14 +186,20 @@ def simulate(build, ss, dead_flash=False):
     assert rows[0x5700][0][4:] == bytes.fromhex("00 00 00 80")  # DCTL.RUN_STOP
     assert rows[0x3800][0][:4] == bytes.fromhex("00 fb 00 00")  # SETUP buffer
     lengths = [int.from_bytes(row[:4], "little") for row in rows[0x3818]]
-    assert lengths == [18, 692 if ss else 576, 23, 34, 9, 9, 9, 8, 512, 18], lengths
-    responses = [b"".join(rows[addr][i] for addr in range(0x3c00, 0x3f00, 8))[:n]
+    # Longer than 1 KB: two chained TRBs (1 KB at FC00, the rest at F400)
+    total = 1216 if ss else 1100
+    chain = [rows[addr][1] for addr in range(0x3890, 0x38b0, 8)]
+    assert chain[0][:2] == b"\0\xfc" and chain[1] == struct.pack("<2I", 1024, 0x455), chain
+    assert chain[2][:2] == b"\0\xf4" and chain[3] == struct.pack("<2I", total - 1024, 0xc53), chain
+    lengths[1] = total
+    assert lengths == [18, total, 23, 34, 9, 9, 9, 8, 512, 18], lengths
+    responses = [b"".join(rows[addr][i] for addr in [*range(0x3c00, 0x4000, 8), *range(0x3400, 0x3800, 8)])[:n]
                  for i, n in enumerate(lengths)]
     # DEPCMDPAR1 and the TRB size/control words for every status-OUT stage.
-    for status, out_cmd, in_cmd in zip(rows[0x3828], rows[0x5800], rows[0x5810], strict=True):
+    for i, (status, out_cmd, in_cmd) in enumerate(zip(rows[0x3828], rows[0x5800], rows[0x5810], strict=True)):
         assert status == struct.pack("<2I", 0, 0xc43)
         assert out_cmd[4:] == struct.pack("<I", 0xf820)
-        assert in_cmd[4:] == struct.pack("<I", 0xf810)
+        assert in_cmd[4:] == struct.pack("<I", 0xf890 if i == 1 else 0xf810)
     assert len(rows[0x3828]) == len(lengths)
     device, config, hid, probe, reg, info, flash, status, _, reset = responses
     assert device == reset and device[8:12] == bytes.fromhex("5f 34 32 21")
@@ -209,11 +215,15 @@ def simulate(build, ss, dead_flash=False):
     assert interfaces == {0: (0, 14, 1), 1: (1, 14, 2), 2: (0, 255, 0), 3: (0, 255, 0), 4: (1, 3, 0)}
     first = next(i for i, p in enumerate(parts) if p[1] == 4 and p[2] == 1)
     streaming = [p for p in parts[first:] if p[1] == 0x24]
-    assert streaming[0][3] == 1 and len(streaming[0]) == 14
+    assert streaming[0][3] == 2 and len(streaming[0]) == 15
     assert int.from_bytes(streaming[0][4:6], "little") == sum(map(len, streaming))
-    frames = [p for p in streaming if p[2] == 5]
-    assert streaming[1][4] == len(frames) == 11 and [p[3] for p in frames] == list(range(1, 12))
-    assert all(len(p) == 26 + 4 * p[25] for p in frames)
+    for kind in 4, 6:  # YUY2, MJPEG: each format, then its frames
+        form = next(p for p in streaming if p[2] == kind)
+        frames = [p for p in streaming if p[2] == kind + 1]
+        assert form[3] == kind // 2 - 1 and form[4] == len(frames) == 11
+        assert [p[3] for p in frames] == list(range(1, 12))
+        assert all(len(p) == 26 + 4 * p[25] for p in frames)
+    assert all(p[25] == 5 for p in frames)  # MJPEG has every rate at both speeds
     assert [p for p in parts if p[1] in (5, 0x30)] == [bytes.fromhex(x) for x in (
         ("07 05 83 02 00 04 00", "06 30 0f 00 00 00", "07 05 84 03 40 00 10", "06 30 00 00 40 00") if ss else
         ("07 05 83 02 00 02 00", "07 05 84 03 40 00 10"))]

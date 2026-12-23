@@ -19,6 +19,9 @@ static uint8_t *simreg(unsigned addr);
 #define nop
 #include "../src/video_s.c"
 
+unsigned char EA = 1;
+static uint8_t qt[128];
+static unsigned qn, jpeg_on, jpeg_early;
 static unsigned last_addr;
 static uint32_t phase_mask, ticks;
 static int flushed;                 /* 1 = held in reset while running, 2 = released */
@@ -35,6 +38,13 @@ static void hardware(void) {
         ran_before_output = regs[0xF720] == 0x89 && kicked && (regs[0xF00B] & 0xFC) == 0xFC && !(regs[0xF050] & 1);
     }
     if (last_addr == 0xF72A) flushed = (regs[0xF72A] == 0x80 && regs[0xF720] == 0x89) ? 1 : flushed ? 2 : 0;
+    if (last_addr == 0xFE27) { CHECK(qn < 128); qt[qn++] = regs[0xFE27]; }
+    if (last_addr == 0xFE26) qn = regs[0xFE26];
+    if (last_addr >= 0xFE00 && last_addr < 0xFE70 && last_addr != 0xFE03 && EA && regs[0xFE20] == 1) jpeg_early = 1;   /* not masked */
+    if (last_addr == 0xFE03 && regs[0xFE03] == 1) {
+        jpeg_on++;                                /* before any video, out of reset */
+        CHECK(regs[0xFE20] == 1 && !(regs[0xF007] & 0x80) && !(regs[0xF04C] & 1) && !(regs[0xF050] & 1));
+    }
     /* each clock channel locks once enabled and applied */
     for (int ch = 2; ch < 4; ch++) {
         unsigned b = 0xD100 + ch * 64;
@@ -79,7 +89,7 @@ int main(void) {
     /* 1024x768p60 -> 640x480p60, as programmed live */
     start(640, 480, 166666);
     CHECK(vid_dbg_mode == 2);
-    CHECK(regs[0xD1C5] == 5 && regs[0xD1C8] == 67 && regs[0xD1CA] == 0xC1 && regs[0xD1CB] == 3);
+    CHECK(regs[0xD1C5] == 5 && regs[0xD1C8] == 68 && regs[0xD1C9] == 0xBB && regs[0xD1CA] == 2 && regs[0xD1CB] == 4);
     static const uint16_t v[][2] = {
         {0xF610, 1024}, {0xF612, 768}, {0xF614, 640}, {0xF616, 480}, {0xF11C, 640}, {0xF622, 640}, {0xF624, 640},
         {0xF626, 480}, {0xF628, 480}, {0xF638, 800}, {0xF63A, 525}, {0xF63C, 96}, {0xF63E, 2}, {0xF640, 64},
@@ -122,10 +132,48 @@ int main(void) {
         CHECK(got / want < 1.0011 && got / want > 1.0002);
         video_stream_stop();
     }
+    /* 1.6 % fast only where the output can follow the input */
+    static const struct { uint32_t ticks; int fps, follow; } m[] = {
+        {400000, 60, 1}, {400400, 60, 1}, {397900, 60, 1}, {400000, 50, 0}, {400000, 30, 0},
+        {480000, 50, 1}, {480000, 60, 0}, {800000, 30, 1}, {800000, 60, 0}, {200000, 60, 0}, {320000, 60, 0}};
+    for (unsigned i = 0; i < sizeof(m) / sizeof(m[0]); i++) {
+        ticks = m[i].ticks;
+        start(1280, 960, 10000000u / m[i].fps);
+        double got = (regs[0xD1C8] + (regs[0xD1C9] | regs[0xD1CA] << 8 | regs[0xD1CB] << 16) / 1048576.0) * 24e6 / (2 << regs[0xD1C5]);
+        got /= 1712.0 * 994 * m[i].fps;
+        CHECK(m[i].follow ? got > 1.015 && got < 1.017 : got > 1.0002 && got < 1.0011);
+        video_stream_stop();
+    }
     in_w = 200;
     CHECK(video_check_input(640, 480, 166666, 0) == VID_IN_OOR_SIZE);
     locked = 0;
     CHECK(video_check_input(640, 480, 166666, 0) == VID_IN_NO_SIGNAL);
+
+    /* MJPEG: the register values that gave correct pictures on the card */
+    locked = 1; ss = 1; ticks = 400000; in_w = 1024; in_h = 768;
+    static const uint16_t js[][4] = {{640, 480, 299, 299}, {1360, 768, 1055, 959}, {1920, 1080, 2024, 2024}, {720, 576, 431, 359}};
+    for (unsigned i = 0; i < 4; i++) {
+        unsigned w = js[i][0], h = js[i][1], rem = w / 16 % 8, sum = 0;
+        jpeg_on = jpeg_early = 0;
+        kicked = output_seen = ran_before_output = flushed = 0;
+        video_stream_start(w, h, 166666, 1);
+        CHECK(jpeg_on == 1 && !jpeg_early && EA == 1 && (regs[0xF04C] & 3) == 3 && ran_before_output);
+        for (unsigned g = 0; g < 8; g++) {
+            const uint8_t *r = &regs[g ? 0xFE30 + (g - 1) * 8 : 0xFE04];
+            unsigned n = r[6] << 8 | r[7];
+            CHECK((unsigned)(r[0] << 8 | r[1]) == h && r[2] == 1 && r[3] == 0xE6 && !r[4] && !r[5]);
+            CHECK(n == (g < rem ? js[i][2] : js[i][3]));
+            sum += n + 1;
+        }
+        CHECK(sum == w / 16 * (h / 8));
+        CHECK((unsigned)(regs[0xFE0C] << 8 | regs[0xFE0D]) == w && r16(0xFE21) == w && r16(0xFE23) == h);
+        CHECK(!memcmp(&regs[0xFE0E], "\0\0\0\0\x21\x10\0\0\x11\x07\0\0\x11\x07\0\0\0\1", 18));
+        CHECK(qn == 128 && qt[0] == 8 && qt[63] == 0x32 && qt[64] == 9 && qt[127] == 0x32);
+        video_stream_stop();
+        CHECK(regs[0xFE20] == 2 && regs[0xFE03] == 0 && !(regs[0xF04C] & 2));
+    }
+    video_stream_start(640, 480, 166666, 0);
+    CHECK(!(regs[0xF04C] & 2) && regs[0xFE03] == 0);
     puts("MS2130S video tests passed");
     return 0;
 }
