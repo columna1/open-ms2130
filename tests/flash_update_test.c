@@ -75,6 +75,7 @@ static void shift(void) {
         if (pos < sizeof cmd) cmd[pos] = in;
         if (cmd[0] == 0x05 && pos == 1) dat = (failing(STUCK) || busy) ? 3 : 0;
         if (cmd[0] == 0x05 && pos == 1 && busy) busy--;
+        if (cmd[0] == 0x9F && pos >= 1 && pos <= 3) dat = "\x5E\x60\x13"[pos - 1];
         if (cmd[0] == 0x03 && pos >= 4) dat = flash[(cmd_addr() + pos - 4) % FLASH_SIZE];
         if (cmd[0] == 0x03 || cmd[0] == 0x02 || cmd[0] == 0x20) CHECK(!busy || fault);
         if (failing(FF)) dat = 0xFF;
@@ -93,6 +94,9 @@ static const uint8_t *code_at(unsigned a) { CHECK(a < 0x1000 - 0x30); return &co
 
 #include "../src/spi_flash.c"
 #include "../src/flash_update.c"
+#include "../src/settings.c"
+static uint8_t hpd;
+void hdmirx_set_hpd_policy(uint8_t p) { hpd = p; }
 
 static uint8_t image[(IMAGE_LEN + 255) & ~255u];
 static void reset(void) {
@@ -237,6 +241,39 @@ static void test_faults(void) {
     }
 }
 
+/* Saved settings: kept over a restart, never outside their sector, also during the header rewrite */
+static void test_settings(void) {
+    boot(); memset(flash + IMAGE_LEN, 0xFF, FLASH_SIZE - IMAGE_LEN);
+    settings_init(); settings_apply();
+    CHECK(settings_state() == SETTINGS_ST_EMPTY && hpd == HDMI_HPD_ALWAYS);
+    CHECK(settings_set(SETTING_HPD_ON_STREAM, 1) == SETTINGS_OK && settings_set(SETTING_FORCE_USB2, 0) == SETTINGS_OK);
+    settings_init(); settings_apply();
+    CHECK(settings_state() == SETTINGS_ST_LOADED && settings_slots_used() == 2 && hpd == HDMI_HPD_ON_STREAM);
+    CHECK(settings_get(SETTING_HPD_ON_STREAM) == 1 && settings_get(SETTING_FORCE_USB2) == 0);
+    for (int i = 0; i < 600; i++) CHECK(settings_set(SETTING_FORCE_USB2, (uint8_t)(i & 1)) == SETTINGS_OK);   /* wraps */
+    CHECK(erases[0x20] >= 2); settings_init();
+    CHECK(settings_get(SETTING_FORCE_USB2) == 1 && settings_get(SETTING_HPD_ON_STREAM) == 1);
+    /* A save at any point of the header rewrite disturbs neither */
+    for (int at = 0; at < 60; at++) {
+        boot(); configured(); settings_init();
+        for (int i = 0; i < 200 && trial_dbg_state != TRIAL_DONE; i++) {
+            if (i == at) CHECK(settings_set(SETTING_FORCE_USB2, (uint8_t)(at & 1)) == SETTINGS_OK);
+            flash_trial_poll();
+            CHECK(!bootable() || !memcmp(flash, image, IMAGE_LEN));
+        }
+        CHECK(trial_dbg_state == TRIAL_DONE && bootable() && !memcmp(flash, image, IMAGE_LEN));
+        settings_init(); CHECK(settings_get(SETTING_FORCE_USB2) == (at & 1));
+    }
+    /* An update leaves them alone, and a dead flash is reported */
+    flash_update_begin(); update(0, 0x181); CHECK(flash_update_state == FLASH_UPDATE_DONE);
+    settings_init(); CHECK(settings_get(SETTING_HPD_ON_STREAM) == 1);
+    CHECK(settings_reset() == SETTINGS_OK); settings_init(); CHECK(settings_get(SETTING_HPD_ON_STREAM) == SETTINGS_UNSET);
+    for (unsigned a = 0x18034; a < FLASH_SIZE; a++) CHECK(a >> 12 == 0x20 || flash[a] == 0xFF || a < 0x19000);
+    fault = DEAD; fail_at = 0;
+    CHECK(settings_set(SETTING_FORCE_USB2, 1) == SETTINGS_ERR_WRITE); CHECK(xfers < 30000000);
+    settings_init(); CHECK(settings_state() == SETTINGS_ST_DISABLED && settings_set(SETTING_FORCE_USB2, 1) == SETTINGS_ERR_DISABLED);
+}
+
 int main(void) {
     unsigned h = 0, c = 0;
     memset(image, 0xFF, sizeof image);
@@ -252,6 +289,7 @@ int main(void) {
         test_update();
         test_refused();
         test_faults();
+        test_settings();
     }
     puts("flash_update_test passed");
     return 0;

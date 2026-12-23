@@ -650,7 +650,7 @@ static int settings_cmd(int argc, char **argv, int argi) {
         return 3;
     }
     if ((r = read_page(12, d)) != 0) return r;
-    printf("Store      : %s, %u/256 records used, flash 2^%u bytes, at 0x010000\n",
+    printf("Store      : %s, %u/256 records used, flash 2^%u bytes\n",
            d[0] < 3 ? st[d[0]] : "?", le16(d + 1), d[5]);
     printf("latency    : %s\n", saved_name(d[3], "low (single-buffer, can tear)", "tearfree (double-buffer)"));
     printf("pillarbox  : %s\n", saved_name(d[4], "on (pillarbox/letterbox)", "off (stretch)"));

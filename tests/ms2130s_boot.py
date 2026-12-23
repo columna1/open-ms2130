@@ -162,6 +162,10 @@ def simulate(build, ss, dead_flash=False, hang=False):
     control("a1 01 01 03 04 00 09 00")
     report("a1 04")
     control("a1 01 01 03 04 00 09 00")
+    # Settings: the S has no latency mode, and this flash's ID leaves no room for the store
+    for setting in ("a2 01", "a2 04 01 01", "a2 04 01 00", "a2 84 01 01"):
+        report(setting)
+        control("a1 01 01 03 04 00 09 00")
     # Trace SPI bytes after startup. Model a NOR that is always ready.
     cmds.extend(['commands 6 expression /x sfr[0xc9];expression sfr[0xc9]=0x5a;run'])
     report("fe")
@@ -218,7 +222,7 @@ def simulate(build, ss, dead_flash=False, hang=False):
     assert chain[0][:2] == b"\0\xfc" and chain[1] == struct.pack("<2I", 1024, 0x455), chain
     assert chain[2][:2] == b"\0\xf4" and chain[3] == struct.pack("<2I", total - 1024, 0xc53), chain
     lengths[1] = total
-    assert lengths == [18, total, 23, 34, 2, 2, 1, 3, 9, 9, 9, 8, 512, 18], lengths
+    assert lengths == [18, total, 23, 34, 2, 2, 1, 3, 9, 9, 9, 9, 9, 9, 9, 8, 512, 18], lengths
     responses = [b"".join(rows[addr][i] for addr in [*range(0x3c00, 0x4000, 8), *range(0x3400, 0x3800, 8)])[:n]
                  for i, n in enumerate(lengths)]
     # DEPCMDPAR1 and the TRB size/control words for every status-OUT stage.
@@ -227,7 +231,7 @@ def simulate(build, ss, dead_flash=False, hang=False):
         assert out_cmd[4:] == struct.pack("<I", 0xf820)
         assert in_cmd[4:] == struct.pack("<I", 0xf890 if i == 1 else 0xf810)
     assert len(rows[0x3828]) == len(lengths)
-    device, config, hid, probe, vol_min, vol, mute, rate, reg, info, flash, status, _, reset = responses
+    device, config, hid, probe, vol_min, vol, mute, rate, reg, info, no_latency, hpd_on, hpd_off, unsaved, flash, status, _, reset = responses
     assert struct.unpack('<h', vol_min)[0] < -20 * 256 and vol == struct.pack('<h', -6 * 256)
     assert mute == b'\1' and rate == (48000).to_bytes(3, 'little')
     assert device == reset and device[8:12] == bytes.fromhex("5f 34 32 21")
@@ -262,6 +266,8 @@ def simulate(build, ss, dead_flash=False, hang=False):
     assert probe[2:4] == b"\1\1" and size == 1920 * 1080 * 2 and payload == (29696 if ss else 15360)
     assert hid[7:9] == bytes([0x85, 1]) and hid[-5:] == bytes.fromhex("95 08 b1 02 c0")
     assert reg == bytes.fromhex("01 b5 d1 48 64 00 00 00 00")
+    assert no_latency[:5] == bytes.fromhex('01 a2 01 00 00') and unsaved[:6] == bytes.fromhex('01 a2 84 ff 01 01')
+    assert hpd_on[:5] == bytes.fromhex('01 a2 04 01 01') and hpd_off[:5] == bytes.fromhex('01 a2 04 00 01')
     assert info[:3] == bytes.fromhex("01 a1 04") and info[3] >= 15, info.hex()
     # HDMI receiver clock, EDID header, DDC handed back with hot-plug high
     assert rows[0xd1c0][-1] == bytes.fromhex("10 02 00 20 00 02 00 01")

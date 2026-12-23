@@ -488,6 +488,7 @@ static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
     hid_resp_buf[4] = SETTINGS_OK;
 
     switch (key) {
+#ifndef BOARD_MS2130S   /* its video driver has none of these: answer "unknown" */
         case HID_CFG_LOW_LATENCY:
             if (set) video_set_low_latency(val);
             hid_resp_buf[2] = video_get_low_latency();
@@ -496,10 +497,12 @@ static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
             if (set) uvc_set_pillarbox(val);
             hid_resp_buf[2] = uvc_get_pillarbox();
             return;
+#endif
         case HID_CFG_HPD_ON_STREAM:
             if (set) hdmirx_set_hpd_policy(val);
             hid_resp_buf[2] = hdmirx_get_hpd_policy();
             return;
+#ifndef BOARD_MS2130S
         case HID_CFG_FIT:
             if (set) video_set_fit(val);
             hid_resp_buf[2] = video_get_fit();
@@ -508,6 +511,7 @@ static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
             if (set) video_set_first_copy(val);
             hid_resp_buf[2] = video_get_first_copy();
             return;
+#endif
 #ifdef BOARD_MS2131
         case HID_CFG_OUT_LEVEL:
             if (set) codec_set_out_level(val);
@@ -516,15 +520,21 @@ static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
             return;
         case HID_CFG_SAVED | HID_CFG_OUT_LEVEL: field = SETTING_OUT_LEVEL; break;
 #endif
+#ifndef BOARD_MS2130S
         case HID_CFG_SAVED | HID_CFG_LOW_LATENCY: field = SETTING_LOW_LATENCY; break;
+#endif
         case HID_CFG_FORCE_USB2:
             hid_resp_buf[2] = dwc3_forced_hs;
             return;
+#ifndef BOARD_MS2130S
         case HID_CFG_SAVED | HID_CFG_PILLARBOX:   field = SETTING_PILLARBOX;   break;
+#endif
         case HID_CFG_SAVED | HID_CFG_FORCE_USB2:  field = SETTING_FORCE_USB2;  break;
         case HID_CFG_SAVED | HID_CFG_HPD_ON_STREAM: field = SETTING_HPD_ON_STREAM; break;
+#ifndef BOARD_MS2130S
         case HID_CFG_SAVED | HID_CFG_FIT:           field = SETTING_FIT;           break;
         case HID_CFG_SAVED | HID_CFG_FIRST_COPY:    field = SETTING_FIRST_COPY;    break;
+#endif
 #ifdef BOARD_MS2131
         case HID_CFG_HDR:
             if (set) hdmitx_set_hdr(val);
@@ -610,11 +620,7 @@ void usb_hid_handle_set_report(const __xdata uint8_t *cmd) {
             break;
 
         case HID_OP_CONFIG: /* Settings: A2 key set val -> resp = A2 key value known result */
-#ifdef BOARD_MS2130S
-            hid_resp_buf[0] = 0u; /* the settings reach video and audio hardware */
-#else
             hid_handle_config(cmd[1], cmd[2], cmd[3]);
-#endif
             break;
 
         case HID_OP_EDID: /* Live/saved EDID: A3 sub ... (see hid_handle_edid) */

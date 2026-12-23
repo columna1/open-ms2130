@@ -111,6 +111,7 @@ void main(void) {
     usb_hid_init();
     video_init();
     audio_init();
+    settings_apply();
     hdmirx_init(edid_init());
     for (;;) {
         usb_hid_poll();

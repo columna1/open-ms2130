@@ -13,7 +13,7 @@ Hardware-verified on live MacroSilicon **MS2130** silicon (`open-ms2130` firmwar
 | `0x32 + code_len` | 2 B | Code checksum: `sum(fw[0x30..0x30+code_len-1]) & 0xFFFF` (BE) |
 
 ### Persistent Settings Sector (`0x010000`–`0x010FFF`, open-ms2130)
-The largest possible image ends at `0x10000` (`0x30 + 0xFFCC + 4`), so the 4 KB sector at `0x010000` is never part of an image. It is used only when the JEDEC capacity byte is ≥ `0x11` (≥ 128 KB; the tested Zbit part is `0x14` = 1 MB); on a 64 KB part the address would wrap onto the image. It holds an append-only log of 16-byte records (`src/settings.c`):
+(MS2130S: at `0x020000`, the saved EDID in the sector after it.) The largest possible image ends at `0x10000` (`0x30 + 0xFFCC + 4`), so the 4 KB sector at `0x010000` is never part of an image. It is used only when the JEDEC capacity byte is ≥ `0x11` (≥ 128 KB; the tested Zbit part is `0x14` = 1 MB); on a 64 KB part the address would wrap onto the image. It holds an append-only log of 16-byte records (`src/settings.c`):
 
 | Offset | Size | Field |
 | :--- | :--- | :--- |
