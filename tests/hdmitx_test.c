@@ -329,7 +329,8 @@ static void test_output_changes(void) {
     source(RAW(148500), AVI_1440P60); run(1); CHECK(is_off()); run(2); check_running("1080p60", 0x00A0, 0x0410, 0x000A);
     CHECK(hdmitx_dbg_starts == starts + 1);
     cs_now = HDMI_CS_YCBCR444; run(3); check_running("444", 0x00A0, 0x0410, 0x000A); CHECK(regs[0xF03C] == 5);
-    cs_now = HDMI_CS_YCBCR422; run(3); CHECK(regs[0xF03C] == 0x0A); cs_now = HDMI_CS_YCBCR420; run(3); CHECK(is_off());
+    cs_now = HDMI_CS_YCBCR422; run(3); CHECK(regs[0xF03C] == 0x0A); cs_now = HDMI_CS_YCBCR420; run(3); CHECK(hdmitx_dbg_out == OUT_ON && regs[0xF03C] == 0x00);
+    source(RAW(297000), AVI_1440P60); run(3); check_running("4K60 4:2:0", 0, 0x0210, 0x000F); CHECK(regs[0xF03C] == 0x00);
     cs_now = 0; run(3); CHECK(hdmitx_dbg_out == OUT_ON);
     source(RAW(340000), AVI_1440P60); run(3); CHECK(is_off());              /* too fast for the link */
     source(RAW(148500), "00", "00"); run(3);                                /* DVI source */

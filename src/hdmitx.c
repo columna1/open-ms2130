@@ -244,7 +244,7 @@ static void out_tick(void) {
     uint16_t clk = hdmirx_get_clk_raw();
     uint8_t cs = hdmirx_get_colorspace();
     uint8_t bpc = hdmirx_get_bpc();
-    uint8_t want = (tx_monitor && hdmirx_is_locked() && clk <= CLK_MAX && cs != HDMI_CS_YCBCR420) ? 1u : 0u;
+    uint8_t want = (tx_monitor && hdmirx_is_locked() && clk <= CLK_MAX) ? 1u : 0u;
 
     if (hdmitx_dbg_out != OUT_OFF) {
         /* Input lost, monitor gone, or a new mode (3 MHz covers the jitter of the count) */
@@ -282,7 +282,9 @@ static void out_tick(void) {
     tx_bpc = bpc;
     run_table(off_table);
     run_table(clock_table);
-    /* Colour format in and out of the video path, 2 bits each: 0 = RGB, 1 = 4:4:4, 2 = 4:2:2 */
+    /* Colour format in and out of the video path, 2 bits each: 0 = RGB, 1 = 4:4:4, 2 = 4:2:2.
+     * 4:2:0 goes through as RGB: two pixels per clock on the same three channels (checked with
+     * 4K60 at 297 MHz) */
     XREG(0xF03C) = (cs == HDMI_CS_YCBCR422) ? 0x0A : (cs == HDMI_CS_YCBCR444) ? 0x05 : 0x00;
     XREG(0xFB08) = (uint8_t)((XREG(0xFB08) & 0xF8) | ((bpc == 10u) ? 0x05 : (bpc == 12u) ? 0x06 : 0x00));
     phy_setup(clk);
