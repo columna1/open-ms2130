@@ -56,11 +56,14 @@
  * checksum (PB0) and the length (bits 4:0) at 0xE3E0, PB4.. from 0xE368, RX_PKT_STS bit 15 set
  * while fresh ones arrive; the registers keep the last one after the source stops. Transmitter
  * side from libre213x's notes: a vendor InfoFrame goes through the same packet window, enabled by
- * 0xFB0F bit 0. Whether the MS2131 sends a Dolby one through it is what the test is for. */
+ * 0xFB0F bit 0. Checked on an MS2131 with a Vizio P65-F1: a Dolby one sent this way switches the TV
+ * to Dolby Vision, and the TV stays there when the InfoFrame just stops. An HDMI 1.4 one in its
+ * place takes it back to normal, so that is sent for a while before the slot goes off. */
 #define RX_VSI_HB       0xE3E0u /* OUI, checksum, length */
 #define RX_VSI_PB       0xE368u /* PB4 .. PB27 */
 #define TX_VSIF_EN      0xFB0Fu /* bit 0 */
 #define VSIF_MAX        27u
+#define VSIF_OFF_TICKS  30u     /* ~3 s of the HDMI 1.4 one after Dolby Vision ends */
 
 #define HPD_TICKS       3u      /* ~0.3 s stable before a plug or unplug counts */
 #define RETRY_TICKS     5u      /* ~0.5 s: some monitors answer late after a hot-plug */
@@ -108,6 +111,7 @@ static __xdata uint8_t  tx_drm[DRM_LEN + 1u]; /* PB0..PB26 of the last DRM InfoF
 static __xdata uint8_t  rx_drm_left; /* ticks the last DRM InfoFrame still counts */
 static __xdata uint8_t  tx_vsif[VSIF_MAX + 1u]; /* PB0..PB27 of the last Dolby VSIF read */
 static __xdata uint8_t  rx_vsif_left;
+static __xdata uint8_t  tx_vsif_off; /* ticks the HDMI 1.4 VSIF still has to go out; full = Dolby is on */
 
 /*
  * Register sequences. From the order and the values the
@@ -337,6 +341,33 @@ static void drm_tick(void) {
     XREG(TX_PACKET_EN) |= TX_PACKET_DRM;
 }
 
+static void vsif_begin(uint8_t len) {
+    XREG(TX_VSIF_EN) &= (uint8_t)~0x01u;
+    XREG(TX_PACKET) = 1u;
+    XREG(TX_PACKET + 1u) = 0x81u;
+    XREG(TX_PACKET + 2u) = len;
+}
+
+/* HDMI 1.4 VSIF without a video format: checksum, OUI 00-0C-03, 0 */
+static const __code uint8_t vsif_plain[5] = { 0x6B, 0x03, 0x0C, 0x00, 0x00 };
+
+/* No Dolby Vision (any more): the plain VSIF for a while if the monitor was told Dolby, then none.
+ * It waits for the output, as the source often changes the mode at the same moment. */
+static void vsif_end(void) {
+    uint8_t i;
+
+    if (tx_vsif_off == 0u || hdmitx_dbg_out != OUT_ON || (XREG(0xFB03) & 0x01)) {
+        XREG(TX_VSIF_EN) &= (uint8_t)~0x01u;      /* done, no output, or a DVI one */
+        return;
+    }
+    if (tx_vsif_off == VSIF_OFF_TICKS || !(XREG(TX_VSIF_EN) & 0x01u)) {
+        vsif_begin(4u);
+        for (i = 0u; i < 5u; i++) XREG(TX_PACKET_DATA) = vsif_plain[i];
+        XREG(TX_VSIF_EN) |= 0x01u;
+    }
+    tx_vsif_off--;
+}
+
 /* TEST (LLDV): the same for a Dolby Vision VSIF. Only a fresh Dolby one keeps it going: the
  * receiver has one VSIF slot, so another vendor's (HDMI 1.4, HDMI Forum) can be in it for a while,
  * and then the last Dolby one stays on. */
@@ -352,12 +383,12 @@ static void vsif_tick(void) {
     }
     if (hdmitx_dbg_out != OUT_ON) rx_vsif_left = 0u;
     if (rx_vsif_left == 0u || (XREG(0xFB03) & 0x01)) {
-        XREG(TX_VSIF_EN) &= (uint8_t)~0x01u;      /* none, or a DVI output */
+        vsif_end();
         return;
     }
     if (!dolby) return;
     sum = (uint8_t)(0x81u + 1u + len);
-    changed = (XREG(TX_VSIF_EN) & 0x01u) ? 0u : 1u;
+    changed = ((XREG(TX_VSIF_EN) & 0x01u) && tx_vsif_off == VSIF_OFF_TICKS) ? 0u : 1u;
     for (i = 0u; i <= len; i++) {
         v = (i == 0u) ? XREG(RX_VSI_HB + 3u) : (i < 4u) ? XREG(RX_VSI_HB + i - 1u) : XREG(RX_VSI_PB + i - 4u);
         sum = (uint8_t)(sum + v);
@@ -365,12 +396,10 @@ static void vsif_tick(void) {
         tx_vsif[i] = v;
     }
     if (sum != 0u || !changed) return;
-    XREG(TX_VSIF_EN) &= (uint8_t)~0x01u;
-    XREG(TX_PACKET) = 1u;
-    XREG(TX_PACKET + 1u) = 0x81u;
-    XREG(TX_PACKET + 2u) = len;
+    vsif_begin(len);
     for (i = 0u; i <= len; i++) XREG(TX_PACKET_DATA) = tx_vsif[i];
     XREG(TX_VSIF_EN) |= 0x01u;
+    tx_vsif_off = VSIF_OFF_TICKS;
 }
 
 void hdmitx_init(void) {
@@ -387,6 +416,8 @@ void hdmitx_init(void) {
     hdmitx_dbg_starts = 0u;
     hdmitx_dbg_resyncs = 0u;
     tx_clk_wait = 0u;
+    rx_vsif_left = 0u;
+    tx_vsif_off = 0u;
     run_table(init_table);
 }
 

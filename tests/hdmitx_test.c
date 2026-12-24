@@ -109,7 +109,7 @@ static void reset(void) {
     tx_crc = 0;
     locked = cs_now = 0; bpc_now = 8; clk_now = 0; phy_dead = phy_on_writes = fifo_n = drm_sends = vsif_sends = 0; last_addr = 0;
     tx_hdr = 0; tx_stale = 0; tx_held = 0; rx_drm_left = 0; memset(tx_drm, 0, sizeof tx_drm);
-    rx_vsif_left = 0; memset(tx_vsif, 0, sizeof tx_vsif);
+    rx_vsif_left = tx_vsif_off = 0; memset(tx_vsif, 0, sizeof tx_vsif);
     memset(phy, 0, sizeof phy); memset(packet, 0, sizeof packet);
     hdmitx_init();
     plug(0);
@@ -529,7 +529,16 @@ static int vsif_is_rx(void) {
         && !memcmp(&packet[3][4], &regs[RX_VSI_HB], 3) && !memcmp(&packet[3][7], &regs[RX_VSI_PB], (size_t)(len - 3));
 }
 
-/* The source's Dolby Vision VSIF goes out while it keeps coming, and stops when it stops */
+/* 1 = the HDMI 1.4 VSIF that ends Dolby Vision is going out, with a good checksum */
+static int plain_out(void) {
+    static const uint8_t p[] = { 1, 0x81, 4, 0x6b, 0x03, 0x0c, 0x00, 0x00 };
+    uint8_t s = 0;
+    for (int i = 0; i < 8; i++) s = (uint8_t)(s + packet[3][i]);
+    return vsif_out() && s == 0 && !memcmp(packet[3], p, sizeof p);
+}
+
+/* The source's Dolby Vision VSIF goes out while it keeps coming. When it stops, the HDMI 1.4 one
+ * follows for a while (the TV stays in Dolby Vision without it), then none */
 static void test_vsif(void) {
     reset(); make_monitor(); plug(1); source(RAW(248875), AVI_1440P60); run(8);
     CHECK(hdmitx_dbg_out == OUT_ON && !vsif_out() && vsif_sends == 0);
@@ -541,21 +550,26 @@ static void test_vsif(void) {
     regs[RX_VSI_PB + 2] ^= 0x10; regs[RX_PKT_STS + 1] |= 0x80; run(1);     /* bad checksum: keep the last */
     CHECK(vsif_out() && vsif_sends == 1 && packet[3][7 + 2] != regs[RX_VSI_PB + 2]);
     for (int i = 0; i < 5; i++) { hf_source(); run(1); CHECK(vsif_out() && vsif_sends == 1); } /* other VSIF in the slot */
-    hf_source(); run(1); CHECK(!vsif_out());                               /* no Dolby one for ~0.6 s: off */
-    dv_source(); run(1); CHECK(vsif_out() && vsif_is_rx() && vsif_sends == 2);
-    run(5); CHECK(vsif_out());                                             /* the source stopped... */
-    run(1); CHECK(!vsif_out());                                            /* ...~0.6 s later it's off */
-    run(10); CHECK(!vsif_out() && vsif_sends == 2);                        /* the stale copy stays unsent */
-    vsif_source(DOLBY, 31, LLDV); run(3); CHECK(!vsif_out() && vsif_sends == 2); /* length past PB27: ignored */
+    hf_source(); run(1); CHECK(plain_out() && vsif_sends == 2);            /* no Dolby one for ~0.6 s: end it */
+    dv_source(); run(1); CHECK(vsif_out() && vsif_is_rx() && vsif_sends == 3); /* back meanwhile */
+    run(5); CHECK(vsif_out() && vsif_is_rx());                                           /* the source stopped... */
+    run(1); CHECK(plain_out() && vsif_sends == 4);                         /* ...~0.6 s later: the plain one */
+    run(VSIF_OFF_TICKS - 1); CHECK(plain_out() && vsif_sends == 4);        /* sent once, stays on ~3 s */
+    run(1); CHECK(!vsif_out());                                            /* then none */
+    run(10); CHECK(!vsif_out() && vsif_sends == 4);                        /* the stale copy stays unsent */
+    vsif_source(DOLBY, 31, LLDV); run(3); CHECK(!vsif_out() && vsif_sends == 4); /* length past PB27: ignored */
     dv_source(); drm_source(DRM_PQ); run(1);                               /* both at once, each cleared once */
-    CHECK(vsif_out() && drm_out() && vsif_sends == 3 && drm_sends == 1 && !(regs[RX_PKT_STS + 1] & 0x80)
+    CHECK(vsif_out() && drm_out() && vsif_sends == 5 && drm_sends == 1 && !(regs[RX_PKT_STS + 1] & 0x80)
           && !(regs[RX_PKT_STS + 3] & 0x40));
     source(RAW(148500), "00", "00"); run(1); dv_source(); run(3);          /* DVI output: no InfoFrames */
     CHECK(hdmitx_dbg_out == OUT_ON && (regs[0xFB03] & 1) && !vsif_out());
     source(RAW(248875), AVI_1440P60); run(1); dv_source();
     for (int i = 0; i < 3; i++) { regs[RX_PKT_STS + 1] |= 0x80; run(1); } /* the output restarts, the source keeps sending */
-    CHECK(hdmitx_dbg_out == OUT_ON && vsif_out() && vsif_is_rx() && vsif_sends == 4);
+    CHECK(hdmitx_dbg_out == OUT_ON && vsif_out() && vsif_is_rx() && vsif_sends == 6);
     dv_source(); locked = 0; run(1); CHECK(is_off() && !vsif_out());       /* input lost */
+    locked = 1; run(4); CHECK(hdmitx_dbg_out == OUT_ON && plain_out() && vsif_sends == 7); /* back in SDR: end it then */
+    run(40); CHECK(!vsif_out() && vsif_sends == 7);
+    locked = 0; run(1); locked = 1; run(10); CHECK(!vsif_out() && vsif_sends == 7); /* and not again */
 }
 
 static void show(const char *name, const uint8_t *e) {
