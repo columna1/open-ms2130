@@ -54,14 +54,16 @@ def read(fd, addr):
 
 
 def word(fd, a):
-    """Read until two reads in a row agree (a receiver reset can land in the middle)."""
+    """Read until two reads in a row agree (a receiver reset can land in the middle). Counters never
+    do, e.g. 0xE390 with a live signal: take the last value then."""
     last = None
     for _ in range(5):
         w = bytes(read(fd, a + i) for i in range(4))
         if w == last:
             return w
         last = w
-    sys.exit(f"{a:04X} keeps changing; is the signal stable?")
+    print(f"note: {a:04X} keeps changing", file=sys.stderr)
+    return last
 
 
 def locked(fd):
