@@ -389,6 +389,7 @@ static void vsif_tick(void) {
     if (!dolby) return;
     sum = (uint8_t)(0x81u + 1u + len);
     changed = ((XREG(TX_VSIF_EN) & 0x01u) && tx_vsif_off == VSIF_OFF_TICKS) ? 0u : 1u;
+    (void)XREG(RX_VSI_HB);                        /* the checksum below is byte 3: load the latch */
     for (i = 0u; i <= len; i++) {
         v = (i == 0u) ? XREG(RX_VSI_HB + 3u) : (i < 4u) ? XREG(RX_VSI_HB + i - 1u) : XREG(RX_VSI_PB + i - 4u);
         sum = (uint8_t)(sum + v);

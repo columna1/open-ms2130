@@ -89,7 +89,15 @@ static void hardware(void) {
     regs[TX_DDC_STAT] = 2;
 }
 
-static uint8_t *simreg(unsigned addr) { hardware(); last_addr = addr; return &regs[addr]; }
+/* The receiver (0xE000-0xEFFF) reads through one 32-bit latch: byte 0 of a register loads it, and
+ * bytes 1-3 of any register return what it holds, so they need their own byte 0 read just before */
+static unsigned rx_latch;
+static uint8_t *simreg(unsigned addr) {
+    hardware(); last_addr = addr;
+    if (addr < 0xE000 || addr > 0xEFFF) return &regs[addr];
+    if ((addr & 3) == 0) rx_latch = addr;
+    return &regs[rx_latch + (addr & 3)];
+}
 
 static void run(int ticks) {
     while (ticks--) {
