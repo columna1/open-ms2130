@@ -4,6 +4,7 @@
 #include "hdmirx.h"
 #include "settings.h"
 #include "spi_flash.h"
+#include "ms2130_regs.h"
 
 /*
  * Saved EDID layout, in its own 4 KB sector so the settings log never erases it:
@@ -53,19 +54,13 @@ static uint8_t hdr_valid(void) {
 
 static uint8_t hdr_erased(void) {
     spi_flash_read(HDR_ADDR, hdr, HDR_LEN);
-    for (uint8_t i = 0; i < HDR_LEN; i++) {
-        if (hdr[i] != 0xFFu) return 0u;
-    }
-    return 1u;
+    return spi_flash_is_filled(hdr, HDR_LEN, 0xFFu);
 }
 
 /* EDID 1.x header and at most one extension block (all the 256-byte RAM can serve) */
 static uint8_t buf_valid(void) {
     if (edid_buf[0] != 0x00u || edid_buf[7] != 0x00u) return 0u;
-    for (uint8_t i = 1; i < 7u; i++) {
-        if (edid_buf[i] != 0xFFu) return 0u;
-    }
-    return edid_buf[126] <= 1u;
+    return spi_flash_is_filled(&edid_buf[1], 6u, 0xFFu) && edid_buf[126] <= 1u;
 }
 
 static void fix_checksums(void) {
@@ -86,7 +81,7 @@ const __xdata uint8_t *edid_init(void) {
 
     if (!store_ok() || !hdr_valid()) return NULL;
     spi_flash_read(EDID_FLASH_ADDR, edid_buf, EDID_LEN);
-    if (buf_crc() != (uint16_t)(hdr[6] | ((uint16_t)hdr[7] << 8)) || !buf_valid()) return NULL;
+    if (buf_crc() != LE16(&hdr[6]) || !buf_valid()) return NULL;
     edid_dbg_saved = 1u;
     edid_dbg_src = EDID_SRC_SAVED;
     return edid_buf;
@@ -125,10 +120,9 @@ static uint8_t save(void) {
         hdr[0] = 'E'; hdr[1] = 'D'; hdr[2] = 'I'; hdr[3] = 'D';
         hdr[4] = HDR_VERSION;
         hdr[5] = 0u;
-        hdr[6] = (uint8_t)(crc & 0xFFu);
-        hdr[7] = (uint8_t)(crc >> 8);
+        LE16(&hdr[6]) = crc;
         spi_flash_write_page(HDR_ADDR, hdr, HDR_LEN);
-        if (hdr_valid() && hdr[6] == (uint8_t)(crc & 0xFFu) && hdr[7] == (uint8_t)(crc >> 8)) {
+        if (hdr_valid() && LE16(&hdr[6]) == crc) {
             edid_dbg_saved = 1u;
             return EDID_OK;
         }

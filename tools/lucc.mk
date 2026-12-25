@@ -15,7 +15,7 @@ RELS := $(B)/firmware.rel
 $(B)/firmware.rel: $(SRCS) $(wildcard src/*.h) $(B)/fw_version.h $(LUCC_DEPS) Makefile tools/outline.py | $(B)
 	$(LUCC_CC) $(BOARD_FLAGS) $(SRCS) -o $(B)/firmware.asm
 	$(SDAS) -plosgffw $@ $(B)/firmware.asm
-	$(PYTHON) tools/outline.py $(B)/firmware.asm --area LUCC --keep "$(OUTLINE_KEEP)"
+	$(PYTHON) tools/outline.py --out $(B) --area LUCC --keep "$(OUTLINE_KEEP)" $(B)/firmware.asm
 	$(SDAS) -plosgffw $@ $(B)/firmware.asm
 endif
 

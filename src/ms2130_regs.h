@@ -62,20 +62,6 @@ __xdata __at(0xF038) volatile uint8_t REG_VID_IN_FMT;  /* bit 1 = YCbCr input en
 __xdata __at(0xF039) volatile uint8_t REG_VID_ROUTE9;  /* bits 3:0 = 0x04 | CSC mode */
 __xdata __at(0xF082) volatile uint8_t REG_USB_MISC;
 
-/* PLL #1 (250 MHz USB3 system PLL, base 0xD110) */
-__xdata __at(0xD110) volatile uint8_t REG_PLL1_CTRL;
-__xdata __at(0xD111) volatile uint8_t REG_PLL1_CFG1;
-__xdata __at(0xD112) volatile uint8_t REG_PLL1_CFG2;
-__xdata __at(0xD113) volatile uint8_t REG_PLL1_CFG3;
-__xdata __at(0xD114) volatile uint8_t REG_PLL1_CFG4;
-__xdata __at(0xD115) volatile uint8_t REG_PLL1_CFG5;
-__xdata __at(0xD116) volatile uint8_t REG_PLL1_CFG6;
-__xdata __at(0xD117) volatile uint8_t REG_PLL1_CFG7;
-__xdata __at(0xD118) volatile uint8_t REG_PLL1_CFG8;
-__xdata __at(0xD119) volatile uint8_t REG_PLL1_CFG9;
-__xdata __at(0xD11A) volatile uint8_t REG_PLL1_CFGA;
-__xdata __at(0xD11B) volatile uint8_t REG_PLL1_STAT;
-
 __xdata __at(0xF12A) volatile uint8_t REG_VPLL_2A;
 
 __xdata __at(0xF209) volatile uint8_t REG_USBPHY_09;
@@ -117,6 +103,7 @@ __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
 #define HDMI_MD_HACT_PX         0xE150u  /* Detected active horizontal pixels (16-bit LE) */
 #define HDMI_MD_FRAME_TICKS     0xE160u  /* Measured VSYNC-to-VSYNC period in 24 MHz ticks */
 #define HDMI_MD_VAL             0xE168u  /* Detected active vertical lines (16-bit LE) */
+#define HDMI_MD_VTL             0xE170u  /* Detected total vertical lines (16-bit LE) */
 #define HDMI_PDEC_ASP_CTRL      0xE16Cu
 #define HDMI_VM_CFG_CH2         0xE174u
 #define HDMI_AUD_FIFO_CTRL      0xE240u  /* bit 0 = audio FIFO soft reset */
@@ -129,6 +116,9 @@ __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
 #define HDMI_PHY_I2C_DATAI      0xE2CCu
 #define HDMI_PHY_I2C_DATAO      0xE2D0u
 #define HDMI_PHY_I2C_OP         0xE2D4u  /* 1 = WR_OPERATION, 2 = RD_OPERATION */
+#define HDMI_ISTS               0xEFE0u  /* interrupt status; byte 3 & HDMI_ISTS3_I2CMP: PHY I2C transfer over */
+#define HDMI_ICLR               0xEFE8u  /* write 1 to clear bits of HDMI_ISTS */
+#define HDMI_ISTS3_I2CMP        0x70u    /* bits 30:28 = arbitration lost, no ACK, done */
 #define HDMI_MD_HCTRL1          0xE330u
 #define HDMI_MD_VCTRL           0xE33Cu
 #define HDMI_PDEC_AUD_STS       0xE364u  /* bit 7 = audio sample packets arriving */
@@ -150,8 +140,13 @@ __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
 #define HDMI_VIDEO_AVMUTE       0x20000000uL
 #define HDMI_VIDEO_MUTE_MASK    0x30000000uL
 #define HDMI_AUD_MUTE_MASK      0x000007FEuL
-#define HDMI_DMI_RUN            0x00005F00uL
-#define HDMI_DMI_RESET          0x0000DF00uL
+/* Bit 4 set and bit 12 clear, as the vendor firmware has them: that runs the error counters below */
+#define HDMI_DMI_RUN            0x00004F10uL
+#define HDMI_DMI_RESET          0x0000CF10uL
+/* TMDS error counters: 16 bits per channel, bit 15 = valid, bits 14:0 = errors since the last DMI reset
+ * pulse (they stop at 0x7FFF) */
+#define HDMI_ERR_CH0            0xE824u  /* channel 0 in bits 31:16 */
+#define HDMI_ERR_CH12           0xE828u  /* channel 1 in bits 15:0, channel 2 in bits 31:16 */
 
 /* MS2130 Hardware Audio & Video Packetizers (0xF100..0xF12A) */
 #define REG_AUD_PKT_CTRL        0xF100u  /* 0x00 = stop, 0x05 = run Isoch IN */
@@ -229,13 +224,18 @@ __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
 #define REG_ASRC_OUT_RATE       0xF845u  /* 24-bit LE output rate (192000 = 48 kHz * 4 B) */
 #define REG_EDID_RAM_BASE       0xF900u  /* 256-byte DDC EDID RAM */
 
-/* Direct XDATA helpers */
-static inline uint8_t xdata_read(uint16_t addr) {
-    return *((__xdata volatile uint8_t *)addr);
-}
+/*
+ * Register access by address. Macros, not inline functions: SDCC emits an unused static inline
+ * function in every module that includes it (56 B each time). The 16 and 32-bit ones are for
+ * little-endian registers; SDCC reads and writes them from the low byte up.
+ */
+#define XREG(addr)   (*(volatile __xdata uint8_t *)(addr))
+#define XREG16(addr) (*(volatile __xdata uint16_t *)(addr))
+#define XREG32(addr) (*(volatile __xdata uint32_t *)(addr))
 
-static inline void xdata_write(uint16_t addr, uint8_t val) {
-    *((__xdata volatile uint8_t *)addr) = val;
-}
+/* Little-endian values in XDATA buffers (USB requests, descriptors, flash records). The mcs51 port
+ * is little-endian and needs no alignment, so no byte-by-byte conversion is needed */
+#define LE16(p) (*(__xdata uint16_t *)(p))
+#define LE32(p) (*(__xdata uint32_t *)(p))
 
 #endif /* MS2130_REGS_H */

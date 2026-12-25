@@ -26,30 +26,55 @@
 #define SPI_CMD_READ_UID    0x4Bu
 #define SPI_SR_WIP          0x01u
 
+/* Runs for every byte of a firmware update. The timeout counts in __data like delay_10us(): in XDATA it would be
+ * written back on every pass, depending on the compiler's version and flags */
 static uint8_t spi_xfer(uint8_t out) {
+    __data uint8_t i = 0u, left = 0u;       /* 256 * 256 polls */
     SPIDAT = out;
-    for (uint16_t t = 0; t < 30000u; t++) {
-        if (SPIF) {
-            SPIF = 1; /* write-1-to-clear (SETB 0xCF) */
-            return SPIDAT;
-        }
-    }
+    do {
+        do {
+            if (SPIF) {
+                SPIF = 1; /* write-1-to-clear (SETB 0xCF) */
+                return SPIDAT;
+            }
+        } while (--i);
+    } while (--left);
     return 0xFF;
 }
 
-static void spi_wait_busy(void) {
+/* Select the flash and send an opcode */
+static void spi_begin(uint8_t op) {
+    SPI_CS = 0;
+    spi_xfer(op);
+}
+
+/* The same with a 24-bit address */
+static void spi_begin_addr(uint8_t op, uint32_t addr) {
+    spi_begin(op);
+    spi_xfer((uint8_t)(addr >> 16));
+    spi_xfer((uint8_t)(addr >> 8));
+    spi_xfer((uint8_t)addr);
+}
+
+/* Clock in len bytes and end the transaction */
+static void spi_read_end(__xdata uint8_t *buf, uint16_t len) {
+    while (len--) *buf++ = spi_xfer(0xFF);
+    SPI_CS = 1;
+}
+
+/* End a program or erase command and wait until the flash has done it */
+static void spi_end_busy(void) {
     uint8_t st;
+    SPI_CS = 1;
     do {
-        SPI_CS = 0;
-        spi_xfer(SPI_CMD_READ_SR);
+        spi_begin(SPI_CMD_READ_SR);
         st = spi_xfer(0xFF);
         SPI_CS = 1;
     } while (st & SPI_SR_WIP);
 }
 
 static void spi_write_enable(void) {
-    SPI_CS = 0;
-    spi_xfer(SPI_CMD_WRITE_EN);
+    spi_begin(SPI_CMD_WRITE_EN);
     SPI_CS = 1;
 }
 
@@ -66,62 +91,37 @@ void spi_flash_init(void) {
 
 void spi_flash_read(uint32_t addr, __xdata uint8_t *buf, uint16_t len) {
     SPICFG &= 0x3F;
-    SPI_CS = 0;
-    spi_xfer(SPI_CMD_READ_DATA);
-    spi_xfer((uint8_t)(addr >> 16));
-    spi_xfer((uint8_t)(addr >> 8));
-    spi_xfer((uint8_t)(addr & 0xFF));
-    for (uint16_t i = 0; i < len; i++) {
-        buf[i] = spi_xfer(0xFF);
-    }
-    SPI_CS = 1;
+    spi_begin_addr(SPI_CMD_READ_DATA, addr);
+    spi_read_end(buf, len);
 }
 
 void spi_flash_write_page(uint32_t addr, const __xdata uint8_t *buf, uint16_t len) {
-    uint16_t done = 0;
     SPICFG &= 0x3F;
-    while (done < len) {
-        /* Never cross a 256-byte NOR flash page boundary in one PP command */
-        uint16_t page_rem = (uint16_t)(SPI_PAGE_SIZE - (addr & 0xFFu));
-        uint16_t chunk = (uint16_t)(len - done);
-        if (chunk > page_rem) chunk = page_rem;
-
+    while (len) {
         spi_write_enable();
-        SPI_CS = 0;
-        spi_xfer(SPI_CMD_PAGE_PROG);
-        spi_xfer((uint8_t)(addr >> 16));
-        spi_xfer((uint8_t)(addr >> 8));
-        spi_xfer((uint8_t)(addr & 0xFF));
-        for (uint16_t i = 0; i < chunk; i++) {
-            spi_xfer(buf[done + i]);
-        }
-        SPI_CS = 1;
-        spi_wait_busy();
-
-        addr += chunk;
-        done += chunk;
+        spi_begin_addr(SPI_CMD_PAGE_PROG, addr);
+        /* Never cross a 256-byte NOR flash page boundary in one PP command */
+        do {
+            spi_xfer(*buf++);
+            addr++;
+            len--;
+        } while (len && (uint8_t)addr != 0u);
+        spi_end_busy();
     }
 }
 
 void spi_flash_chip_erase(void) {
     SPICFG &= 0x3F;
     spi_write_enable();
-    SPI_CS = 0;
-    spi_xfer(SPI_CMD_CHIP_ERASE);
-    SPI_CS = 1;
-    spi_wait_busy();
+    spi_begin(SPI_CMD_CHIP_ERASE);
+    spi_end_busy();
 }
 
 static void spi_erase_cmd(uint8_t op, uint32_t addr) {
     SPICFG &= 0x3F;
     spi_write_enable();
-    SPI_CS = 0;
-    spi_xfer(op);
-    spi_xfer((uint8_t)(addr >> 16));
-    spi_xfer((uint8_t)(addr >> 8));
-    spi_xfer((uint8_t)(addr & 0xFF));
-    SPI_CS = 1;
-    spi_wait_busy();
+    spi_begin_addr(op, addr);
+    spi_end_busy();
 }
 
 void spi_flash_sector_erase(uint32_t addr) {
@@ -134,12 +134,15 @@ void spi_flash_block_erase(uint32_t addr) {
 
 void spi_flash_read_jedec(__xdata uint8_t *id) {
     SPICFG &= 0x3F;
-    SPI_CS = 0;
-    spi_xfer(SPI_CMD_READ_JEDEC);
-    id[0] = spi_xfer(0xFF);
-    id[1] = spi_xfer(0xFF);
-    id[2] = spi_xfer(0xFF);
-    SPI_CS = 1;
+    spi_begin(SPI_CMD_READ_JEDEC);
+    spi_read_end(id, 3u);
+}
+
+uint8_t spi_flash_is_filled(const __xdata uint8_t *buf, uint8_t len, uint8_t v) {
+    while (len--) {
+        if (*buf++ != v) return 0u;
+    }
+    return 1u;
 }
 
 /*
@@ -171,8 +174,7 @@ uint8_t spi_flash_raw_read(const __xdata uint8_t *out, uint8_t nout, uint8_t ski
     SPI_CS = 0;
     for (uint8_t i = 0; i < nout; i++) spi_xfer(out[i]);
     while (skip--) spi_xfer(0xFF);
-    for (uint8_t i = 0; i < nin; i++) in[i] = spi_xfer(0xFF);
-    SPI_CS = 1;
+    spi_read_end(in, nin);
     return 1u;
 }
 
@@ -185,22 +187,10 @@ uint8_t spi_flash_raw_read(const __xdata uint8_t *out, uint8_t nout, uint8_t ski
  * Returns 0 if the part answered all-0x00 or all-0xFF (no UID support / not wired).
  */
 static uint8_t spi_read_uid_once(__xdata uint8_t *uid) {
-    uint8_t and_v = 0xFFu;
-    uint8_t or_v = 0x00u;
-    SPI_CS = 0;
-    spi_xfer(SPI_CMD_READ_UID);
-    spi_xfer(0x00);
-    spi_xfer(0x00);
-    spi_xfer(0x00);
+    spi_begin_addr(SPI_CMD_READ_UID, 0uL);
     spi_xfer(0xFF); /* dummy */
-    for (uint8_t i = 0; i < SPI_UID_LEN; i++) {
-        uint8_t v = spi_xfer(0xFF);
-        uid[i] = v;
-        and_v &= v;
-        or_v |= v;
-    }
-    SPI_CS = 1;
-    return (and_v != 0xFFu && or_v != 0x00u) ? 1u : 0u;
+    spi_read_end(uid, SPI_UID_LEN);
+    return (!spi_flash_is_filled(uid, SPI_UID_LEN, 0xFFu) && !spi_flash_is_filled(uid, SPI_UID_LEN, 0x00u)) ? 1u : 0u;
 }
 
 uint8_t spi_flash_read_uid(__xdata uint8_t *uid) {

@@ -9,11 +9,14 @@ handlers in the vector table (2 B return address + their own use) are added on t
 A call to usb_hid_poll() from inside itself only costs the guard (in_usb_poll returns at
 once); any other recursion is an error.
 
-    tools/stack_depth.py [build] [--path]
+    tools/stack_depth.py [build] [--path] [--check] [--summary BOARD]
 
-Compare the result with "Stack starts at ... bytes available" in build/open_ms2130.mem.
+--check compares the result with the stack space in the linker's open_ms2130.mem.
 """
+import argparse
 import glob
+import os
+from pathlib import Path
 import re
 import sys
 
@@ -35,6 +38,9 @@ def parse(build):
         for line in open(path, errors='replace'):
             if line[:1] not in ' \t\n;':
                 vectors = line.startswith('__interrupt_vect:')
+            elif vectors and line.lstrip().startswith('.area'):
+                # SDCC 4.2 follows the vectors with an unlabelled jump in GSFINAL.
+                vectors = False
             m = re.match(r'\s+ljmp\s+(_\w+)', line) if vectors else None
             if m and m.group(1) != '__sdcc_gsinit_startup':
                 handlers.add(m.group(1))
@@ -60,9 +66,43 @@ def parse(build):
     return calls, maxpush, handlers
 
 
+def memory_summary(board, build, report, stack, available):
+    image = (Path(build) / 'open_ms2130.bin').stat().st_size
+    lines = [
+        f'### {board} · {image:,} bytes packed',
+        '',
+        '| Memory | Used (B) | Capacity (B) | Free (B) | Usage |',
+        '|:--|--:|--:|--:|--:|',
+    ]
+
+    def row(name, used, limit):
+        lines.append(f'| {name} | {used:,} | {limit:,} | {limit - used:,} | {used / limit:.1%} |')
+
+    for label, name in [('ROM/EPROM/FLASH', 'Code flash'), ('EXTERNAL RAM', 'External RAM (XDATA)')]:
+        match = re.search(rf'^ *{label} +0x[0-9a-f]+ +0x[0-9a-f]+ +(\d+) +(\d+)', report, re.M | re.I)
+        if not match:
+            sys.exit(f'cannot find {label} in the linker report')
+        row(name, *map(int, match.groups()))
+    row('Stack (worst-case estimate)', stack, available)
+
+    # SDCC marks stack space with S and unallocated bytes with a space.
+    cells = [cell for line in report.splitlines() if line.startswith('0x')
+             for cell in line.split('|')[1:-1]]
+    if len(cells) != 256 or cells.count('S') != available:
+        sys.exit('cannot reconcile internal RAM layout with the linker report')
+    allocated = len(cells) - available - cells.count(' ')
+    row('Internal RAM including stack (estimate)', allocated + stack, len(cells))
+    return '\n'.join(lines) + '\n\n'
+
+
 def main():
-    args = [a for a in sys.argv[1:] if not a.startswith('--')]
-    build = args[0] if args else 'build'
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('build', nargs='?', default='build')
+    parser.add_argument('--path', action='store_true')
+    parser.add_argument('--check', action='store_true')
+    parser.add_argument('--summary', metavar='BOARD', help='check and report memory usage in Markdown')
+    args = parser.parse_args()
+    build = args.build
     calls, maxpush, handlers = parse(build)
     memo, unknown = {}, set()
 
@@ -94,7 +134,24 @@ def main():
     print(f'worst-case stack: {total} bytes')
     if unknown:
         print('unknown callees, counted as', UNKNOWN, 'B:', ' '.join(sorted(unknown)))
-    if '--path' in sys.argv:
+    if args.check or args.summary:
+        if '_main' not in calls or unknown:
+            sys.exit('incomplete call graph, cannot verify stack use')
+        report = (Path(build) / 'open_ms2130.mem').read_text()
+        match = re.search(r'Stack starts at:.*?with\s+(\d+) bytes available', report)
+        if not match:
+            sys.exit('cannot find available stack space in the linker report')
+        available = int(match.group(1))
+        print(f'available stack: {available} bytes')
+        if args.summary:
+            summary = memory_summary(args.summary, build, report, total, available)
+            print(summary, end='')
+            if 'GITHUB_STEP_SUMMARY' in os.environ:
+                with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as f:
+                    f.write(summary)
+        if total > available:
+            sys.exit(f'stack exceeds available space by {total - available} bytes')
+    if args.path:
         fn, active, used = '_main', frozenset(), 0
         while fn in calls and fn not in active:
             d = depth(fn, active)

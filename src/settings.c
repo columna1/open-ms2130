@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "settings.h"
 #include "spi_flash.h"
+#include "ms2130_regs.h"
 #include "video.h"
 #include "uvc.h"
 #include "hdmirx.h"
@@ -58,18 +59,12 @@ uint16_t settings_crc16(uint16_t crc, const __xdata uint8_t *p, uint8_t n) {
 }
 
 static uint8_t rec_is_valid(void) {
-    uint16_t crc;
     if (rec_buf[0] != REC_MAGIC || rec_buf[1] != REC_VERSION) return 0u;
-    crc = settings_crc16(0xFFFFu, rec_buf, REC_CRC_OFF);
-    return (rec_buf[REC_CRC_OFF] == (uint8_t)(crc & 0xFFu)
-            && rec_buf[REC_CRC_OFF + 1u] == (uint8_t)(crc >> 8)) ? 1u : 0u;
+    return LE16(&rec_buf[REC_CRC_OFF]) == settings_crc16(0xFFFFu, rec_buf, REC_CRC_OFF) ? 1u : 0u;
 }
 
 static uint8_t rec_is_erased(void) {
-    for (uint8_t i = 0; i < REC_LEN; i++) {
-        if (rec_buf[i] != 0xFFu) return 0u;
-    }
-    return 1u;
+    return spi_flash_is_filled(rec_buf, REC_LEN, 0xFFu);
 }
 
 static void read_slot(uint16_t slot) {
@@ -84,6 +79,7 @@ void settings_apply(void) {
     hdmirx_set_hpd_policy(cur[SETTING_HPD_ON_STREAM] == 1u ? HDMI_HPD_ON_STREAM : HDMI_HPD_ALWAYS);
     if (cur[SETTING_FIT] != SETTINGS_UNSET) video_set_fit(cur[SETTING_FIT]);
     if (cur[SETTING_FIRST_COPY] != SETTINGS_UNSET) video_set_first_copy(cur[SETTING_FIRST_COPY]);
+    /* SETTING_FAST_SDRAM: video_init() has read it, the boot test needs it */
 #ifdef BOARD_MS2131
     if (cur[SETTING_HDR] != SETTINGS_UNSET) hdmitx_set_hdr(cur[SETTING_HDR]);
     if (cur[SETTING_OUT_LEVEL] != SETTINGS_UNSET) codec_set_out_level(cur[SETTING_OUT_LEVEL]);
@@ -122,7 +118,6 @@ void settings_init(void) {
 /* Program cur[] into the next free slot (erasing the sector when full) and verify it. */
 static uint8_t write_record(void) {
     uint8_t tries, i;
-    uint16_t crc;
 
     for (tries = 0; tries < 3u; tries++) {
         if (settings_dbg_next_slot >= REC_SLOTS) {
@@ -140,9 +135,7 @@ static uint8_t write_record(void) {
         rec_buf[0] = REC_MAGIC;
         rec_buf[1] = REC_VERSION;
         for (i = 0; i < SETTINGS_NUM_FIELDS; i++) rec_buf[2u + i] = cur[i];
-        crc = settings_crc16(0xFFFFu, rec_buf, REC_CRC_OFF);
-        rec_buf[REC_CRC_OFF] = (uint8_t)(crc & 0xFFu);
-        rec_buf[REC_CRC_OFF + 1u] = (uint8_t)(crc >> 8);
+        LE16(&rec_buf[REC_CRC_OFF]) = settings_crc16(0xFFFFu, rec_buf, REC_CRC_OFF);
         spi_flash_write_page(rec_addr, rec_buf, REC_LEN);
         settings_dbg_next_slot++;
 

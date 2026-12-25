@@ -7,6 +7,7 @@
 #include "nosig.h"
 #include "audio.h"
 #include "usb_hid.h"
+#include "ms2130_regs.h"
 
 /*
  * UVC 1.10 / UAC 1.0 USB Descriptors & VS_PROBE/VS_COMMIT stream state for open-ms2130.
@@ -143,8 +144,9 @@ static const __code uint8_t hs_yuy2_rates[UVC_FRAMES_NUM] = {
     7, 0x24, 0x01, 3, 0, 0x01, 0x00, \
     /* CS_INTERFACE: AS_FORMAT_TYPE I (11 B; 2ch, 2B/sample, 16-bit, 48000 Hz) */ \
     11, 0x24, 0x02, 0x01, 2, 2, 16, 1, 0x80, 0xBB, 0x00, \
-    /* Standard AS Isochronous IN EP 0x82 (9 B; Sync, MPS=192, bInterval=4 -> 1 ms) */ \
-    9, 0x05, 0x82, 0x0D, 0xC0, 0x00, 4, 0, 0
+    /* Standard AS Isochronous IN EP 0x82 (9 B; Async, MPS=196, bInterval=4 -> 1 ms):   \
+     * 48 samples, now and then 47 or 49 (pkt_* in audio.c) */ \
+    9, 0x05, 0x82, 0x05, 0xC4, 0x00, 4, 0, 0
 
 #define UAC_CS_EP_AND_HID_IF4 \
     /* CS_ENDPOINT: AS_EP_GENERAL (7 B) */ \
@@ -186,8 +188,8 @@ static const __code uint8_t cfg_bulk_ss[] = {
     6, 0x30, 15, 0x00, 0x00, 0x00
 };
 static const __code uint8_t cfg_uac[] = { UAC_COMMON_AC_AND_AS_HEAD };
-/* SuperSpeed Endpoint Companion for Isoch IN EP 0x82 (wBytesPerInterval=192) (6 B) */
-static const __code uint8_t cfg_comp_82[] = { 6, 0x30, 0x00, 0x00, 0xC0, 0x00 };
+/* SuperSpeed Endpoint Companion for Isoch IN EP 0x82 (wBytesPerInterval=196) (6 B) */
+static const __code uint8_t cfg_comp_82[] = { 6, 0x30, 0x00, 0x00, 0xC4, 0x00 };
 static const __code uint8_t cfg_hid[] = { UAC_CS_EP_AND_HID_IF4 };
 /* SuperSpeed Endpoint Companion for Interrupt IN EP 0x84 (wBytesPerInterval=64) (6 B) */
 static const __code uint8_t cfg_comp_84[] = { 6, 0x30, 0x00, 0x00, 64, 0x00 };
@@ -304,31 +306,40 @@ static uint32_t uvc_snap_interval(uint32_t ival) {
     return best;
 }
 
-static void put_u32le(__xdata uint8_t *p, uint32_t v) {
-    p[0] = (uint8_t)(v & 0xFFu);
-    p[1] = (uint8_t)((v >> 8) & 0xFFu);
-    p[2] = (uint8_t)((v >> 16) & 0xFFu);
-    p[3] = (uint8_t)((v >> 24) & 0xFFu);
-}
-
-static uint32_t get_u32le(const __xdata uint8_t *p) {
-    return ((uint32_t)p[0])
-         | ((uint32_t)p[1] << 8)
-         | ((uint32_t)p[2] << 16)
-         | ((uint32_t)p[3] << 24);
-}
-
 static void uvc_cur_dims(uint16_t *w, uint16_t *h) {
     uvc_get_frame_dims(uvc_state.format_index, uvc_state.frame_index, w, h);
 }
 
-static __xdata uint8_t  stream_active = 0;
-static __xdata uint8_t  switch_to_nosig = 0;
-static __xdata int8_t   pu_brightness = 0;
-static __xdata uint8_t  pu_contrast = 128u;
-static __xdata uint8_t  pu_saturation = 128u;
-static __xdata int8_t   pu_hue = 0;
-static __xdata uint8_t  pu_pillarbox = 1u;
+static __xdata uint8_t  stream_active;
+static __xdata uint8_t  switch_to_nosig;
+
+/*
+ * Processing Unit controls. Brightness and hue are signed (-128..127), contrast and saturation
+ * unsigned (0..255); Backlight Compensation is the pillarbox switch (0..1).
+ */
+#define PU_BRIGHTNESS   0u
+#define PU_CONTRAST     1u
+#define PU_SATURATION   2u
+#define PU_HUE          3u
+#define PU_PILLARBOX    4u
+#define PU_NUM          5u
+static const __code struct { uint8_t cs, min_hi, min, max, def; } pu_info[PU_NUM] = {
+    { UVC_PU_BRIGHTNESS,     0xFFu, 0x80u, 127u, 0u },
+    { UVC_PU_CONTRAST,       0x00u, 0x00u, 255u, 128u },
+    { UVC_PU_SATURATION,     0x00u, 0x00u, 255u, 128u },
+    { UVC_PU_HUE,            0xFFu, 0x80u, 127u, 0u },
+    { UVC_PU_BACKLIGHT_COMP, 0x00u, 0x00u, 1u,   1u }
+};
+static __xdata uint8_t  pu_val[PU_NUM];     /* current values, two's complement if signed */
+
+/* Index of a control selector, PU_NUM = unknown */
+static uint8_t pu_find(uint8_t cs) {
+    uint8_t i;
+    for (i = 0u; i < PU_NUM; i++) {
+        if (pu_info[i].cs == cs) break;
+    }
+    return i;
+}
 
 void uvc_init(void) {
     uvc_state.format_index   = 1u;
@@ -338,11 +349,7 @@ void uvc_init(void) {
     uvc_state.committed      = 0u;
     stream_active            = 0u;
     switch_to_nosig          = 0u;
-    pu_brightness            = 0;
-    pu_contrast              = 128u;
-    pu_saturation            = 128u;
-    pu_hue                   = 0;
-    pu_pillarbox             = 1u;
+    for (uint8_t i = 0u; i < PU_NUM; i++) pu_val[i] = pu_info[i].def;
     nosig_init();
 }
 
@@ -376,15 +383,15 @@ void uvc_fill_probe(__xdata uint8_t *buf, uint8_t req_code) {
     buf[0] = 0x01; /* bmHint = dwFrameInterval */
     buf[2] = fmt;  /* bFormatIndex: 1 = YUY2, 2 = MJPEG */
     buf[3] = fidx;
-    put_u32le(buf + 4, ival);
-    put_u32le(buf + 18, fr_px << 1);
-    put_u32le(buf + 22, (uint32_t)uvc_max_payload());
+    LE32(buf + 4) = ival;
+    LE32(buf + 18) = fr_px << 1;
+    LE32(buf + 22) = uvc_max_payload();
 }
 
 void uvc_apply_probe(const __xdata uint8_t *buf, uint8_t is_commit) {
     uint8_t fmt  = buf[2];
     uint8_t fidx = buf[3];
-    uint32_t ival = get_u32le(buf + 4);
+    uint32_t ival = LE32(buf + 4);
     uvc_resolve(&fmt, &fidx, &ival);
 
     uvc_state.format_index   = fmt;
@@ -398,100 +405,66 @@ void uvc_apply_probe(const __xdata uint8_t *buf, uint8_t is_commit) {
 
 /* --- UVC 1.10 Processing Unit (Unit ID 3: Brightness, Contrast, Hue, Saturation) --- */
 
+uint8_t uvc_pu_known(uint8_t cs) {
+    return pu_find(cs) < PU_NUM;
+}
+
 uint8_t uvc_pu_get(uint8_t cs, uint8_t req_code, __xdata uint8_t *buf) {
-    uint16_t val;
-    uint8_t is_signed;
+    uint8_t i = pu_find(cs);
+    uint8_t v, hi = 0u;
 
-    if (cs == UVC_PU_BACKLIGHT_COMP) {
-        if (req_code == UVC_GET_INFO) {
-            buf[0] = 0x03u;
-            return 1u;
-        }
-        switch (req_code) {
-            case UVC_GET_CUR: val = (uint16_t)pu_pillarbox; break;
-            case UVC_GET_MIN: val = 0u; break;
-            case UVC_GET_MAX: val = 1u; break;
-            case UVC_GET_RES: val = 1u; break;
-            case UVC_GET_DEF: /* the saved boot default, if any */
-                val = (settings_get(SETTING_PILLARBOX) == 0u) ? 0u : 1u;
-                break;
-            default: return 0u;
-        }
-        buf[0] = (uint8_t)(val & 0xFFu);
-        buf[1] = 0u;
-        return 2u;
-    }
-
-    if (cs == UVC_PU_BRIGHTNESS || cs == UVC_PU_HUE) {
-        is_signed = 1u;
-    } else if (cs == UVC_PU_CONTRAST || cs == UVC_PU_SATURATION) {
-        is_signed = 0u;
-    } else {
-        return 0u;
-    }
-
-    if (req_code == UVC_GET_INFO) {
-        buf[0] = 0x03u; /* GET + SET supported */
-        return 1u;
-    }
-
+    if (i >= PU_NUM) return 0u;
     switch (req_code) {
+        case UVC_GET_INFO:
+            buf[0] = 0x03u; /* GET + SET supported */
+            return 1u;
         case UVC_GET_CUR:
-            if (cs == UVC_PU_BRIGHTNESS)      val = (uint16_t)(int16_t)pu_brightness;
-            else if (cs == UVC_PU_HUE)        val = (uint16_t)(int16_t)pu_hue;
-            else if (cs == UVC_PU_CONTRAST)   val = (uint16_t)pu_contrast;
-            else                              val = (uint16_t)pu_saturation;
+            v = pu_val[i];
+            if (v & 0x80u) hi = pu_info[i].min_hi;  /* sign extension */
             break;
         case UVC_GET_MIN:
-            val = is_signed ? (uint16_t)(int16_t)-128 : 0u;
+            v = pu_info[i].min;
+            hi = pu_info[i].min_hi;
             break;
         case UVC_GET_MAX:
-            val = is_signed ? 127u : 255u;
+            v = pu_info[i].max;
             break;
         case UVC_GET_RES:
-            val = 1u;
+            v = 1u;
             break;
         case UVC_GET_DEF:
-            val = is_signed ? 0u : 128u;
+            v = pu_info[i].def;
+            /* the saved boot default, if any */
+            if (i == PU_PILLARBOX && settings_get(SETTING_PILLARBOX) == 0u) v = 0u;
             break;
         default:
             return 0u;
     }
-
-    buf[0] = (uint8_t)(val & 0xFFu);
-    buf[1] = (uint8_t)(val >> 8);
+    buf[0] = v;
+    buf[1] = hi;
     return 2u;
 }
 
-uint8_t uvc_pu_set(uint8_t cs, const __xdata uint8_t *buf) {
-    uint16_t uval = (uint16_t)buf[0] | ((uint16_t)buf[1] << 8);
-    int16_t  sval = (int16_t)uval;
+void uvc_pu_set(uint8_t cs, const __xdata uint8_t *buf) {
+    uint8_t i = pu_find(cs);
+    uint8_t v = buf[0], hi = buf[1];
 
-    if (cs == UVC_PU_BACKLIGHT_COMP) {
-        uvc_set_pillarbox(uval != 0u ? 1u : 0u);
-        return 1u;
+    if (i == PU_PILLARBOX) {
+        uvc_set_pillarbox(v | hi);
+        return;
     }
-
-    if (cs == UVC_PU_BRIGHTNESS) {
-        if (sval < -128) sval = -128;
-        if (sval > 127)  sval = 127;
-        pu_brightness = (int8_t)sval;
-    } else if (cs == UVC_PU_HUE) {
-        if (sval < -128) sval = -128;
-        if (sval > 127)  sval = 127;
-        pu_hue = (int8_t)sval;
-    } else if (cs == UVC_PU_CONTRAST) {
-        if (uval > 255u) uval = 255u;
-        pu_contrast = (uint8_t)uval;
-    } else if (cs == UVC_PU_SATURATION) {
-        if (uval > 255u) uval = 255u;
-        pu_saturation = (uint8_t)uval;
-    } else {
-        return 0u;
+    /* Clamp to the control's range */
+    if (pu_info[i].min_hi) {
+        if (hi & 0x80u) {
+            if (hi != 0xFFu || v < 0x80u) v = 0x80u;
+        } else if (hi || v > 127u) {
+            v = 127u;
+        }
+    } else if (hi) {
+        v = 255u;
     }
-
-    video_set_bcsh(pu_brightness, pu_contrast, pu_saturation, pu_hue);
-    return 1u;
+    pu_val[i] = v;
+    video_set_bcsh((int8_t)pu_val[PU_BRIGHTNESS], pu_val[PU_CONTRAST], pu_val[PU_SATURATION], (int8_t)pu_val[PU_HUE]);
 }
 
 /* --- Live HDMI Hardware DMA <-> Pre-rendered "NO SIGNAL" / "OUT OF RANGE" Streamer --- */
@@ -508,17 +481,22 @@ static uint8_t uvc_input_live(void) {
     return (st == VID_IN_LIVE || st == VID_IN_FITTED) ? 1u : 0u;
 }
 
-/* Start live hardware video or the CPU-drawn screen, whichever uvc_input_live() picks */
-static void uvc_start_path(void) {
+/* Start live hardware video, or with live = 0 the CPU-drawn screen. The screen doesn't need the SDRAM, so it
+ * is also shown when the SDRAM clock didn't lock; the next input change or stream start tries that again. */
+static void uvc_start_as(uint8_t live) {
     uint16_t w, h;
     uint8_t is_mjpeg = (uvc_state.format_index == 2u) ? 1u : 0u;
     uvc_cur_dims(&w, &h);
-    if (uvc_input_live()) {
+    if (live) {
         nosig_invalidate_sram();
-        video_stream_start(w, h, uvc_state.frame_interval, is_mjpeg);
-    } else {
-        nosig_stream_start(w, h, is_mjpeg, uvc_state.frame_interval);
+        if (video_stream_start(w, h, uvc_state.frame_interval, is_mjpeg)) return;
     }
+    nosig_stream_start(w, h, is_mjpeg, uvc_state.frame_interval);
+}
+
+/* Whichever uvc_input_live() picks */
+static void uvc_start_path(void) {
+    uvc_start_as(uvc_input_live());
 }
 
 /* Live -> CPU-drawn screen: stop the 0xF120 DMA, then start the screen at DEPENDXFER
@@ -552,11 +530,8 @@ void uvc_stream_stop(void) {
 }
 
 void uvc_stream_on_xfer_complete(void) {
-    uint16_t w, h;
-    uint8_t is_mjpeg;
     dwc3_ep_bulk_in_on_xfer_complete();
     if (!stream_active) return;
-    is_mjpeg = (uvc_state.format_index == 2u) ? 1u : 0u;
     if (nosig_is_active()) {
         if (nosig_on_xfer_complete()) {
             /* Clean EOF handover from the screen -> live HDMI hardware DMA (or the screen
@@ -566,14 +541,13 @@ void uvc_stream_on_xfer_complete(void) {
     } else if (hdmirx_is_locked() && !switch_to_nosig) {
         /* Unexpected XFERCOMPLETE on infinite HW ring (e.g. ZLP race on live restart):
          * re-arm 0xF120 + EP 7 circular TRB ring immediately. */
-        uvc_cur_dims(&w, &h);
-        video_stream_start(w, h, uvc_state.frame_interval, is_mjpeg);
+        uvc_start_as(1u);
     }
 }
 
 /* Re-check the input (size, rate, fit setting) against the committed mode and switch between
  * live video, OUT OF RANGE and NO SIGNAL at a clean boundary when the answer changed. */
-static __xdata uint8_t input_recheck = 0u;
+static __xdata uint8_t input_recheck;
 
 static void uvc_input_recheck(void) {
     uint8_t live;
@@ -639,10 +613,11 @@ uint8_t uvc_is_streaming(void) {
 }
 
 uint8_t uvc_get_pillarbox(void) {
-    return pu_pillarbox;
+    return pu_val[PU_PILLARBOX];
 }
 
 void uvc_set_pillarbox(uint8_t enabled) {
-    pu_pillarbox = enabled ? 1u : 0u;
-    video_set_pillarbox(pu_pillarbox);
+    enabled = enabled ? 1u : 0u;
+    pu_val[PU_PILLARBOX] = enabled;
+    video_set_pillarbox(enabled);
 }
