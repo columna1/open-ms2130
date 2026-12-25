@@ -70,8 +70,10 @@ that LUCC calls. Nothing is compiled by SDCC.
   reset vector, the interrupt vectors of the handlers declared there
   (Timer0's `aclk_t0_isr`) and the jump to `main`.
 - **Assembly.** A `__naked` function whose body is one `__asm ... __endasm`
-  block (`xinit_fixup`, `aclk_t0_isr`, `par_sample`) goes to the assembler as
-  written, in CSEG. Names of statics of the same file, such as `_par_src`,
+  block (`xinit_fixup`, `aclk_t0_isr`, `par_sample`, and the DWC3 register
+  accessors such as `dwc3_reg_write`) goes to the assembler as written, in
+  CSEG. Its parameters follow SDCC's convention, and LUCC defines the
+  `_name_PARM_n` slots the assembly reads. Names of statics of the same file, such as `_par_src`,
   become LUCC's names for them, and the SFRs they use become equates. Other
   inline assembly is limited to `nop`.
 - **Pointers.** LUCC pointers are 16 bits and address CODE or XDATA, which
@@ -81,9 +83,12 @@ that LUCC calls. Nothing is compiled by SDCC.
   `ep0_send` and `ep0_put_bytes` take descriptors from code memory and HID
   and UVC buffers from XDATA, so each has a `__code1` copy. A cast to a
   `__code` pointer, such as the HID CODE-read command's
-  `((const __code uint8_t *)0)[addr]`, reads code memory. LUCC rejects a
-  pointer that could address either space at one access, and a CODE address
-  stored to memory or returned, rather than read the wrong space.
+  `((const __code uint8_t *)0)[addr]`, reads code memory. A pointer that
+  can address either space at run time, such as `hdmirx_load_edid`'s, which
+  reads the built-in EDID from CODE or an uploaded one from XDATA, carries a
+  byte that says which, and each read through it tests that byte. LUCC
+  rejects a store through such a pointer or passing one on, and a CODE
+  address stored to memory or returned, rather than use the wrong space.
 - **Other SDCC features.** `__bit` and `__data` variables become XDATA
   bytes, `__sfr` and `__sbit` declarations become direct accesses, and
   `__reentrant` is ignored: LUCC frames are static, so no function may run
@@ -95,9 +100,9 @@ uses 16 bytes of SDCC's overlay segment as scratch registers, which moves
 the stack start up. See `lucc/targets/mcs51/README.md` for the ABI and
 supported operations.
 
-The LUCC code area also holds const tables, such as the USB descriptors,
-the built-in EDID and the NO SIGNAL font and JPEG headers, because LUCC
-places const objects in CODE next to the functions that read them.
+Const tables, such as the USB descriptors, the built-in EDID and the NO
+SIGNAL font and JPEG headers, are in CONST, as with SDCC. The outliner's jump
+shortening (`--area LUCC`) works on the LUCC area only.
 
 The first assembly of `firmware.asm`, which only produces the listing the
 outliner reads, warns about constants truncated to 16 bits: before outlining
@@ -106,8 +111,10 @@ check the final code.
 
 | Board | SDCC image | LUCC image | LUCC free |
 |---|---|---|---|
-| MS2130 | 57,433 B | 59,420 B | 5,144 B |
-| MS2131 | 61,386 B | 64,080 B | 484 B |
+| MS2130 | 54,548 B | 57,961 B | 6,603 B |
+| MS2131 | 58,252 B | 62,553 B | 2,011 B |
+
+(Upstream main 8ade09c, 2026-12-25.)
 
 ## Simulation scope
 
@@ -117,7 +124,8 @@ status page, reads flash and CODE over HID, and tests a simulated page
 write across 0xffff. It uses instantaneous SPI transfers, modeled register
 readiness and a synthetic 5E 32 13 flash chip. It also uploads an EDID over
 HID, checks both repaired checksums and the contents of DDC RAM and flash,
-and clears the saved EDID. It injects a bad settings CRC, fills the last
+and clears the saved EDID. Without a saved EDID it checks that boot loaded
+the built-in table, read from CODE, with its checksums. It injects a bad settings CRC, fills the last
 slot, repeats an unchanged save, and tests rollover, reboot and reset. All
 simulated NOR writes are in memory.
 

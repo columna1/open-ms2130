@@ -160,10 +160,11 @@ static int same_symbol(const char *sym, const char *name) {
 
 // Run until the main loop reaches dest again, after dest has run. Starting at
 // dest, the first step can take a timer interrupt instead, whose RETI lands on
-// dest without having run it.
+// dest without having run it. Boot takes ~100 million instructions (video_init's
+// real-time waits), and the settings test reboots.
 static void advance(unsigned dest) {
     int ran = cpu.mPC != dest;
-    for (unsigned t=0;t<40000000;t++) {
+    for (unsigned t=0;t<400000000;t++) {
         unsigned from = cpu.mPC;
         step_cpu();
         if (from == dest && cpu.mPC > dest && cpu.mPC < dest + 8) ran = 1;
@@ -384,11 +385,13 @@ int main(int argc, char **argv) {
         "_hdmirx_read_avi", "_hdmirx_rgb_full_range", "_hdmirx_read_dc",
         "_hdmi_dbg_avi_q", "_hdmi_dbg_avi_vic", "s_LUCC", "l_LUCC"};
     enum { count = sizeof names / sizeof *names, avi = count-7, saved = avi-1, first_poll = saved-5 };
-    unsigned addr[count] = {0}, value;
+    unsigned addr[count] = {0}, value, edid_table = 0;
     char line[512], sym[128];
     while (fgets(line,sizeof line,map))
-        if (sscanf(line,"%*[CD]: %x %127s",&value,sym) == 2 || sscanf(line," %x %127s",&value,sym) == 2)
+        if (sscanf(line,"%*[CD]: %x %127s",&value,sym) == 2 || sscanf(line," %x %127s",&value,sym) == 2) {
             for (int j=0;j<count;j++) if (same_symbol(sym,names[j])) addr[j]=value;
+            if (same_symbol(sym,"_open_ms2130_edid")) edid_table = value;
+        }
     // The HDMI decoders are static: LUCC may inline them, and then they have no address.
     int decoders = addr[avi] && addr[avi+1] && addr[avi+2];
     for (int j=0;j<count;j++)
@@ -437,6 +440,16 @@ int main(int argc, char **argv) {
                 advance(poll_pc);
                 if (has_edid)
                     require_test(!memcmp(m.xdata+0xf900,flash+0x11000,256), "boot EDID RAM");
+                else if (edid_table) {
+                    // The built-in EDID, read from CODE, with each block's checksum recomputed
+                    uint8_t sum = 0;
+                    for (int i=0;i<256;i++) {
+                        uint8_t b = (i & 0x7f) == 0x7f ? (uint8_t)-sum : code[edid_table+i];
+                        require_test(m.xdata[0xf900+i] == b, "boot EDID RAM from the built-in table");
+                        sum = (i & 0x7f) == 0x7f ? 0 : (uint8_t)(sum + b);
+                    }
+                    puts("Built-in EDID loaded from CODE");
+                }
                 test_hid();
                 test_edid();
                 test_settings(addr[saved-1]);
