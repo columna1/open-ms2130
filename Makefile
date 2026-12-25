@@ -162,6 +162,7 @@ test: $(wildcard tests/*_test.c) tests/nosig_check.py tests/test_ms2130s.py tool
 	$(PYTHON) -m unittest discover -s tests -p 'test_*.py'
 	$(TEST_CC) tests/hdmitx_test.c -o $(B)/hdmitx_test
 	$(TEST_CC) tests/codec_test.c -o $(B)/codec_test
+	$(TEST_CC) tests/settings_test.c -o $(B)/settings_test
 	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S tests/flash_update_test.c -o $(B)/flash_update_test
 	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S -Wno-int-to-pointer-cast -Wno-unknown-pragmas -fno-sanitize=alignment tests/hdmirx_s_test.c -o $(B)/hdmirx_s_test
 	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S -Wno-int-to-pointer-cast -Wno-unknown-pragmas tests/video_s_test.c -o $(B)/video_s_test
@@ -170,6 +171,7 @@ test: $(wildcard tests/*_test.c) tests/nosig_check.py tests/test_ms2130s.py tool
 	$(TEST_CC) -fno-sanitize=alignment,shift tests/audio_clock_test.c -o $(B)/audio_clock_test -lm
 	$(B)/hdmitx_test
 	$(B)/codec_test
+	$(B)/settings_test
 	$(B)/flash_update_test
 	$(B)/hdmirx_s_test
 	$(B)/video_s_test

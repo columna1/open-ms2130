@@ -36,6 +36,8 @@
 
 static __xdata uint8_t rec_buf[REC_LEN];
 static __xdata uint8_t cur[SETTINGS_NUM_FIELDS];
+static __xdata uint8_t want[SETTINGS_NUM_FIELDS]; /* what write_record() saves */
+static __xdata uint8_t unsaved; /* a save failed: the flash may not hold cur[] */
 static __xdata uint32_t rec_addr;
 
 /* Debug state for ms2130_reg vidstat (see docs/DEVELOPMENT.md) */
@@ -95,6 +97,7 @@ void settings_init(void) {
     settings_dbg_next_slot = 0u;
     settings_dbg_erases = 0u;
     settings_dbg_write_errs = 0u;
+    unsaved = 0u;
     settings_dbg_state = SETTINGS_ST_DISABLED;
 
     spi_flash_read_jedec(settings_dbg_jedec);
@@ -116,7 +119,9 @@ void settings_init(void) {
     }
 }
 
-/* Program cur[] into the next free slot (erasing the sector when full) and verify it. */
+/* Program want[] into the next free slot (erasing the sector when full) and verify it.
+   cur[] only takes it over once it is in the flash. After a failure cur[] keeps every
+   field (the last try may have erased the sector), and the next request writes for sure. */
 static uint8_t write_record(void) {
     uint8_t tries, i;
 
@@ -135,7 +140,7 @@ static uint8_t write_record(void) {
         }
         rec_buf[0] = REC_MAGIC;
         rec_buf[1] = REC_VERSION;
-        for (i = 0; i < SETTINGS_NUM_FIELDS; i++) rec_buf[2u + i] = cur[i];
+        for (i = 0; i < SETTINGS_NUM_FIELDS; i++) rec_buf[2u + i] = want[i];
         LE16(&rec_buf[REC_CRC_OFF]) = settings_crc16(0xFFFFu, rec_buf, REC_CRC_OFF);
         spi_flash_write_page(rec_addr, rec_buf, REC_LEN);
         settings_dbg_next_slot++;
@@ -143,9 +148,11 @@ static uint8_t write_record(void) {
         read_slot((uint16_t)(settings_dbg_next_slot - 1u));
         if (rec_is_valid()) {
             for (i = 0; i < SETTINGS_NUM_FIELDS; i++) {
-                if (rec_buf[2u + i] != cur[i]) break;
+                if (rec_buf[2u + i] != want[i]) break;
             }
             if (i == SETTINGS_NUM_FIELDS) {
+                for (i = 0; i < SETTINGS_NUM_FIELDS; i++) cur[i] = want[i];
+                unsaved = 0u;
                 settings_dbg_state = SETTINGS_ST_LOADED;
                 return SETTINGS_OK;
             }
@@ -154,6 +161,7 @@ static uint8_t write_record(void) {
         /* Force an erase on the last try so a run of bad slots can't block saving */
         if (tries == 1u) settings_dbg_next_slot = REC_SLOTS;
     }
+    unsaved = 1u;
     return SETTINGS_ERR_WRITE;
 }
 
@@ -162,23 +170,25 @@ uint8_t settings_get(uint8_t field) {
 }
 
 uint8_t settings_set(uint8_t field, uint8_t val) {
+    uint8_t i;
     if (settings_dbg_state == SETTINGS_ST_DISABLED) return SETTINGS_ERR_DISABLED;
     if (field >= SETTINGS_NUM_FIELDS) return SETTINGS_ERR_FIELD;
 #ifdef BOARD_MS2131
     if (field != SETTING_OUT_LEVEL)
 #endif
     if (val != SETTINGS_UNSET) val = val ? 1u : 0u; /* every other field is a boolean */
-    if (cur[field] == val) return SETTINGS_OK; /* already saved: don't burn a slot */
-    cur[field] = val;
+    if (cur[field] == val && !unsaved) return SETTINGS_OK; /* already saved: don't burn a slot */
+    for (i = 0; i < SETTINGS_NUM_FIELDS; i++) want[i] = cur[i];
+    want[field] = val;
     return write_record();
 }
 
 uint8_t settings_reset(void) {
-    uint8_t i, any = 0u;
+    uint8_t i, any = unsaved;
     if (settings_dbg_state == SETTINGS_ST_DISABLED) return SETTINGS_ERR_DISABLED;
     for (i = 0; i < SETTINGS_NUM_FIELDS; i++) {
         if (cur[i] != SETTINGS_UNSET) any = 1u;
-        cur[i] = SETTINGS_UNSET;
+        want[i] = SETTINGS_UNSET;
     }
     if (!any) return SETTINGS_OK; /* nothing saved: don't burn a slot */
     return write_record();
