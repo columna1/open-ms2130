@@ -475,16 +475,16 @@ static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
     hid_resp_buf[4] = SETTINGS_OK;
 
     switch (key) {
-#ifndef BOARD_MS2130S   /* its video driver has none of these: answer "unknown" */
+#ifndef BOARD_MS2130S   /* its video driver doesn't have it: answer "unknown", as below */
         case HID_CFG_LOW_LATENCY:
             if (set) video_set_low_latency(val);
             hid_resp_buf[2] = video_get_low_latency();
             return;
+#endif
         case HID_CFG_PILLARBOX:
             if (set) uvc_set_pillarbox(val);
             hid_resp_buf[2] = uvc_get_pillarbox();
             return;
-#endif
         case HID_CFG_HPD_ON_STREAM:
             if (set) hdmirx_set_hpd_policy(val);
             hid_resp_buf[2] = hdmirx_get_hpd_policy();
@@ -517,9 +517,7 @@ static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
         case HID_CFG_FORCE_USB2:
             hid_resp_buf[2] = dwc3_forced_hs;
             return;
-#ifndef BOARD_MS2130S
         case HID_CFG_SAVED | HID_CFG_PILLARBOX:   field = SETTING_PILLARBOX;   break;
-#endif
         case HID_CFG_SAVED | HID_CFG_FORCE_USB2:  field = SETTING_FORCE_USB2;  break;
         case HID_CFG_SAVED | HID_CFG_HPD_ON_STREAM: field = SETTING_HPD_ON_STREAM; break;
 #ifndef BOARD_MS2130S

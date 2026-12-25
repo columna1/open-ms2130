@@ -709,6 +709,9 @@ void uvc_stream_on_xfer_complete(void) {
 /* Re-check the input (size, rate, fit setting) against the committed mode and switch between
  * live video, OUT OF RANGE and NO SIGNAL at a clean boundary when the answer changed. */
 static __xdata uint8_t input_recheck;
+#ifdef BOARD_MS2130S
+static __xdata uint8_t aspect_recheck;
+#endif
 
 static void uvc_input_recheck(void) {
     uint8_t live;
@@ -809,6 +812,10 @@ void uvc_stall_poll(void) {
 void uvc_poll(void) {
 #ifdef BOARD_MS2130S
     stall_watch();
+    if (aspect_recheck && !switch_to_nosig) {
+        aspect_recheck = 0u;
+        if (video_aspect_changed()) uvc_switch_to_screen();     /* starts the picture again; the sound goes on */
+    }
 #endif
     if (!input_recheck) return;
     input_recheck = 0u;
@@ -860,4 +867,7 @@ void uvc_set_pillarbox(uint8_t enabled) {
     enabled = enabled ? 1u : 0u;
     pu_val[PU_PILLARBOX] = enabled;
     video_set_pillarbox(enabled);
+#ifdef BOARD_MS2130S
+    aspect_recheck = 1u;        /* not here: this runs in a control request */
+#endif
 }

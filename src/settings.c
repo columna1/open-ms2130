@@ -70,10 +70,10 @@ static void read_slot(uint16_t slot) {
 }
 
 void settings_apply(void) {
-#ifndef BOARD_MS2130S   /* its video driver has none of these */
+#ifndef BOARD_MS2130S   /* its video driver doesn't have it */
     if (cur[SETTING_LOW_LATENCY] != SETTINGS_UNSET) video_set_low_latency(cur[SETTING_LOW_LATENCY]);
-    if (cur[SETTING_PILLARBOX] != SETTINGS_UNSET) uvc_set_pillarbox(cur[SETTING_PILLARBOX]);
 #endif
+    if (cur[SETTING_PILLARBOX] != SETTINGS_UNSET) uvc_set_pillarbox(cur[SETTING_PILLARBOX]);
     /* Always set: the policy variable isn't otherwise initialised (unset = HPD always high) */
     hdmirx_set_hpd_policy(cur[SETTING_HPD_ON_STREAM] == 1u ? HDMI_HPD_ON_STREAM : HDMI_HPD_ALWAYS);
 #ifndef BOARD_MS2130S

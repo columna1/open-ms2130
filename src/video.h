@@ -47,6 +47,9 @@ void video_set_bcsh(int8_t brightness, uint8_t contrast, uint8_t saturation, int
 
 /* Toggle aspect-ratio-preserving pillarbox/letterbox (1) vs stretch-to-fill (0) */
 void video_set_pillarbox(uint8_t enabled);
+#ifdef BOARD_MS2130S
+uint8_t video_aspect_changed(void);     /* 1 = needs a new stream start */
+#endif
 
 /* FRC buffer mode: 1 = single-buffer low-latency (can tear), 0 = double-buffer tear-free (default) */
 void    video_set_low_latency(uint8_t enabled);

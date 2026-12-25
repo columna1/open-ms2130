@@ -99,6 +99,8 @@ static const uint8_t *code_at(unsigned a) { CHECK(a < 0x1000 - 0x30); return &co
 #include "../src/settings.c"
 static uint8_t hpd;
 void hdmirx_set_hpd_policy(uint8_t p) { hpd = p; }
+static int pillarbox = -1;
+void uvc_set_pillarbox(uint8_t enabled) { pillarbox = enabled; }
 
 static uint8_t image[(IMAGE_LEN + 255) & ~255u];
 static void reset(void) {

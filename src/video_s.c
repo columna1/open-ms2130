@@ -46,6 +46,10 @@ static __xdata uint8_t  h_extra = 0u;          /* columns stored beyond the outp
 static __xdata uint8_t  in_rgb_full = 1u;
 static __xdata uint16_t cur_htot = 0u, cur_vtot = 0u;
 static __xdata uint16_t src_w, src_h, mem_w, mem_h;
+static __xdata uint8_t  aspect_on = 1u;
+static __xdata uint8_t  cur_mode = 0u;         /* index into vmodes */
+static __xdata uint16_t in_full_w, in_full_h;  /* input size of the last start */
+static __xdata uint16_t disp_w;                /* width of the picture in the output frame, black beside it */
 
 /* Paths through the chip, the stock firmware's numbers. PIPE_FIT = the input is scaled on its way
  * to the encoder, and the output runs at the input's frame rate */
@@ -277,6 +281,32 @@ static uint8_t jpeg_fits_buffer(uint16_t out_w, uint16_t out_h, uint8_t fps) {
             && min16(src_w, out_w) <= 1920u && min16(src_h, out_h) <= 1200u) ? 1u : 0u;
 }
 
+static __xdata uint32_t as_a, as_b;     /* fixed places: temporaries would not fit the internal RAM */
+static __xdata uint16_t as_n, as_m;
+
+static void aspect_mul(void) { as_a = (uint32_t)as_n * as_m; }
+
+/* Width of the picture in the output frame: an input narrower than the frame gets bars left and right.
+ * Not NV12: the last bar of a frame was never sent, so every frame was too short. A wider input is
+ * stretched: with the picture's first line (0xF644) below the frame's (0xF64C) no frame came out,
+ * neither when set on a running stream nor from its start. */
+static void aspect_size(void) {
+    disp_w = vmodes[cur_mode].w;
+    if (!aspect_on || !in_full_h || out_fmt == VID_FMT_NV12) return;
+    as_n = in_full_w;
+    as_m = vmodes[cur_mode].h;
+    aspect_mul();
+    as_b = as_a;
+    as_n = disp_w;
+    as_m = in_full_h;
+    aspect_mul();
+    if (as_b >= as_a) return;
+    as_b /= in_full_h;
+    as_n = (uint16_t)as_b & (uint16_t)~3u;
+    if (as_n < 64u) as_n = 64u;
+    if (as_n + 8u < disp_w) disp_w = as_n;      /* else 1366 x 768 and the like */
+}
+
 /* 1 = a size the output timing table knows: PIPE_JBUF needs the timing of a standard input */
 static uint8_t is_standard(uint16_t w, uint16_t h) {
     for (uint8_t i = 0u; i < VMODES; i++) {
@@ -398,6 +428,7 @@ static void pipeline_configure(uint16_t out_w, uint16_t out_h, uint8_t fps) {
         clr8(0xF06Cu, 0x04u);
         set8(0xF007u, 0x40u);
         out_w >>= 1;
+        disp_w >>= 1;
     }
 
     if (out_fmt == VID_FMT_NV12) {
@@ -447,7 +478,7 @@ static void pipeline_configure(uint16_t out_w, uint16_t out_h, uint8_t fps) {
     }
     processing_init();
 
-    mem_w = min16(src_w, out_w);
+    mem_w = min16(src_w, disp_w);
     mem_h = min16(src_h, out_h);
     h_extra = 0u;
     if (vid_dbg_mode & PIPE_RAWIN) {
@@ -455,7 +486,7 @@ static void pipeline_configure(uint16_t out_w, uint16_t out_h, uint8_t fps) {
     } else if (vid_dbg_mode & PIPE_FIT) {
         set8(0xF065u, 0x01u);
         set8(0xF660u, 0x01u);
-        if (src_w >= mem_w + H_EXTRA_RAW) h_extra = H_EXTRA_RAW;
+        if (src_w >= mem_w + H_EXTRA_RAW && disp_w == out_w) h_extra = H_EXTRA_RAW;
         mem_w += h_extra;
     } else if (vid_dbg_mode & (PIPE_ONE | PIPE_TWO | PIPE_NV12)) {
         /* Larger frames are stored smaller and enlarged at the output. Stock's limit is 1920x1080,
@@ -470,7 +501,8 @@ static void pipeline_configure(uint16_t out_w, uint16_t out_h, uint8_t fps) {
             mem_h = min16(mem_h, 720u);
         }
         extra = (!out_half && (out_fmt == VID_FMT_YUY2 || out_fmt == VID_FMT_MJPEG)) ? H_EXTRA : H_EXTRA_RAW;
-        if (src_w >= mem_w + extra) h_extra = extra;
+        /* Next to a bar they would be seen */
+        if (src_w >= mem_w + extra && disp_w == out_w) h_extra = extra;
         mem_w += h_extra;
     }
 
@@ -501,14 +533,14 @@ static void pipeline_configure(uint16_t out_w, uint16_t out_h, uint8_t fps) {
     mod8(0xF637u, 0x07u, (out_fmt == VID_FMT_NV12) ? 0u : (bpp == 3u) ? 0x04u : 0x01u);
 
     put16(0xF622u, mem_w);
-    put16(0xF624u, out_w + h_extra);
+    put16(0xF624u, disp_w + h_extra);
     put16(0xF626u, mem_h);
     put16(0xF628u, out_h);
     /* Taken off the stored size for the step of an enlargement: with 0 the last column or line
      * was blended with nothing and came out at half brightness. */
     mod8(0xF634u, 0x07u, (mem_h < out_h && !(vid_dbg_mode & PIPE_FIT)) ? 1u : 0u);
-    mod8(0xF635u, 0x07u, (mem_w < out_w) ? 1u : 0u);
-    mod8(0xF632u, 0x02u, (mem_w == out_w + h_extra) ? 0x02u : 0u);
+    mod8(0xF635u, 0x07u, (mem_w < disp_w) ? 1u : 0u);
+    mod8(0xF632u, 0x02u, (mem_w == disp_w + h_extra) ? 0x02u : 0u);
     mod8(0xF633u, 0x02u, (mem_h == out_h) ? 0x02u : 0u);
 
     /* Tear-free switching between the two halves */
@@ -681,9 +713,14 @@ static void timing_configure(const __code vmode_t *m, uint8_t fps) {
     t[7] = vm + h;
     for (i = 0u; i < 8u; i++) put16(0xF638u + ((uint16_t)i << 1), t[i]);
     for (i = 4u; i < 8u; i++) put16(0xF640u + ((uint16_t)i << 1), t[i]);
-    if (h_extra) {                 /* only the picture window, not the frame's at 0xF648 */
+    /* Only the picture window, not the frame's at 0xF648 */
+    if (h_extra) {
         put16(0xF640u, t[4] - H_EXTRA_LEFT);
         put16(0xF642u, t[5] + (h_extra - H_EXTRA_LEFT));
+    } else if (disp_w != w) {
+        t[0] = t[4] + ((w - disp_w) >> 1);
+        put16(0xF640u, t[0]);
+        put16(0xF642u, t[0] + disp_w);
     }
     put16(0xF65Au, t[7]);
     put16(0xF65Cu, t[1] - t[7]);
@@ -836,8 +873,10 @@ uint8_t video_stream_start(uint16_t width, uint16_t height, uint32_t frame_inter
         width = vmodes[i].w;
         height = vmodes[i].h;
     }
-    src_w = width;
-    src_h = height;
+    src_w = in_full_w = width;
+    src_h = in_full_h = height;
+    cur_mode = i;
+    aspect_size();
     usb_hid_drain();
     input_format();
     pipeline_configure(vmodes[i].w, vmodes[i].h, fps);
@@ -898,7 +937,16 @@ uint32_t video_get_jpeg_avg(void)    { return 0uL; }
 uint32_t video_get_jpeg_peak(void)   { return 0uL; }
 void     video_set_fit(uint8_t enabled) { fit_policy = enabled; }
 uint8_t  video_get_fit(void)         { return fit_policy; }
-void     video_set_pillarbox(uint8_t enabled) { (void)enabled; }
+void     video_set_pillarbox(uint8_t enabled) { aspect_on = enabled; }
+/* 1 = the running stream has to start again to show the picture as set now */
+uint8_t  video_aspect_changed(void) {
+    static __xdata uint16_t w;
+    if (!video_streaming) return 0u;
+    w = disp_w;
+    aspect_size();
+    if (out_half) disp_w >>= 1;
+    return (w != disp_w) ? 1u : 0u;
+}
 void     video_set_low_latency(uint8_t enabled) { (void)enabled; }
 uint8_t  video_get_low_latency(void) { return 0u; }
 void     video_set_first_copy(uint8_t enabled) { (void)enabled; }

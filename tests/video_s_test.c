@@ -160,6 +160,29 @@ int main(void) {
     start(1360, 768, 166666);
     CHECK(r16(0xF614) == 1360 && (regs[0xF607] & 3) == 2 && r16(0xF640) == 184);
     video_stream_stop();
+    /* 4:3 in 16:9: bars left and right, and only the picture window moves */
+    in_w = 1024; in_h = 768;
+    start(1920, 1080, 166666);
+    CHECK(r16(0xF614) == 1024 && r16(0xF624) == 1440 && r16(0xF628) == 1080 && r16(0xF640) == 336 && r16(0xF642) == 1776);
+    CHECK(r16(0xF648) == 96 && r16(0xF64A) == 2016 && r16(0xF644) == 20 && r16(0xF646) == 1100 && !video_aspect_changed());
+    video_set_pillarbox(0); CHECK(video_aspect_changed());
+    video_stream_stop(); CHECK(!video_aspect_changed());
+    start(1920, 1080, 166666);
+    CHECK(r16(0xF624) == 1920 && r16(0xF640) == 96 && r16(0xF642) == 2016 && !video_aspect_changed());
+    video_stream_stop(); video_set_pillarbox(1);
+    in_w = 1600; in_h = 1200;                               /* shrunk: no extra columns next to a bar */
+    start(1280, 720, 166666);
+    CHECK(r16(0xF614) == 960 && r16(0xF624) == 960 && r16(0xF640) == 290 && r16(0xF642) == 1250);
+    video_stream_stop();
+    in_w = 1920; in_h = 1080;                               /* wider: stretched */
+    start(1024, 768, 166666);
+    CHECK(r16(0xF628) == 768 && r16(0xF644) == 18 && r16(0xF646) == 786);
+    video_stream_stop();
+    in_full_w = 1024; in_full_h = 768; out_fmt = VID_FMT_NV12;        /* no bars: they made the frame too short */
+    cur_mode = 0; aspect_size(); CHECK(disp_w == 1920);
+    out_fmt = VID_FMT_YUY2; aspect_size(); CHECK(disp_w == 1440);
+    in_w = 1366; in_h = 768;
+    start(1920, 1080, 166666); CHECK(r16(0xF624) == 1920); video_stream_stop();
     in_w = 1280; in_h = 720; ticks = 200000;
     /* Every size and rate keeps the pixel clock in the generator's range */
     for (unsigned i = 0; i < VMODES; i++) for (int f = 5; f <= 60; f += 5) {

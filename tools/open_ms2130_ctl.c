@@ -598,7 +598,12 @@ static int setting_cmd(uint8_t key, const char *on_word, const char *off_word, c
         else if (!val && (strcmp(argv[i], on_word) == 0 || strcmp(argv[i], off_word) == 0)) val = argv[i];
         else return 2;
     }
-    if ((r = config_op(key, val != NULL, (uint8_t)(val && strcmp(val, on_word) == 0), &v)) != 0) return r;
+    if ((r = config_op(key, val != NULL, (uint8_t)(val && strcmp(val, on_word) == 0), &v)) == 1) {
+        fprintf(stderr, "This card's firmware does not have this setting (other board or older firmware)\n");
+        return 3;
+    } else if (r != 0) {
+        return r;
+    }
     if (save) {
         if ((r = config_op((uint8_t)(key | CFG_SAVED), 1, v, &sv)) != 0) return r;
     } else if ((r = config_op((uint8_t)(key | CFG_SAVED), 0, 0, &sv)) == 1) {
