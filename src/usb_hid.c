@@ -218,6 +218,9 @@ uint8_t usb_hid_is_superspeed(void) {
 }
 static __xdata uint8_t usb_config_val;
 static __xdata uint8_t audio_alt;
+#ifdef BOARD_MS2130S
+static __xdata uint8_t ep5_wants_start;    /* usb_hid_drain() took an XFERNOTREADY of the audio endpoint */
+#endif
 static __xdata uint8_t ep7_start_pending;
 static __xdata uint8_t ep5_start_pending;
 static __xdata uint16_t ep5_pending_uframe;
@@ -932,6 +935,9 @@ static uint8_t ep0_std_request(void) {
 #endif
             if (wIndex == USB_IF_UAC_AS) {
                 audio_alt = value;
+#ifdef BOARD_MS2130S
+                ep5_wants_start = 0u;
+#endif
                 if (value == 0u) {
                     ep5_start_pending = 0u;
                     audio_stream_stop();
@@ -1392,7 +1398,7 @@ uint8_t usb_hid_is_configured(void) {
  * more than 100 ms, and meanwhile two endpoints can add events about once a millisecond: audio
  * without a transfer, and video whose transfer waits for its first payload. Blocking waits
  * therefore call usb_hid_drain(), which moves the events to a queue and drops those two kinds
- * (the controller repeats the first, nothing uses the second). Before that the card once stopped
+ * (it notes the first for usb_hid_drain_start_audio(), nothing uses the second). Before that the card once stopped
  * answering control requests at a video start with audio running.
  */
 #define EVQ_LEN 32u
@@ -1402,6 +1408,11 @@ static __xdata uint32_t evq_ev;
 static __xdata uint16_t evq_cnt;
 __xdata uint8_t  usb_dbg_evt_max;     /* most events found waiting (64 = full) */
 __xdata uint8_t  usb_dbg_evq_lost;    /* events dropped because the queue was full */
+static __xdata uint16_t ep5_wait_uframe;
+static __xdata uint8_t  ep5_rearm_calls;
+__xdata uint8_t  usb_dbg_aud_early;   /* audio streams started from inside a video start */
+__xdata uint8_t  usb_dbg_aud_nrdy;    /* XFERNOTREADYs drained while audio was not running */
+__xdata uint8_t  usb_dbg_aud_rearm;   /* CLEARSTALLs issued from inside a video start to get one */
 
 static uint8_t evt_read(void) {
     evq_cnt = (uint16_t)dwc3_reg_read(DWC3_GEVNTCOUNT0) & 0xFFFCu;
@@ -1422,7 +1433,12 @@ void usb_hid_drain(void) {
     uint8_t n;
     for (n = 0u; n < 64u && evt_read(); n++) {
         if (((uint16_t)evq_ev & 0x03FFu)
-            == ((DWC3_EP_ISOCH_IN_PHYS << 1) | (DWC3_DEPEVT_XFERNOTREADY << 6))) continue;
+            == ((DWC3_EP_ISOCH_IN_PHYS << 1) | (DWC3_DEPEVT_XFERNOTREADY << 6))) {
+            ep5_wait_uframe = (uint16_t)(evq_ev >> 16);
+            ep5_wants_start = 1u;
+            if (!audio_is_streaming()) usb_dbg_aud_nrdy++;
+            continue;
+        }
         if (((uint16_t)evq_ev & 0x83FFu)    /* bit 15: a transfer is active */
             == (0x8000u | (DWC3_EP_BULK_IN_PHYS << 1) | (DWC3_DEPEVT_XFERNOTREADY << 6))) continue;
         if (evq_n == EVQ_LEN) {
@@ -1431,6 +1447,33 @@ void usb_hid_drain(void) {
         }
         evq[(uint8_t)(evq_head + evq_n) & (EVQ_LEN - 1u)] = evq_ev;
         evq_n++;
+    }
+}
+
+/*
+ * For the waits of a video start (~0.5 s). Audio opened together with the video would only start after it,
+ * and Linux gives up on a recording after 0.55 s without sound. The XFERNOTREADY that would start it can be
+ * missing: the controller did not raise another in 21 such starts until CLEARSTALL asked for one. Nothing on the way here may be in the middle
+ * of an endpoint command or use the audio functions.
+ */
+void usb_hid_drain_start_audio(void) {
+    usb_hid_drain();
+    if (audio_alt != 1u || audio_is_streaming()) {
+        ep5_wants_start = 0u;
+        ep5_rearm_calls = 0u;
+        return;
+    }
+    if (dwc3_ep_isoch_in_is_ending()) return;
+    if (ep5_wants_start) {      /* perhaps taken by an earlier usb_hid_drain() */
+        ep5_wants_start = 0u;
+        ep5_rearm_calls = 0u;
+        audio_stream_start(ep5_wait_uframe);
+        if (audio_is_streaming()) usb_dbg_aud_early++;
+    } else if (++ep5_rearm_calls >= 32u) {
+        /* No event: ask for a new one, as audio_watchdog_poll() does, which can't run now */
+        ep5_rearm_calls = 0u;
+        usb_dbg_aud_rearm++;
+        dwc3_ep_cmd0(DWC3_EP_ISOCH_IN_PHYS, DWC3_DEPCMD_CLEARSTALL);
     }
 }
 

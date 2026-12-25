@@ -98,6 +98,7 @@ static void start(uint16_t w, uint16_t h, uint32_t ival) {
 }
 
 void usb_hid_drain(void) { collects++; }
+void usb_hid_drain_start_audio(void) { collects++; }
 
 int main(void) {
     phase_mask = 0xFFF00FFFu; ticks = 400000;

@@ -84,7 +84,7 @@ static void wait_ms(uint8_t ms) {
     while (ms--) {
         for (uint16_t i = 0u; i < 2000u; i++) {
             /* a USB event that waits a millisecond can cost an audio packet */
-            if ((uint8_t)i == 0u) usb_hid_drain();
+            if ((uint8_t)i == 0u) usb_hid_drain_start_audio();
             __asm nop __endasm;
         }
     }

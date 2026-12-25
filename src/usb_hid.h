@@ -8,6 +8,9 @@ void usb_hid_init(void);
 void usb_hid_poll(void);
 /* Keeps the event buffer from overflowing in long calculations, see usb_hid.c */
 void usb_hid_drain(void);
+#ifdef BOARD_MS2130S
+void usb_hid_drain_start_audio(void);
+#endif
 uint8_t usb_hid_audio_alt(void);
 uint8_t usb_hid_is_configured(void);
 uint8_t usb_hid_is_superspeed(void); /* 1 = SuperSpeed link, 0 = High-Speed */
