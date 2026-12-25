@@ -5,19 +5,21 @@
 #include <stdint.h>
 
 /*
- * Hardware helpers shared by the drivers: register sequences from tables, PLL start-up, a busy wait.
+ * Hardware helpers shared by the drivers: register sequences from tables, waits, PLL start-up.
  *
- * A fixed register sequence as a table takes 4 B of code per step, the same as statements 6..9 B.
- * Each entry clears bits of a register, then sets some. REG_WR replaces the whole register and doesn't
- * read it first. The table ends with REG_END.
+ * A fixed register sequence as a table takes 3 B of code per step, the same as statements 6..9 B.
+ * REG_WR replaces the whole register and doesn't read it first. REG_SET and REG_CLR change some
+ * bits, REG_MOD (4 B) clears some and then sets some. The table ends with REG_END.
+ * (All registers are above 0xC000, so bits 15:14 of the address have room for the kind of step.)
  */
-typedef struct { uint16_t reg; uint8_t clr, set; } regop_t;
+typedef uint8_t regop_t;
 
-#define REG_WR(reg, val)       { (reg), 0xFFu, (val) }
-#define REG_SET(reg, bits)     { (reg), 0x00u, (bits) }
-#define REG_CLR(reg, bits)     { (reg), (bits), 0x00u }
-#define REG_MOD(reg, clr, set) { (reg), (clr), (set) }
-#define REG_END                { 0u, 0u, 0u }
+#define REG_OP(op, reg)        (uint8_t)((((reg) >> 8) & 0x3Fu) | ((op) << 6)), (uint8_t)(reg)
+#define REG_WR(reg, val)       REG_OP(0u, reg), (val)
+#define REG_SET(reg, bits)     REG_OP(1u, reg), (bits)
+#define REG_CLR(reg, bits)     REG_OP(2u, reg), (bits)
+#define REG_MOD(reg, clr, set) REG_OP(3u, reg), (clr), (set)
+#define REG_END                0u
 
 void run_table(const __code regop_t *t);
 
@@ -28,7 +30,17 @@ void run_table(const __code regop_t *t);
  */
 void pll_start(uint16_t base, uint8_t bit, uint8_t gate, const __code uint8_t *cfg);
 
-/* Busy wait without serving USB, ~2.2 us per loop */
-void delay_loops(uint16_t n);
+/* Wait until all these bits of a register are set (a PLL's lock bits). 0 = they never were */
+uint8_t reg_wait(uint16_t reg, uint8_t bits);
+
+/* |a - b| */
+uint32_t u32_abs_diff(uint32_t a, uint32_t b);
+
+/*
+ * Busy waits without serving USB. At least this long: interrupts and the calls add to it, so nothing may need an
+ * exact time. n = 1..255. (delay_ms_approx() in hdmirx.c serves USB; its steps are longer than 1 ms.)
+ */
+void delay_10us(uint8_t n);
+void delay_ms(uint8_t ms);
 
 #endif /* HW_H */

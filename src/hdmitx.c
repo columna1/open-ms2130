@@ -44,6 +44,10 @@
 #define RX_DRM_PB       0xE4C4u /* PB0 (checksum), PB1 (EOTF), PB2 .. PB26 */
 #define RX_PKT_STS      0xEF80u /* packet decoder interrupt status, bit 30 = DRM InfoFrame */
 #define RX_PKT_CLR      0xEF88u /* write 1 to clear */
+#define RX_EVT_STS      0xEFE0u /* receiver interrupt status, bit 6 = the TMDS clock changed */
+#define RX_EVT_CLR      0xEFE8u /* write 1 to clear */
+#define RX_EVT_CLK      0x40u
+#define CLK_QUIET_TICKS 5u      /* ~0.5 s without another change before the output restarts */
 #define DRM_LEN         26u
 #define DRM_TICKS       6u      /* ~0.6 s without one = the source stopped sending HDR */
 
@@ -76,6 +80,8 @@ static __xdata uint8_t  tx_retry;    /* ticks until the next attempt */
 static __xdata uint16_t tx_polls;
 __xdata uint8_t hdmitx_dbg_out;
 __xdata uint8_t hdmitx_dbg_starts;
+__xdata uint8_t hdmitx_dbg_resyncs;
+static __xdata uint8_t tx_clk_wait;
 
 static __xdata uint16_t tx_clk;      /* TMDS rate (raw CKM count), colour space, depth and AVI */
 static __xdata uint8_t  tx_cs;       /* checksum the transmitter was started with */
@@ -96,57 +102,57 @@ static __xdata uint8_t  rx_drm_left; /* ticks the last DRM InfoFrame still count
  * registers wiped, these sequences brought every one of them back to stock's value (1440p60).
  */
 static const __code regop_t init_table[] = {
-    { TX_CLK_EN,         0x00, 0x40 },
-    { 0xFD02,            0x14, 0x10 },
-    { 0xFD05,            0x00, 0x0F },
-    { TX_PHY_CONF,       0x03, 0x05 }, /* PHY off, hot-plug sense on */
-    { TX_INT_MASK,       0xFF, 0x55 },
-    { TX_INT_EN,         0xFF, 0x0F },
-    { TX_DDC_SLAVE,      0xFF, 0x50 },
-    { TX_DDC_DIV,        0x08, 0x00 },
-    { TX_DDC_SCL,        0xFF, 0x01 },
-    { TX_DDC_SCL + 1u,   0xFF, 0xE0 },
-    { TX_DDC_SCL + 2u,   0xFF, 0x02 },
-    { TX_DDC_SCL + 3u,   0xFF, 0x34 },
-    { 0xFDE0,            0xFF, 0x55 }, /* PHY I2C address */
-    { 0xFDE9,            0x08, 0x00 },
-    { 0xFDEB,            0xFF, 0x00 }, /* PHY I2C clock */
-    { 0xFDEC,            0xFF, 0x60 },
-    { 0xFDED,            0xFF, 0x00 },
-    { 0xFDEE,            0xFF, 0x70 },
-    { 0, 0, 0 }
+    REG_SET(TX_CLK_EN,         0x40),
+    REG_MOD(0xFD02,            0x14, 0x10),
+    REG_SET(0xFD05,            0x0F),
+    REG_MOD(TX_PHY_CONF,       0x03, 0x05), /* PHY off, hot-plug sense on */
+    REG_WR (TX_INT_MASK,       0x55),
+    REG_WR (TX_INT_EN,         0x0F),
+    REG_WR (TX_DDC_SLAVE,      0x50),
+    REG_CLR(TX_DDC_DIV,        0x08),
+    REG_WR (TX_DDC_SCL,        0x01),
+    REG_WR (TX_DDC_SCL + 1u,   0xE0),
+    REG_WR (TX_DDC_SCL + 2u,   0x02),
+    REG_WR (TX_DDC_SCL + 3u,   0x34),
+    REG_WR (0xFDE0,            0x55), /* PHY I2C address */
+    REG_CLR(0xFDE9,            0x08),
+    REG_WR (0xFDEB,            0x00), /* PHY I2C clock */
+    REG_WR (0xFDEC,            0x60),
+    REG_WR (0xFDED,            0x00),
+    REG_WR (0xFDEE,            0x70),
+    REG_END
 };
 
 static const __code regop_t off_table[] = {
-    { TX_PACKET_EN,      0x64, 0x00 },
-    { 0xFD00,            0x05, 0x00 }, /* output off */
-    { 0xFD01,            0x03, 0x00 }, /* hold in reset */
-    { TX_PHY_CONF,       0x0B, 0x01 }, /* PHY power-down */
-    { 0, 0, 0 }
+    REG_CLR(TX_PACKET_EN,      0x64),
+    REG_CLR(0xFD00,            0x05), /* output off */
+    REG_CLR(0xFD01,            0x03), /* hold in reset */
+    REG_MOD(TX_PHY_CONF,       0x0B, 0x01), /* PHY power-down */
+    REG_END
 };
 
 static const __code regop_t clock_table[] = {
-    { 0xF005,            0x00, 0x24 }, /* transmitter clocks */
-    { 0xF00D,            0x00, 0x20 },
-    { 0xF03D,            0xFF, 0x08 }, /* video from the HDMI receiver */
-    { 0, 0, 0 }
+    REG_SET(0xF005,            0x24), /* transmitter clocks */
+    REG_SET(0xF00D,            0x20),
+    REG_WR (0xF03D,            0x08), /* video from the HDMI receiver */
+    REG_END
 };
 
 static const __code regop_t run_ops[] = {
-    { TX_PHY_CONF,       0x03, 0x02 }, /* PHY power-up */
-    { 0xFB70,            0x00, 0x01 },
-    { 0xFB05,            0x00, 0x01 },
-    { 0xFD00,            0x00, 0x05 }, /* output on */
-    { 0xFB30,            0x01, 0x00 },
-    { 0xFD01,            0x04, 0x00 },
-    { 0xFD02,            0x03, 0x00 },
-    { 0xFB31,            0xFF, 0x84 },
-    { 0xFB35,            0x30, 0x00 },
-    { 0xFB32,            0x0F, 0x01 },
-    { 0xFD01,            0x00, 0x03 }, /* release the reset */
-    { 0xFB07,            0x02, 0x00 }, /* picture on: either bit set = black output */
-    { 0xFB07,            0x04, 0x00 },
-    { 0, 0, 0 }
+    REG_MOD(TX_PHY_CONF,       0x03, 0x02), /* PHY power-up */
+    REG_SET(0xFB70,            0x01),
+    REG_SET(0xFB05,            0x01),
+    REG_SET(0xFD00,            0x05), /* output on */
+    REG_CLR(0xFB30,            0x01),
+    REG_CLR(0xFD01,            0x04),
+    REG_CLR(0xFD02,            0x03),
+    REG_WR (0xFB31,            0x84),
+    REG_CLR(0xFB35,            0x30),
+    REG_MOD(0xFB32,            0x0F, 0x01),
+    REG_SET(0xFD01,            0x03), /* release the reset */
+    REG_CLR(0xFB07,            0x02), /* picture on: either bit set = black output */
+    REG_CLR(0xFB07,            0x04),
+    REG_END
 };
 
 /* PHY registers: the first four are the same for every mode, the last three depend on the link
@@ -209,6 +215,16 @@ static void send_infoframes(void) {
     XREG(TX_PACKET_EN) |= 0x60;
 }
 
+/* The receiver latches a flag when the TMDS clock changes, however briefly */
+static uint8_t rx_clk_event(void) {
+    if ((XREG(RX_EVT_STS) & RX_EVT_CLK) == 0u) return 0u;
+    XREG(RX_EVT_CLR) = RX_EVT_CLK;
+    XREG(RX_EVT_CLR + 1u) = 0u;
+    XREG(RX_EVT_CLR + 2u) = 0u;
+    XREG(RX_EVT_CLR + 3u) = 0u;                   /* the last byte writes the word */
+    return 1u;
+}
+
 /* Run the output: one step per tick, so that the PHY gets its 10 ms between off and on */
 static void out_tick(void) {
     uint16_t clk = hdmirx_get_clk_raw();
@@ -226,6 +242,20 @@ static void out_tick(void) {
             send_infoframes();
             hdmitx_dbg_out = OUT_ON;
             hdmitx_dbg_starts++;
+            (void)rx_clk_event();                 /* whatever came before this start */
+            tx_clk_wait = 0u;
+        } else if (rx_clk_event() && bpc != 8u) {
+            /* Only seen to break with deep colour; at 8-bit a restart would be a blink for nothing.
+             * The event is cleared either way, and at 8-bit the checks below still run */
+            tx_clk_wait = CLK_QUIET_TICKS;
+        } else if (tx_clk_wait != 0u && --tx_clk_wait == 0u) {
+            /* The source interrupted its clock without changing the mode (a laptop does when its lid
+             * closes) for less than a poll, so the receiver never lost lock. The output runs off that
+             * clock and stays broken with 10-bit colour above about 200 MHz (lines, or no picture)
+             * until it starts again. */
+            run_table(off_table);
+            hdmitx_dbg_out = OUT_OFF;
+            hdmitx_dbg_resyncs++;
         } else if (XREG(HDMI_PDEC_AVI_HB) != 0u
                    && (XREG(HDMI_PDEC_AVI_HB + 2u) != tx_avi || (XREG(0xFB03) & 0x01))) {
             send_infoframes(); /* changed, or the first one came after the start */
@@ -298,6 +328,8 @@ void hdmitx_init(void) {
 
     hdmitx_dbg_out = OUT_OFF;
     hdmitx_dbg_starts = 0u;
+    hdmitx_dbg_resyncs = 0u;
+    tx_clk_wait = 0u;
     run_table(init_table);
 }
 

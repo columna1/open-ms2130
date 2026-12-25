@@ -221,8 +221,8 @@ static const __code uint8_t * const __code frame_lists[2][4] = {
     7, 0x24, 0x01, 3, 0, 0x01, 0x00, \
     /* CS_INTERFACE: AS_FORMAT_TYPE I (11 B; 2ch, 2B/sample, 16-bit, 48000 Hz) */ \
     11, 0x24, 0x02, 0x01, 2, 2, 16, 1, 0x80, 0xBB, 0x00, \
-    /* Standard AS Isochronous IN EP 0x82 (9 B; Sync, MPS=192, bInterval=4 -> 1 ms) */ \
-    9, 0x05, 0x82, 0x0D, 0xC0, 0x00, 4, 0, 0
+    /* Standard AS Isochronous IN EP 0x82 (9 B; bInterval=4 -> 1 ms) */ \
+    9, 0x05, 0x82, UAC_EP_SYNC, UAC_EP_LEN, 0x00, 4, 0, 0
 
 #define UAC_CS_EP_AND_HID_IF4 \
     /* CS_ENDPOINT: AS_EP_GENERAL (7 B) */ \
@@ -280,8 +280,8 @@ static const __code uint8_t cfg_bulk_ss[] = {
     6, 0x30, 15, 0x00, 0x00, 0x00
 };
 static const __code uint8_t cfg_uac[] = { UAC_COMMON_AC_AND_AS_HEAD };
-/* SuperSpeed Endpoint Companion for Isoch IN EP 0x82 (wBytesPerInterval=192) (6 B) */
-static const __code uint8_t cfg_comp_82[] = { 6, 0x30, 0x00, 0x00, 0xC0, 0x00 };
+/* SuperSpeed Endpoint Companion for Isoch IN EP 0x82 (wBytesPerInterval) (6 B) */
+static const __code uint8_t cfg_comp_82[] = { 6, 0x30, 0x00, 0x00, UAC_EP_LEN, 0x00 };
 static const __code uint8_t cfg_hid[] = { UAC_CS_EP_AND_HID_IF4 };
 /* SuperSpeed Endpoint Companion for Interrupt IN EP 0x84 (wBytesPerInterval=64) (6 B) */
 static const __code uint8_t cfg_comp_84[] = { 6, 0x30, 0x00, 0x00, 64, 0x00 };
@@ -457,8 +457,8 @@ static void uvc_cur_dims(uint16_t *w, uint16_t *h) {
     uvc_get_frame_dims(uvc_state.format_index, uvc_state.frame_index, w, h);
 }
 
-static __xdata uint8_t  stream_active = 0;
-static __xdata uint8_t  switch_to_nosig = 0;
+static __xdata uint8_t  stream_active;
+static __xdata uint8_t  switch_to_nosig;
 
 /*
  * Processing Unit controls. Brightness and hue are signed (-128..127), contrast and saturation
@@ -708,7 +708,7 @@ void uvc_stream_on_xfer_complete(void) {
 
 /* Re-check the input (size, rate, fit setting) against the committed mode and switch between
  * live video, OUT OF RANGE and NO SIGNAL at a clean boundary when the answer changed. */
-static __xdata uint8_t input_recheck = 0u;
+static __xdata uint8_t input_recheck;
 
 static void uvc_input_recheck(void) {
     uint8_t live;

@@ -93,6 +93,7 @@ typedef struct {
      * b1 rate > 48 kHz unsupported), FIFO wedge recoveries, raw 0xE27C */
     int16_t volume;
     uint8_t aud_gain, aud_health, aud_recovers, aud_fifo_sts;
+    uint16_t link_err[3];   /* TMDS errors per channel since the last DMI reset; 0x7FFF = or more, 0xFFFF = no count */
     /* protocol >= 11: input state for the committed mode (0 no signal, 1 live, 2 fitted,
      * 3 OUT OF RANGE size, 4 OUT OF RANGE bandwidth), b0 fit on / b1 OUT OF RANGE screen shown,
      * stored SDRAM width, unfitted SDRAM load (Mpx/s), raw input size and htot */
@@ -173,6 +174,11 @@ static void hid_release(void) {
 }
 
 static int retry_claim(int r) { return r == HID_ERR_BUSY; }
+/* The errors Windows gives for a device that has left USB */
+static int hid_gone(int r) {
+    return -r == ERROR_DEVICE_NOT_CONNECTED || -r == ERROR_GEN_FAILURE || -r == ERROR_BAD_COMMAND
+        || -r == ERROR_NOT_READY || -r == ERROR_INVALID_HANDLE || -r == ERROR_FILE_NOT_FOUND;
+}
 static void sleep_ms(long ms) { Sleep((DWORD)ms); }
 
 static const char *hid_strerror(int r) {
@@ -413,6 +419,9 @@ static void hid_exit(void) { libusb_exit(NULL); }
 static int hid_claim(void) { return libusb_claim_interface(devh, HID_IF); }
 static void hid_release(void) { libusb_release_interface(devh, HID_IF); }
 static int retry_claim(int r) { return r != LIBUSB_ERROR_NO_DEVICE; }
+/* The error libusb gives for a device that has left USB. IO and PIPE can also come from one
+   that is still there, so they don't count. */
+static int hid_gone(int r) { return r == LIBUSB_ERROR_NO_DEVICE; }
 static const char *hid_strerror(int r) { return libusb_strerror(r); }
 static void sleep_ms(long ms) {
     struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };
@@ -628,6 +637,34 @@ static int usb2_cmd(int argc, char **argv, int argi) {
     return 0;
 }
 
+/*
+ * restart: 0xFFFF = 1 resets the 8051, written through the XDATA op (0xB6), so it works with any
+ * firmware version. The firmware that is already in code memory starts again and reads the saved
+ * settings; the flash image is not loaded again (only a power-on does that).
+ *
+ * The card must answer before the reset and be gone from USB after it. Any other failure, such
+ * as a timeout or another program holding the device, is reported as it is: it says nothing
+ * about a restart.
+ */
+static int restart_cmd(void) {
+    uint8_t cmd[8] = { 0xB6, 0xFF, 0xFF, 0x01 }, resp[8], d[6];
+    int r;
+    if ((r = read_page(0, d)) != 0) return r; /* also no reset after a reply that isn't ours */
+    (void)hid_xfer(cmd, resp, 500); /* the card leaves USB: the answer never comes */
+    sleep_ms(500);
+    if ((r = read_page(0, d)) >= 0) {
+        fprintf(stderr, "The card still answers: it did not restart\n");
+        return 3;
+    }
+    if (!hid_gone(r)) {
+        fprintf(stderr, "Could not tell whether the card restarted: %s\n", hid_strerror(r));
+        return 3;
+    }
+    printf("Restarting: the card is back in a few seconds, with its saved settings.\n"
+           "It runs the firmware it already had in memory: after a flash, replug it instead.\n");
+    return 0;
+}
+
 #define FIT_ON_DESC "on (over-budget inputs are stored narrower: softer, but shown)"
 #define FIT_OFF_DESC "off (over-budget inputs show OUT OF RANGE)"
 #define FS_ON_DESC "on (282 MHz SDRAM clock at 2560x1440 with latency low, if the chip passed the boot test)"
@@ -810,6 +847,10 @@ static int read_status(status_t *s) {
         if ((r = read_page(16, d)) != 0) return r;
         s->raw_w = le16(d); s->raw_h = le16(d + 2); s->in_htot = le16(d + 4);
     }
+    if (s->proto >= 17) {
+        if ((r = read_page(17, d)) != 0) return r;
+        for (int i = 0; i < 3; i++) s->link_err[i] = le16(d + 2 * i);
+    }
     return 0;
 }
 
@@ -918,12 +959,35 @@ static const char *in_state_name(uint8_t st) {
 static void print_status(const status_t *s) {
     unsigned ow, oh;
     frame_dims(s, &ow, &oh);
-    if (s->flags & 0x01) {
+    if ((s->flags & 0x01) && (s->fit_flags & 4)) {
+        printf("HDMI input : a %.2f MHz clock but no picture: a bad cable or connection, or a source above\n"
+               "             340 MHz (e.g. 4K60), whose clock is a quarter of the link rate\n", tmds_mhz(s));
+    } else if (s->flags & 0x01) {
         unsigned iw = s->in_w, ih = s->in_h;
         if (s->proto >= 11 && !iw) { iw = s->raw_w; ih = s->raw_h; } /* unsupported size */
         printf("HDMI input : %ux%u @ %.3f Hz, %s, ", iw, ih, in_fps(s), cs_desc(s));
         if (s->bpc > 8) printf("%u-bit deep colour, ", s->bpc);
         printf("TMDS %.2f MHz\n", tmds_mhz(s));
+        if (s->proto >= 17) {
+            printf("HDMI link  : ");
+            if (!(s->link_err[0] | s->link_err[1] | s->link_err[2])) printf("no errors since the last DMI reset\n");
+            else if (s->link_err[0] == 0xFFFF && s->link_err[1] == 0xFFFF && s->link_err[2] == 0xFFFF)
+                printf("error counts unavailable\n");
+            else {
+                int has_errors = 0;
+                printf("errors since the last DMI reset (");
+                for (int i = 0; i < 3; i++) {
+                    uint16_t count = s->link_err[i];
+                    printf("%sch%d ", i ? ", " : "", i);
+                    if (count == 0xFFFF) printf("no count");
+                    else {
+                        printf("%u%s", count, count == 0x7FFF ? "+" : "");
+                        if (count) has_errors = 1;
+                    }
+                }
+                printf(")%s\n", has_errors ? " (cable or source at its limit?)" : "");
+            }
+        }
         printf("HDMI audio : %u Hz%s%s\n", s->audio_rate,
                s->audio_rate > 48000 ? " (unsupported: the MS2130 audio path only takes <= 48 kHz)"
                : s->audio_rate != 48000 ? " (ASRC -> 48000 Hz)" : "",
@@ -940,7 +1004,7 @@ static void print_status(const status_t *s) {
                                                                          : "streaming NO SIGNAL screen")
                                                   : "streaming live") : "idle",
            (s->flags & 0x80) ? ", pillarbox" : ", stretch");
-    if (s->proto >= 11 && (s->flags & 0x01)) {
+    if (s->proto >= 11 && (s->flags & 0x01) && !(s->fit_flags & 4)) {
         char load[48] = "";
         if (s->sdram_load) snprintf(load, sizeof load, ", SDRAM load %u Mpx/s", s->sdram_load);
         switch (s->in_state) {
@@ -1012,7 +1076,7 @@ static void print_json(const status_t *s) {
     frame_dims(s, &ow, &oh);
     printf("{\"proto\":%u,\"locked\":%s,\"plus5v\":%s,\"tmds_stable\":%s,"
            "\"input\":{\"width\":%u,\"height\":%u,\"fps\":%.4f,\"frame_ticks_24mhz\":%u,"
-           "\"colorspace\":\"%s\",\"rgb_range\":\"%s\",\"avi_q\":%d,\"vic\":%u,\"bpc\":%u,\"tmds_mhz\":%.3f},"
+           "\"colorspace\":\"%s\",\"rgb_range\":\"%s\",\"avi_q\":%d,\"vic\":%u,\"bpc\":%u,\"tmds_mhz\":%.3f,\"link_errors\":[%d,%d,%d]},"
            "\"audio\":{\"hdmi_rate\":%u,\"uac_streaming\":%s,\"uac_alt\":%u,\"muted\":%s,"
            "\"volume_db\":%.2f,\"gain\":%u,\"rate_unsupported\":%s,\"fifo_stuck\":%s,\"fifo_recoveries\":%u,"
            "\"fifo_sts\":%u},"
@@ -1022,7 +1086,10 @@ static void print_json(const status_t *s) {
            s->proto, (s->flags & 1) ? "true" : "false", (s->flags & 2) ? "true" : "false",
            (s->flags & 4) ? "true" : "false", s->in_w, s->in_h, in_fps(s), s->frame_ticks,
            cs_name(s->colorspace), s->proto < 7 ? "unknown" : s->rgb_full ? "full" : "limited",
-           s->proto < 7 || s->avi_q == 0xFF ? -1 : (int)s->avi_q, s->avi_vic, s->proto < 7 ? 8u : s->bpc, tmds_mhz(s), s->audio_rate,
+           s->proto < 7 || s->avi_q == 0xFF ? -1 : (int)s->avi_q, s->avi_vic, s->proto < 7 ? 8u : s->bpc, tmds_mhz(s),
+           s->proto < 17 || s->link_err[0] == 0xFFFF ? -1 : (int)s->link_err[0],
+           s->proto < 17 || s->link_err[1] == 0xFFFF ? -1 : (int)s->link_err[1],
+           s->proto < 17 || s->link_err[2] == 0xFFFF ? -1 : (int)s->link_err[2], s->audio_rate,
            (s->flags & 0x40) ? "true" : "false", s->audio_alt, s->audio_mute ? "true" : "false",
            s->volume / 256.0, s->aud_gain, (s->aud_health & 2) ? "true" : "false",
            (s->aud_health & 1) ? "true" : "false", s->aud_recovers, s->aud_fifo_sts,
@@ -1055,10 +1122,11 @@ static void print_json(const status_t *s) {
         printf("\"hpd\":{\"policy\":\"%s\",\"high\":%s},",
                (s->edid_flags & 0x10) ? "on-stream" : "always", (s->edid_flags & 0x20) ? "true" : "false");
     if (s->proto >= 11)
-        printf("\"fit\":{\"state\":\"%s\",\"policy\":\"%s\",\"oor_screen\":%s,\"stored_width\":%u,"
+        printf("\"fit\":{\"state\":\"%s\",\"policy\":\"%s\",\"oor_screen\":%s,\"no_frames\":%s,\"stored_width\":%u,"
                "\"sdram_load_mpx_s\":%u,\"raw_width\":%u,\"raw_height\":%u,\"input_htot\":%u},",
                in_state_name(s->in_state), (s->fit_flags & 1) ? "fit" : "strict",
-               (s->fit_flags & 2) ? "true" : "false", s->mem_w, s->sdram_load, s->raw_w, s->raw_h,
+               (s->fit_flags & 2) ? "true" : "false", (s->fit_flags & 4) ? "true" : "false",
+               s->mem_w, s->sdram_load, s->raw_w, s->raw_h,
                s->in_htot);
     printf("\"uid\":");
     if (s->uid_valid) {
@@ -1474,6 +1542,7 @@ static void usage(const char *p) {
         "                Show or set the HPD policy: always = source always sees a display (built-in\n"
         "                default); on-stream = like stock, HPD only while a UVC/UAC stream is open\n"
         "                (lowest idle power; the source re-modesets at each stream start)\n"
+        "  restart       Restart the firmware without a replug (not after a flash: that needs a replug)\n"
         "  settings [reset]\n"
         "                Show the saved boot defaults (and saved EDID), or clear them all\n"
         "  edid [info]   Show the live EDID source and preferred mode\n"
@@ -1501,7 +1570,8 @@ int main(int argc, char **argv) {
         && strcmp(cmd, "flash") && strcmp(cmd, "version") && strcmp(cmd, "latency")
         && strcmp(cmd, "flashread") && strcmp(cmd, "pillarbox") && strcmp(cmd, "settings")
         && strcmp(cmd, "edid") && strcmp(cmd, "usb2") && strcmp(cmd, "hpd") && strcmp(cmd, "fit")
-        && strcmp(cmd, "first-copy") && strcmp(cmd, "fast-sdram") && strcmp(cmd, "hdr") && strcmp(cmd, "jack-level")) {
+        && strcmp(cmd, "first-copy") && strcmp(cmd, "fast-sdram") && strcmp(cmd, "hdr") && strcmp(cmd, "jack-level")
+        && strcmp(cmd, "restart")) {
         usage(argv[0]);
         return 1;
     }
@@ -1580,6 +1650,8 @@ int main(int argc, char **argv) {
         }
     } else if (strcmp(cmd, "jack-level") == 0) {
         r = jack_level_cmd(argc, argv, argi + 1);
+    } else if (strcmp(cmd, "restart") == 0) {
+        r = argi + 1 < argc ? 2 : restart_cmd();
     } else if (strcmp(cmd, "usb2") == 0) {
         r = usb2_cmd(argc, argv, argi + 1);
     } else if (strcmp(cmd, "edid") == 0) {

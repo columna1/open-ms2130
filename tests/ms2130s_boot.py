@@ -181,7 +181,7 @@ def simulate(build, ss, dead_flash=False, hang=False):
     report("f7 00")
     control("a1 01 01 03 04 00 40 00")  # ms213x_flash reads 64 bytes from an S device
     # Whole-page requests: start, page 0 as one transfer, status, then read two pages
-    control("41 01 00 00 04 00 00 00")
+    control("41 01 32 21 04 00 00 00")   # for product 2132
     control("41 02 00 00 04 00 00 01", page)
     control("c1 04 00 00 04 00 08 00")
     control("c1 03 00 00 04 00 00 02")

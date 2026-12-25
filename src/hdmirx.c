@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "hdmirx.h"
 #include "ms2130_regs.h"
+#include "hw.h"
 #include "video.h"
 #include "audio.h"
 #include "uvc.h"
@@ -299,43 +300,28 @@ static void dwc_phy_i2c_write(uint8_t reg, uint16_t val) {
     dwc_hdmi_write32(HDMI_PHY_I2C_DATAI, (uint32_t)val);
     dwc_phy_i2c_op(1u);
 }
-#else
-static uint16_t dwc_phy_i2c_read(uint8_t reg) {
-    dwc_hdmi_write32(HDMI_PHY_I2C_ADDR, (uint32_t)reg);
-    dwc_hdmi_write32(HDMI_PHY_I2C_OP, 0x00000002uL); /* RD_OPERATION */
-    for (uint16_t i = 0; i < 600u; i++) {
-        __asm nop __endasm;
-    }
-    return (uint16_t)(dwc_hdmi_read32(HDMI_PHY_I2C_DATAO) & 0xFFFFuL);
-}
 
-static void dwc_phy_i2c_write(uint8_t reg, uint16_t val) {
-    dwc_hdmi_write32(HDMI_PHY_I2C_ADDR, (uint32_t)reg);
-    dwc_hdmi_write32(HDMI_PHY_I2C_DATAI, (uint32_t)val);
-    dwc_hdmi_write32(HDMI_PHY_I2C_OP, 0x00000001uL); /* WR_OPERATION */
-    for (uint16_t i = 0; i < 600u; i++) {
-        __asm nop __endasm;
-    }
-    usb_hid_drain();                         /* ~0.8 ms each, and up to six in a row. Not after a read: see below */
-}
-
-#endif
-
-#ifdef BOARD_MS2130S
 static void dwc_phy_i2c_mod(uint8_t reg, uint16_t mask, uint16_t val) {
     uint16_t cur = dwc_phy_i2c_read(reg);
     dwc_phy_i2c_write(reg, (uint16_t)((cur & (uint16_t)~mask) | (val & mask)));
 }
 #else
-/* BROKEN (found 2026-12-09): the write after the read never reaches the PHY (regs 0x0D and
- * 0x32/0x52/0x72 still read their reset values, 0x0000 / 0x4440), probably because the read
- * is still running after the 600-NOP wait and the write op is ignored. Plain writes in a row
- * land. Left as is: making it work would change the PHY setup every build so far ran with
- * (see ROADMAP "PHY read-modify-writes"). */
-static void dwc_phy_i2c_mod(uint8_t reg, uint16_t mask, uint16_t val) {
-    uint16_t cur = dwc_phy_i2c_read(reg);
-    cur = (uint16_t)((cur & (uint16_t)~mask) | (val & mask));
-    dwc_phy_i2c_write(reg, cur);
+/* Write a PHY register and wait until the transfer is over, as stock does (~1 ms; the limit is
+ * several times that). A fixed wait that was a little too short lost or mixed up writes that
+ * followed each other directly (issue #48). */
+#define PHY_I2C_POLLS 8192u
+
+static void dwc_phy_i2c_write(uint8_t reg, uint16_t val) {
+    uint16_t n = PHY_I2C_POLLS;
+
+    dwc_hdmi_write32(HDMI_PHY_I2C_ADDR, (uint32_t)reg);
+    dwc_hdmi_write32(HDMI_PHY_I2C_DATAI, (uint32_t)val);
+    dwc_hdmi_write32(HDMI_ICLR, (uint32_t)HDMI_ISTS3_I2CMP << 24);
+    dwc_hdmi_write32(HDMI_PHY_I2C_OP, 0x00000001uL); /* WR_OPERATION */
+    do {
+        (void)XREG(HDMI_ISTS);               /* byte 0 latches the word */
+    } while (!(XREG(HDMI_ISTS + 3u) & HDMI_ISTS3_I2CMP) && --n);
+    usb_hid_drain();                         /* up to nine writes in a row */
 }
 
 #endif
@@ -362,9 +348,6 @@ static void hdmirx_phy_cdr_init(void) {
     dwc_phy_i2c_write_rst(0x31u, 0x001Fu);
     dwc_phy_i2c_write_rst(0x51u, 0x001Fu);
     dwc_phy_i2c_write_rst(0x71u, 0x001Fu);
-    dwc_phy_i2c_mod(0x32u, 0x0007u, 0x0004u);
-    dwc_phy_i2c_mod(0x52u, 0x0007u, 0x0004u);
-    dwc_phy_i2c_mod(0x72u, 0x0007u, 0x0004u);
     delay_ms_approx(20u);
 }
 
@@ -410,34 +393,55 @@ static void hdmirx_phy_tmds_lock(uint8_t band) {
 }
 #endif
 
-static __xdata uint8_t  hdmi_locked = 0;
+static __xdata uint8_t  hdmi_locked;
 static __xdata uint8_t  hdmi_dc = 0xFFu;      /* PHY colour depth programmed (0 = 8 .. 3 = 16-bit), 0xFF = none */
-static __xdata uint8_t  hdmi_dc_polls = 0;    /* consecutive polls with a different deep-colour mode */
-static __xdata uint16_t hdmi_lock_clk = 0;    /* CKM TMDS rate the PHY was last locked at */
-static __xdata uint8_t  hdmi_clk_polls = 0;   /* consecutive polls with the rate > 1/16 away from it */
+static __xdata uint8_t  hdmi_dc_polls;    /* consecutive polls with a different deep-colour mode */
+static __xdata uint16_t hdmi_lock_clk;    /* CKM TMDS rate the PHY was last locked at */
+static __xdata uint8_t  hdmi_clk_polls;   /* consecutive polls with the rate > 1/16 away from it */
 #ifndef BOARD_MS2130S
-static __xdata uint8_t  hdmi_settle_polls = 0; /* > 0: polls until the follow-up relock (see hdmirx_poll) */
+static __xdata uint8_t  hdmi_settle_polls; /* > 0: polls until the follow-up relock (see hdmirx_poll) */
 #endif
 #define HDMI_SETTLE_POLLS 25u                 /* ~2.5 s */
-static __xdata uint8_t  hdmi_stable_cnt = 0;
-static __xdata uint8_t  hdmi_unlock_cnt = 0;
-static __xdata uint16_t hdmi_poll_div = 0;
+static __xdata uint8_t  hdmi_stable_cnt;
+static __xdata uint8_t  hdmi_unlock_cnt;
+static __xdata uint16_t hdmi_poll_div;
 #define HDMI_POLL_UFRAMES 832u                /* 104 ms */
 #define HDMI_POLL_PASSES 8000u                /* longer than that even with the shortest passes */
-static __xdata uint16_t hdmi_poll_uf = 0;     /* DSTS.SOFFN at the last poll */
-static __xdata uint16_t hdmi_last_w = 0;
-static __xdata uint16_t hdmi_last_h = 0;
+static __xdata uint16_t hdmi_poll_uf;     /* DSTS.SOFFN at the last poll */
+static __xdata uint16_t hdmi_last_w;
+static __xdata uint16_t hdmi_last_h;
 static __xdata uint8_t  hdmi_last_cs = HDMI_CS_RGB;
-static __xdata uint8_t  hdmi_last_full = 0;
+static __xdata uint8_t  hdmi_last_full;
 static __xdata uint8_t  hdmi_last_band = 0xFF;
-static __xdata uint32_t hdmi_frame_ticks = 0;
-static __xdata uint32_t hdmi_cand_ticks = 0;
-static __xdata uint8_t  hdmi_ticks_stable = 0;
-static __xdata uint8_t  hdmi_has_5v = 0;      /* telemetry: last polled +5V detect */
-static __xdata uint8_t  hdmi_clk_stable = 0;  /* telemetry: last polled CKM stable bit */
-static __xdata uint16_t hdmi_clk_rate = 0;    /* telemetry: last polled CKM TMDS rate (raw) */
-__xdata uint8_t hdmi_dbg_bad_size = 0;        /* consecutive locked polls with an unsupported size */
+static __xdata uint32_t hdmi_frame_ticks;
+static __xdata uint32_t hdmi_cand_ticks;
+static __xdata uint8_t  hdmi_ticks_stable;
+static __xdata uint8_t  hdmi_has_5v;      /* telemetry: last polled +5V detect */
+static __xdata uint8_t  hdmi_clk_stable;  /* telemetry: last polled CKM stable bit */
+static __xdata uint16_t hdmi_clk_rate;    /* telemetry: last polled CKM TMDS rate (raw) */
+__xdata uint8_t hdmi_dbg_bad_size;        /* consecutive locked polls with an unsupported size */
 #define HDMI_BAD_SIZE_POLLS 5u                /* ~0.5 s: longer than a source's mode-switch blanking */
+
+/* Link watchdog: see hdmirx_link_stalled() */
+#define HDMI_AVI_POLLS 10u                    /* ~1 s without an AVI InfoFrame */
+#define HDMI_AVI_TRIES 3u
+__xdata uint8_t hdmi_avi_seen;
+__xdata uint8_t hdmi_dbg_stalls;
+#ifndef BOARD_MS2130S
+static __xdata uint8_t  hdmi_avi_ok;      /* the source has sent AVI InfoFrames since the lock */
+static __xdata uint8_t  hdmi_avi_polls;   /* polls without one */
+static __xdata uint8_t  hdmi_avi_tries;   /* relocks since the last one */
+#endif
+
+/* Clock but no frames: see hdmirx_watch_frames() */
+#define HDMI_DEAD_POLLS 40u                   /* ~4 s without a sign of a frame */
+#define HDMI_LIVE_MOVES 3u
+__xdata uint8_t hdmi_dbg_no_frames;       /* 1 = locked to a clock that brings no frames (OUT OF RANGE) */
+#ifndef BOARD_MS2130S
+static __xdata uint8_t  hdmi_dead_polls;
+static __xdata uint8_t  hdmi_moves;
+static __xdata uint32_t hdmi_md_last[3];
+#endif
 
 static uint32_t hdmirx_read_frame_ticks(void) {
     uint32_t t = dwc_hdmi_read32(HDMI_MD_FRAME_TICKS);
@@ -447,13 +451,6 @@ static uint32_t hdmirx_read_frame_ticks(void) {
     }
     return t;
 }
-
-#ifndef BOARD_MS2130S
-static uint32_t u32_abs_diff(uint32_t a, uint32_t b) {
-    return (a >= b) ? (a - b) : (b - a);
-}
-
-#endif
 
 /* New input mode: forget the old frame period, so an unmeasurable new one (outside 20..240 Hz)
  * reads as unknown instead of keeping the previous mode's rate */
@@ -704,7 +701,9 @@ void hdmirx_init(const __xdata uint8_t *edid) {
     XREG(0xE2E1) = 0x2F;
     dwc_hdmi_write32(HDMI_PHY_I2C_CTRL, 0x00000042uL);
     delay_ms_approx(2u);
-    dwc_phy_i2c_mod(0x0Du, 0x0002u, 0x0002u);
+    /* Without bit 1 the PHY often finds no clock below ~50 MHz (480p) when
+     * hdmirx_phy_cdr_init() restarts it (issue #48) */
+    dwc_phy_i2c_write(0x0Du, 0x0002u);
     dwc_phy_i2c_write(0x02u, 0x2260u);
     for (i = 0u; i < 7u; i++) dwc_phy_i2c_write(0x27u + i, rx_phy_table[i]);
     dwc_hdmi_write32(HDMI_PHY_I2C_CTRL, 0x00000040uL);
@@ -742,8 +741,7 @@ static uint8_t hdmirx_read_dc(void) {
 static void hdmirx_dc_apply(void) {
     hdmi_dc = hdmirx_read_dc();
     hdmi_dc_polls = 0u;
-    /* Plain write, not dwc_phy_i2c_mod(): a write issued right after a PHY read is dropped
-     * (see there). 0x03 reads 0x0100 after reset in every mode seen (bit 8 only). */
+    /* 0x03 reads 0x0100 after reset in every mode seen (bit 8 only) */
     dwc_phy_i2c_write(0x03u, (uint16_t)(0x0100u | ((uint16_t)hdmi_dc << 5)));
 }
 
@@ -770,13 +768,13 @@ uint16_t hdmirx_get_pixclk_raw(void) {
     return hdmirx_dc_to_px(hdmi_clk_rate);
 }
 
-uint8_t hdmirx_get_input_size(uint16_t *w, uint16_t *h) {
+uint8_t hdmirx_get_input_size(__xdata uint16_t *w, __xdata uint16_t *h) {
     uint16_t iw = hdmirx_dc_to_px(XREG16(HDMI_MD_HACT_PX));
     uint16_t ih = XREG16(HDMI_MD_VAL);
 #ifdef BOARD_MS2130S
     if (hdmi_last_cs == HDMI_CS_YCBCR420) iw <<= 1;     /* two pixels per clock */
 #endif
-    if (!hdmi_locked || iw < 320u || iw > 4096u || ih < 240u || ih > 2160u) {
+    if (!hdmi_locked || hdmi_dbg_no_frames || iw < 320u || iw > 4096u || ih < 240u || ih > 2160u) {
         return 0u;
     }
     *w = iw;
@@ -784,7 +782,17 @@ uint8_t hdmirx_get_input_size(uint16_t *w, uint16_t *h) {
     return 1u;
 }
 
-void hdmirx_get_raw_size(uint16_t *w, uint16_t *h) {
+/* TMDS errors per channel since the last DMI reset (including recovery without a new PHY lock).
+ * 0x7FFF = that many or more, 0xFFFF = no count */
+void hdmirx_get_link_errors(__xdata uint16_t *e) {
+    uint32_t c0 = dwc_hdmi_read32(HDMI_ERR_CH0);
+    uint32_t c12 = dwc_hdmi_read32(HDMI_ERR_CH12);
+    e[0] = (c0 & 0x80000000uL) ? (uint16_t)((c0 >> 16) & 0x7FFFu) : 0xFFFFu;
+    e[1] = (c12 & 0x00008000uL) ? (uint16_t)(c12 & 0x7FFFu) : 0xFFFFu;
+    e[2] = (c12 & 0x80000000uL) ? (uint16_t)((c12 >> 16) & 0x7FFFu) : 0xFFFFu;
+}
+
+void hdmirx_get_raw_size(__xdata uint16_t *w, __xdata uint16_t *h) {
     *w = hdmirx_dc_to_px(XREG16(HDMI_MD_HACT_PX));
     *h = XREG16(HDMI_MD_VAL);
 }
@@ -1128,6 +1136,83 @@ void hdmirx_poll(void) {
     hdmi_poll_step = 1u;
 }
 #else
+static void hdmirx_forget_frames(void) {
+    hdmi_dbg_no_frames = 0u;
+    hdmi_dead_polls = 0u;
+    hdmi_moves = 0u;
+}
+
+/* The CKM can say stable when nothing can be decoded. Above 340 MHz HDMI 2.0 sources send a quarter of
+ * the bit rate as the clock, so 4K60 at 594 MHz looks like 1080p60 (148.5 MHz). The size, frame period
+ * and AVI registers then keep the values of the last mode and the SDRAM its last picture.
+ * With frames coming in, 0xE160 (frame period), 0xE15C and bit 12 of 0xE0BC move between two values:
+ * in 1 %, 30..40 % and 10..15 % of the reads (Xbox, 1080p60); without, all three stand still. One
+ * InfoFrame or HDMI_LIVE_MOVES moves (DVI has no InfoFrames; one or two can come from a relock) are
+ * a sign of life. After HDMI_DEAD_POLLS without one the input counts as unsupported, and the PHY is
+ * locked again every HDMI_DEAD_POLLS: the source may come back at the same clock.
+ * Returns 1 = relock. */
+static const __code uint16_t rx_frame_regs[3] = { HDMI_MD_FRAME_TICKS, 0xE15Cu, HDMI_STS };
+
+static uint8_t hdmirx_watch_frames(uint8_t avi) {
+    static __xdata uint32_t v;
+    uint8_t i, moved = 0u;
+
+    for (i = 0u; i < 3u; i++) {
+        v = dwc_hdmi_read32(rx_frame_regs[i]);
+        if (v != hdmi_md_last[i]) {
+            hdmi_md_last[i] = v;
+            moved = 1u;
+        }
+    }
+    hdmi_moves += moved;
+    if (avi || hdmi_moves >= HDMI_LIVE_MOVES) {
+        hdmirx_forget_frames();
+        return 0u;
+    }
+    if (++hdmi_dead_polls < HDMI_DEAD_POLLS) return 0u;
+    hdmi_dead_polls = 0u;
+    hdmi_moves = 0u;
+    hdmi_dbg_no_frames = 1u;
+    return 1u;
+}
+
+/* 1 = relock: InfoFrames came in, and now none has for ~1 s although the clock is there.
+ * A source that interrupts its signal and comes back at the same TMDS clock in less than the
+ * unlock debounce (Pi 5 at 4K24, RGB <-> 4:2:2: half of the switches) can leave the PHY without
+ * data: the clock counter says stable, the packet and timing registers keep their last values, and
+ * it stays so until the clock goes away. A relock brings it back. Not without an end: a source
+ * may have switched to DVI, which has no InfoFrames.
+ * The genlock clears the same flag (0xEF80 bit 18) while it runs and tells us through
+ * hdmi_avi_seen. It looks far more often than this does, so the flag is only cleared here when
+ * the genlock isn't running. */
+static uint8_t hdmirx_link_stalled(void) {
+    uint8_t seen = hdmi_avi_seen;
+
+    hdmi_avi_seen = 0u;
+    if (!seen) {
+        (void)XREG(0xEF80);                   /* byte 0 latches the word */
+        if (XREG(0xEF82) & 0x04u) {
+            XREG(0xEF88) = 0u;
+            XREG(0xEF89) = 0u;
+            XREG(0xEF8A) = 0x04u;
+            XREG(0xEF8B) = 0u;                /* the last byte writes the word */
+            seen = 1u;
+        }
+    }
+    if (hdmirx_watch_frames(seen)) return 1u;
+    if (seen) {
+        hdmi_avi_ok = 1u;
+        hdmi_avi_polls = 0u;
+        hdmi_avi_tries = 0u;
+        return 0u;
+    }
+    if (!hdmi_avi_ok || hdmi_avi_tries >= HDMI_AVI_TRIES || ++hdmi_avi_polls < HDMI_AVI_POLLS) return 0u;
+    hdmi_avi_polls = 0u;
+    hdmi_avi_tries++;
+    hdmi_dbg_stalls++;
+    return 1u;
+}
+
 void hdmirx_poll(void) {
     uint32_t ckm;
     uint16_t clk_rate;
@@ -1155,8 +1240,9 @@ void hdmirx_poll(void) {
     /* Check video-to-USB bridge & audio Isoch EP watchdogs */
     video_watchdog_poll();
     video_stats_poll();
-    audio_watchdog_poll();
     video_genlock_poll();                    /* this poll takes ~1.5 ms: don't keep the genlock waiting */
+    audio_watchdog_poll();
+    video_genlock_poll();
 
     has_5v   = (uint8_t)((dwc_hdmi_read32(HDMI_SETUP_CTRL) >> 24) & 0x0FuL);
     ckm      = dwc_hdmi_read32(HDMI_CKM_RESULT);
@@ -1180,6 +1266,10 @@ void hdmirx_poll(void) {
             hdmi_clk_polls = 0u;
             hdmi_settle_polls = 0u;
             hdmi_locked = 1u;
+            hdmirx_forget_frames();
+            hdmi_avi_ok = 0u;
+            hdmi_avi_polls = 0u;
+            hdmi_avi_tries = 0u;
             hdmi_last_w = 0u;
             hdmi_last_h = 0u;
             hdmi_dbg_bad_size = 0u;
@@ -1222,8 +1312,9 @@ void hdmirx_poll(void) {
             if (hdmi_settle_polls != 0u && --hdmi_settle_polls == 0u) {
                 hdmi_last_band = 0xFFu; /* follow-up relock on the next poll */
             }
+            if (hdmirx_link_stalled()) hdmi_last_band = 0xFFu; /* the same */
             size_ok = hdmirx_get_input_size(&iw, &ih);
-            /* Unsupported size (e.g. 5120x1440, 256x240): OUT OF RANGE once it persists */
+            /* Unsupported size (e.g. 5120x1440, 256x240) or no frames: OUT OF RANGE once it persists */
             if (!size_ok) {
                 if (hdmi_dbg_bad_size < 0xFFu && ++hdmi_dbg_bad_size == HDMI_BAD_SIZE_POLLS) {
                     hdmi_last_w = 0u;
@@ -1249,7 +1340,7 @@ void hdmirx_poll(void) {
                 hdmirx_forget_framerate();
                 video_update_scaler();
                 audio_on_hdmi_lock();
-            } else {
+            } else if (!hdmi_dbg_no_frames) { /* the registers below are stale without frames */
                 /* 0xF618 reads 0x0001 while the pipeline is gated if no stream has run since
                  * boot, so only trust it ungated. Before, the gated-from-boot case re-pulsed
                  * the DMI forever and never got to the polls below: no audio rate tracking
@@ -1281,6 +1372,7 @@ void hdmirx_poll(void) {
             hdmi_unlock_cnt = 0u;
             /* HDMI signal lost / unplugged -> mute audio & switch cleanly to no-signal pattern */
             hdmi_locked = 0u;
+            hdmirx_forget_frames();
             hdmi_last_w = 0u;
             hdmi_last_h = 0u;
             hdmi_dbg_bad_size = 0u;
@@ -1318,6 +1410,10 @@ uint8_t hdmirx_get_rgb_full_range(void) {
 uint32_t hdmirx_get_frame_ticks(void) {
     if (!hdmi_locked) return 0uL;
     if (hdmi_frame_ticks != 0uL) return hdmi_frame_ticks;
+    return hdmirx_read_frame_ticks();
+}
+
+uint32_t hdmirx_get_frame_ticks_now(void) {
     return hdmirx_read_frame_ticks();
 }
 

@@ -54,7 +54,7 @@ void usb_hid_poll(void) {}
 void delay_ms_approx(uint8_t ms) { (void)ms; }
 uint8_t usb_hid_audio_alt(void) { return alt; }
 static uint32_t uframes;
-uint32_t dwc3_reg_read(uint16_t a) { (void)a; return (uframes++ & 0x3FFF) << 3; }
+uint16_t dwc3_uframe(void) { return (uint16_t)(uframes++ & 0x3FFF); }
 static uint32_t lo = 0xFFFF, hi;
 static uint32_t sample; static int sample_writes;
 uint32_t dwc3_mem_read32(uint16_t a) { CHECK(a == 0xE840); return sample; }
@@ -133,19 +133,26 @@ int main(void) {
     audio_set_volume(-6 * 256); CHECK(regs[0xD2A3] == 0xFF);
     audio_set_mute(0); CHECK(regs[0xD2A3] == 127 && audio_get_volume() == -6 * 256);
     audio_set_volume(0); CHECK(regs[0xD2A3] == 0);
-    /* Clock correction: over many intervals the same sum as an exact division, for every divider */
+    /* Clock correction: over many intervals the exact sum, for every divider */
     for (aclk_cur = 0; aclk_cur < ACLK_CNT; aclk_cur++) {
-        long long num = 0, sum = 0;
+        long long ticks = 0, ufs = 0, dev = 0;
+        /* 625 N / (64 M) - 1, x 2^24 */
+        CHECK(llabs((625LL * aclk_n[aclk_cur] - 64LL * aclk_m[aclk_cur]) * (1 << 24) / (64LL * aclk_m[aclk_cur]) - aclk_q[aclk_cur]) <= 1);
         aclk_restart();
-        CHECK(aclk_r[aclk_cur] == ((1u << 18) / aclk_m[aclk_cur] + 1) / 2);
         for (int i = 0; i < 20000; i++) {
-            aclk_c = 2400000u + (unsigned)(i * 7919) % 5000u;
-            if (i % 1000 == 999) aclk_c = 48000000u;       /* longest interval accepted */
-            num += (long long)aclk_c * aclk_k[aclk_cur];
-            sum += aclk_scale();
-            CHECK(sum * 4 * aclk_m[aclk_cur] + aclk_rem == num);
-            if (i % 1000 != 999) CHECK(llabs((long long)aclk_rem) < 200000);   /* < 1/100 sample */
+            aclk_dt = (i % 1000 == 999) ? 4200u : 210u + (unsigned)(i * 7919) % 11u;   /* longest accepted: 2 s */
+            ticks += aclk_dt;
+            aclk_duf = (uint16_t)(ticks * ACLK_PER / 3000 - ufs);
+            ufs += aclk_duf;
+            aclk_dev = (int32_t)aclk_dt * aclk_q[aclk_cur];
+            dev += aclk_dev;
+            CHECK(aclk_integrate() == 1u);
+            aclk_filter();
+            /* 8000 = 1 sample */
+            CHECK(llabs((ticks * ACLK_PER - ufs * 3000) * 16 + (dev * ACLK_PER >> 20) - aclk_dbg_err) <= 4);
         }
+        aclk_dt = 210u; aclk_duf = 1000u;                   /* the USB clock stood still or wrapped */
+        CHECK(aclk_integrate() == 0u);
     }
     aclk_cur = ACLK_NOM;
     puts("MS2130S audio tests passed");

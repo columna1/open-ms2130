@@ -81,23 +81,23 @@ static const __code uint8_t msg_len[2] = { 9u, 12u };
 /* Ping-pong animation sequence across 4 indicator segments: 0-1-2-3-2-1 */
 static const __code uint8_t anim_seq[6] = { 0, 1, 2, 3, 2, 1 };
 
-static __xdata uint8_t  ns_active = 0;
-static __xdata uint8_t  ns_aborted = 0;
-static __xdata uint8_t  ns_handover_req = 0;
-static __xdata uint16_t ns_width = 0;
-static __xdata uint16_t ns_height = 0;
-static __xdata uint16_t ns_rendered_w = 0;
-static __xdata uint8_t  ns_fid = 0;
-static __xdata uint8_t  ns_frame_div = 0;
-static __xdata uint8_t  ns_anim_idx = 0;
-static __xdata uint8_t  ns_is_mjpeg = 0;
-static __xdata uint8_t  ns_rendered_mjpeg = 0;
-static __xdata uint16_t ns_rendered_h = 0;
+static __xdata uint8_t  ns_active;
+static __xdata uint8_t  ns_aborted;
+static __xdata uint8_t  ns_handover_req;
+static __xdata uint16_t ns_width;
+static __xdata uint16_t ns_height;
+static __xdata uint16_t ns_rendered_w;
+static __xdata uint8_t  ns_fid;
+static __xdata uint8_t  ns_frame_div;
+static __xdata uint8_t  ns_anim_idx;
+static __xdata uint8_t  ns_is_mjpeg;
+static __xdata uint8_t  ns_rendered_mjpeg;
+static __xdata uint16_t ns_rendered_h;
 static __xdata uint8_t  ns_msg = NOSIG_MSG_NO_SIGNAL;     /* message to show */
 static __xdata uint8_t  ns_rendered_msg = 0xFFu;          /* message in DWC3 SRAM */
 
 /* Frame scanout state (row cursor 0..ns_height) */
-static __xdata uint16_t ns_cur_y = 0;
+static __xdata uint16_t ns_cur_y;
 static __xdata uint16_t ns_text_y0 = 468u;
 static __xdata uint16_t ns_text_y1 = 552u;
 static __xdata uint16_t ns_ind_y0  = 576u;
@@ -105,8 +105,8 @@ static __xdata uint16_t ns_ind_y1  = 588u;
 static __xdata uint8_t  ns_scale   = 12u;
 /* Row buffers: x origin / width (px) of the text and indicator rows, their SRAM base and
  * stride, background rows per payload; ns_wide = three payloads per text/indicator row */
-static __xdata uint8_t  ns_wide = 0u;
-static __xdata uint8_t  ns_piece = 0u;
+static __xdata uint8_t  ns_wide;
+static __xdata uint8_t  ns_piece;
 static __xdata uint8_t  ns_bg_rows = 4u;
 static __xdata uint16_t ns_trx0, ns_trw, ns_irx0, ns_irw;
 static __xdata uint16_t ns_row_base, ns_row_stride, ns_ind_base, ns_ind_stride;

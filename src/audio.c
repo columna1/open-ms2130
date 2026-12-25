@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "audio.h"
+#include "video.h"
 #include "hw.h"
 #include "hdmirx.h"
 #include "dwc3.h"
@@ -9,14 +10,14 @@
 #include "watchdog.h"
 #endif
 
-static __xdata uint8_t  audio_muted = 0;
-static __xdata uint8_t  audio_streaming = 0;
+static __xdata uint8_t  audio_muted;
+static __xdata uint8_t  audio_streaming;
 static __xdata uint32_t audio_last_rate = 48000uL;
-static __xdata uint8_t  audio_vol_db = 0u;      /* attenuation in dB, 0..40 */
-static __xdata uint8_t  aud_wedge_ticks = 0u;
-static __xdata uint8_t  aud_recover_holdoff = 0u;
-static __xdata uint8_t  aud_health = 0u;
-__xdata uint8_t aud_dbg_recovers = 0u;          /* RX audio FIFO wedge recoveries */
+static __xdata uint8_t  audio_vol_db;      /* attenuation in dB, 0..40 */
+static __xdata uint8_t  aud_wedge_ticks;
+static __xdata uint8_t  aud_recover_holdoff;
+static __xdata uint8_t  aud_health;
+__xdata uint8_t aud_dbg_recovers;          /* RX audio FIFO wedge recoveries */
 
 /* 0xF0A3 gain for 0..40 dB attenuation: round(256 * 10^(-dB/20)), 0 dB = 0xFF (unity) */
 static const __code uint8_t audio_vol_gain[41] = {
@@ -34,6 +35,8 @@ static const __code uint8_t audio_vol_gain[41] = {
  * comes from the 0xFC00 PLL, which the MS2130 uses for the TMDS clock. */
 #define audio_asrc_configure(rate) ((void)(rate))
 #else
+static __xdata uint8_t asrc_bypassed;
+
 /*
  * Program MS2130 hardware audio resampler (0xF841..0xF847).
  * Writes input rate (e.g. 48,000 Hz = 0x00BB80) to 0xF842..0xF844 and
@@ -46,11 +49,21 @@ static void audio_asrc_configure(uint32_t in_rate_hz) {
     XREG16(REG_ASRC_OUT_RATE)    = (uint16_t)ASRC_OUT_RATE;
     XREG(REG_ASRC_OUT_RATE + 2u) = (uint8_t)(ASRC_OUT_RATE >> 16);
 
-    if (in_rate_hz == ASRC_OUT_RATE) {
-        XREG(REG_ASRC_CTRL) |= 0x08u; /* bypass */
-    } else {
-        XREG(REG_ASRC_CTRL) = (XREG(REG_ASRC_CTRL) | 0x01u) & (uint8_t)~0x08u; /* ASRC active */
-    }
+    asrc_bypassed = 0u;
+    XREG(REG_ASRC_CTRL) = (XREG(REG_ASRC_CTRL) | 0x01u) & (uint8_t)~0x08u; /* ASRC active */
+}
+
+/*
+ * 48 kHz passes the ASRC unchanged (0xF841 bit 3) while the device clock follows the source's (src_*).
+ * With the ASRC on, every quarter sample of drift between the two clocks is a burst of steps between
+ * two output phases, up to -18 dB of an 8 kHz tone, 5 to 20 times a second: audible as crackling.
+ * Without it and without the clock lock, a sample is lost or repeated with every sample of drift.
+ */
+static void audio_asrc_bypass(uint8_t on) {
+    if (on == asrc_bypassed) return;
+    asrc_bypassed = on;
+    if (on) XREG(REG_ASRC_CTRL) |= 0x08u;
+    else    XREG(REG_ASRC_CTRL) &= (uint8_t)~0x08u;
 }
 #endif
 
@@ -62,6 +75,9 @@ static const __code struct { uint32_t below, rate; } audio_rates[] = {
 };
 #define AUDIO_RATES_LAST (sizeof(audio_rates) / sizeof(audio_rates[0]) - 1u) /* anything above */
 
+static __xdata uint32_t acr_cts, acr_n;      /* as last read by audio_detect_hdmi_rate() */
+static __xdata uint32_t acr_khz;             /* TMDS clock */
+
 static uint32_t audio_detect_hdmi_rate(void) {
     uint32_t cts = dwc_hdmi_read32(HDMI_PDEC_ACR_CTS) & 0x000FFFFFuL;
     uint32_t n   = dwc_hdmi_read32(HDMI_PDEC_ACR_N) & 0x000FFFFFuL;
@@ -72,6 +88,7 @@ static uint32_t audio_detect_hdmi_rate(void) {
     uint32_t fs_hz;
     uint8_t  i = 0u;
 
+    acr_cts = 0uL;
     if (cts < 1000uL || n < 100uL || clk_rate < 800uL) {
         return 48000uL;
     }
@@ -83,8 +100,13 @@ static uint32_t audio_detect_hdmi_rate(void) {
      *         = (((tmds_khz * 125) / (CTS >> 4)) * N) >> 8
      */
     tmds_khz  = (clk_rate * 375uL) >> 6;
+    acr_cts   = cts;
+    acr_n     = n;
+    acr_khz   = tmds_khz;
     cts_div16 = cts >> 4;
-    fs_hz     = (((tmds_khz * 125uL) / cts_div16) * n) >> 8;
+    fs_hz     = (tmds_khz * 125uL) / cts_div16;
+    video_genlock_poll();                    /* a 32-bit division takes ~0.3 ms */
+    fs_hz     = (fs_hz * n) >> 8;
 
     while (i < AUDIO_RATES_LAST && fs_hz >= audio_rates[i].below) i++;
     return audio_rates[i].rate;
@@ -111,6 +133,11 @@ static uint32_t audio_update_rate(void) {
  * the FIFO settles a few dozen samples from its start level. The SOFFN edge is timestamped,
  * so readings are exact to one tick (~22 samples), which the low-pass averages out; the
  * error itself is a difference of absolute counts and doesn't accumulate readout error.
+ *
+ * That moves the device clock away from the source's, which costs quality in the ASRC. So with 48 kHz
+ * input the device clock follows the source instead (src_*), the ASRC is bypassed, and single USB
+ * packets of 47 or 49 samples take up the difference to the host (pkt_*). The servo above remains for
+ * 32 / 44.1 kHz, and while the source's rate can't be measured.
  */
 __xdata uint32_t t0_ticks;  /* Timer0 interrupts; only the ISR writes it */
 
@@ -161,6 +188,7 @@ void wd_restart(void) __naked {
 
 /* The 0xF051..0xF054 timer raises the Timer0 interrupt; 0xF054 = 0 acknowledges it
  * (without that it re-fires at once). TL0/TH0 don't count on this core. */
+#ifndef AUDIO_TEST
 void aclk_t0_isr(void) __interrupt(1) __naked {
 #ifdef __SDCC
     __asm
@@ -209,13 +237,16 @@ void aclk_t0_isr(void) __interrupt(1) __naked {
     __endasm;
 #endif
 }
+#endif
 
-/* N, M and q = ppm x 2^20 / 10^6 relative to 64/625 (used to choose), ascending */
-static const __code uint8_t  aclk_n[] = { 43, 73, 30, 77, 47, 64, 81, 17, 89, 72 };
-static const __code uint16_t aclk_m[] = { 420, 713, 293, 752, 459, 625, 791, 166, 869, 703 };
-static const __code int16_t  aclk_q[] = { -195, -161, -112, -65, -36, 0, 21, 99, 170, 186 };
-/* exact: N/M / (64/625) - 1 = k / (64 M), k = 625 N - 64 M */
-static const __code int8_t   aclk_k[] = { -5, -7, -2, -3, -1, 0, 1, 1, 9, 8 };
+/* N, M and q = the exact offset from 64/625 (625 N / (64 M) - 1) x 2^24, ascending */
+static const __code uint8_t  aclk_n[] = { 86, 73, 60, 77, 94, 64, 81, 68, 89, 72 };
+static const __code uint16_t aclk_m[] = { 840, 713, 586, 752, 918, 625, 791, 664, 869, 703 };
+static const __code int16_t  aclk_q[] = { -3121, -2574, -1789, -1046, -571, 0, 331, 1579, 2715, 2983 };
+/* What one change from pair i to i + 1 and back adds to aclk_adv: between the three register writes N and M
+ * don't belong together (multiples are chosen so that the clock is at most 47 % off then). Calculated for
+ * equal times between the writes, scaled to 0.0028 samples measured with 47/459 <-> 64/625. */
+static const __code int16_t  aclk_cost[] = { 1099, 739, 1202, 833, 1308, 1175, 1271, 975, 952 };
 #define ACLK_NOM 5u
 #define ACLK_CNT 10u
 /* Timer tick: (reload + 1) x 1024 + 1 crystal (24 MHz) clocks, measured against SOF at
@@ -224,23 +255,28 @@ static const __code int8_t   aclk_k[] = { -5, -7, -2, -3, -1, 0, 1, 1, 9, 8 };
 #define ACLK_RELOAD 10u
 #define ACLK_PER    ((ACLK_RELOAD + 1u) * 1024u + 1u)
 
-__xdata uint8_t  aclk_dbg_on = 1u;      /* 0 nominal divider, 1 servo, 2 manual (aclk_dbg_idx) */
+__xdata uint8_t  aclk_dbg_on = 1u;      /* 0 nominal divider, 1 source lock or servo, 2 manual (aclk_dbg_idx),
+                                         * 3 servo only */
 __xdata uint8_t  aclk_dbg_idx = ACLK_NOM; /* current / manual table index */
 __xdata uint16_t aclk_dbg_per = ACLK_PER; /* tick period, crystal clocks (0 = no servo math) */
 __xdata uint8_t  aclk_dbg_shift = 12u;  /* gain: target = -(errf >> shift) q (~1.05 ppm); ~2 ppm/sample */
 __xdata uint8_t  aclk_dbg_fshift = 4u;  /* error low-pass: 1 / 2^fshift per poll */
-__xdata int32_t  aclk_dbg_errf = 0;     /* filtered aclk_dbg_err */
-__xdata int32_t  aclk_dbg_err = 0;      /* device - host, crystal clocks x 16 (8000 = 1 sample, + = FIFO filling) */
-__xdata int32_t  aclk_dbg_d = 0;        /* last interval: crystal - host time, clocks */
-__xdata uint32_t aclk_dbg_uf = 0uL;     /* sum of measured intervals: uframes (write 0 to reset) */
-__xdata uint32_t aclk_dbg_tk = 0uL;     /*   ... and timer ticks */
-__xdata uint8_t  aclk_dbg_skips = 0u;   /* intervals rejected (no SOF, wrap) */
-__xdata uint8_t  aclk_dbg_edge = 0u;    /* polls spent waiting for the SOFFN edge (last) */
-static __xdata uint8_t  aclk_valid = 0u;
+__xdata int32_t  aclk_dbg_errf;     /* filtered aclk_dbg_err */
+__xdata int32_t  aclk_dbg_err;      /* device - host, crystal clocks x 16 (8000 = 1 sample, + = FIFO filling) */
+__xdata int32_t  aclk_dbg_d;        /* last interval: crystal - host time, clocks */
+__xdata uint32_t aclk_dbg_uf;     /* sum of measured intervals: uframes (write 0 to reset) */
+__xdata uint32_t aclk_dbg_tk;     /*   ... and timer ticks */
+__xdata uint8_t  aclk_dbg_skips;   /* intervals rejected (no SOF, wrap) */
+__xdata uint8_t  aclk_dbg_edge;    /* polls spent waiting for the SOFFN edge (last) */
+static __xdata uint8_t  aclk_valid;
 static __xdata uint16_t aclk_uf;
 static __xdata uint32_t aclk_t;
-static __xdata int32_t  aclk_rem;
 static __xdata uint8_t  aclk_cur = ACLK_NOM;
+static __xdata int32_t  aclk_adv;    /* sum of ticks x aclk_q[] of the pair in use: device minus crystal */
+static __xdata uint32_t aclk_adv_t;  /* aclk_adv counts up to this tick */
+static __xdata int32_t  aclk_rem1, aclk_rem2;
+/* 1 sample = 2^24 / 22.53 ticks in units of aclk_adv */
+#define ADV_SAMPLE 744661L
 
 static uint32_t aclk_now(void) {
     uint8_t ea = EA;
@@ -251,45 +287,72 @@ static uint32_t aclk_now(void) {
     return t;
 }
 
+/* __reentrant here and below: spilled registers go to the stack, internal RAM has no room */
+static void aclk_count(uint32_t t) __reentrant {
+    static __xdata int32_t d, q;             /* one operation at a time: no temporaries in internal RAM */
+    d = (int32_t)t;
+    d -= (int32_t)aclk_adv_t;
+    aclk_adv_t = t;
+    q = aclk_q[aclk_cur];
+    d *= q;
+    aclk_adv += d;
+}
+
 static void aclk_set(uint8_t i) {
-    uint16_t m = aclk_m[i];
+    uint8_t n = aclk_n[i], ml = (uint8_t)aclk_m[i], mh = (uint8_t)(aclk_m[i] >> 8), ea = EA;
     if (i == aclk_cur) return;
+    aclk_count(aclk_now());
+    if (i == aclk_cur + 1u) aclk_adv += aclk_cost[aclk_cur];
     aclk_cur = i;
-    XREG(0xF085) = (uint8_t)m;
-    XREG(0xF086) = (uint8_t)(m >> 8);   /* M bits 9:8; bits 7:2 unused */
-    XREG(0xF084) = aclk_n[i];
+    /* Back to back, see aclk_cost[] */
+    EA = 0;
+    XREG(0xF085) = ml;
+    XREG(0xF086) = mh;                  /* M bits 9:8; bits 7:2 unused */
+    XREG(0xF084) = n;
+    EA = ea;
 }
 
 /* Call at stream start: the FIFO after the ASRC starts out centred */
 static void aclk_restart(void) {
     aclk_dbg_err = 0;
     aclk_dbg_errf = 0;
-    aclk_rem = 0;
+    aclk_rem1 = 0;
+    aclk_rem2 = 0;
 }
 
 static __xdata uint16_t aclk_duf;
 static __xdata uint32_t aclk_dt;
+static __xdata int32_t  aclk_dev;    /* aclk_adv of the interval */
 
 #ifdef BOARD_MS2130S
-static __xdata uint32_t aclk_c = 0uL;
-/* 2^19 / (4 M), rounded */
-static const __code uint16_t aclk_r[] = { 312, 184, 447, 174, 286, 210, 166, 790, 151, 186 };
-
-/* num / (4 M) by multiplication, as a division keeps USB waiting too long. It is up to 0.4 % off,
- * but the remainder is exact, so the next interval makes up for it. */
-static int32_t aclk_scale(void) __reentrant {
-    int32_t num = (int32_t)aclk_c * aclk_k[aclk_cur] + aclk_rem;
-    int32_t q = ((num >> 8) * (int32_t)aclk_r[aclk_cur]) >> 11;
-    aclk_rem = num - q * (int32_t)((uint16_t)(aclk_m[aclk_cur] << 2));
-    return q;
+/* As below, in two parts: every main loop pass has to be short (see audio_clock_poll()) */
+static uint8_t aclk_integrate(void) __reentrant {
+    static __xdata uint32_t c, h;
+    if (aclk_dbg_per) {
+        c = aclk_dt * aclk_dbg_per;
+        aclk_dbg_d = (int32_t)(c - (uint32_t)aclk_duf * 3000u);
+        h = 2uL * aclk_dbg_per + (c >> 8);
+        if (aclk_dbg_d > (int32_t)h || aclk_dbg_d < -(int32_t)h) return 0u;
+    }
+    if (aclk_duf <= 4000u) {
+        aclk_dbg_uf += aclk_duf;
+        aclk_dbg_tk += aclk_dt;
+    }
+    return 1u;
 }
 
 static void aclk_filter(void) {
-    aclk_dbg_err += (aclk_dbg_d << 4) + aclk_scale();
+    static __xdata int32_t v, w;
+    v = aclk_dev + aclk_rem1;
+    w = v >> 8;
+    aclk_rem1 = v - (w << 8);
+    v = w * (int32_t)aclk_dbg_per + aclk_rem2;
+    w = v >> 12;
+    aclk_rem2 = v - (w << 12);
+    aclk_dbg_err += (aclk_dbg_d << 4) + w;
     aclk_dbg_errf += (aclk_dbg_err - aclk_dbg_errf) >> aclk_dbg_fshift;
 }
-#endif
-
+#else
 /* Integrate one interval (aclk_duf uframes, aclk_dt ticks), exactly, in crystal clocks */
 static uint8_t aclk_integrate(void) __reentrant {
     uint32_t c, h;
@@ -299,20 +362,19 @@ static uint8_t aclk_integrate(void) __reentrant {
         /* > 2 ticks (readout) + 0.4 % off: SOFFN wrapped (> 2 s gap) or stopped (U1/U2) */
         h = 2uL * aclk_dbg_per + (c >> 8);
         if (aclk_dbg_d > (int32_t)h || aclk_dbg_d < -(int32_t)h) return 0u;
-        /* the device clock runs k / (64 M) faster than the crystal: x 16 = c k / (4 M),
-         * remainder carried so the sum stays exact */
-#ifdef BOARD_MS2130S
-        aclk_c = c;                                       /* the rest in aclk_filter() */
-#else
+        /* aclk_dev x per / 2^20 = what the device clock gained on the crystal, in clocks x 16.
+         * Remainders are carried, so the sum stays exact */
         {
-            int32_t num = (int32_t)c * aclk_k[aclk_cur] + aclk_rem;
-            int32_t den = (int32_t)aclk_m[aclk_cur] << 2;
-            int32_t q = num / den;
-            aclk_rem = num - q * den;
-            aclk_dbg_err += (aclk_dbg_d << 4) + q;
+            static __xdata int32_t v, w;
+            v = aclk_dev + aclk_rem1;
+            w = v >> 8;
+            aclk_rem1 = v - (w << 8);
+            v = w * (int32_t)aclk_dbg_per + aclk_rem2;
+            w = v >> 12;
+            aclk_rem2 = v - (w << 12);
+            aclk_dbg_err += (aclk_dbg_d << 4) + w;
         }
         aclk_dbg_errf += (aclk_dbg_err - aclk_dbg_errf) >> aclk_dbg_fshift;
-#endif
     }
     if (aclk_duf <= 4000u) {             /* calibration sums (no wrap check without per) */
         aclk_dbg_uf += aclk_duf;
@@ -320,10 +382,11 @@ static uint8_t aclk_integrate(void) __reentrant {
     }
     return 1u;
 }
+#endif
 
 /* Table index nearest to target ppm = -(err >> shift). Leaf. */
 static uint8_t aclk_choose(void) {
-    int32_t target = -(aclk_dbg_errf >> aclk_dbg_shift);  /* q units */
+    int32_t target = -((aclk_dbg_errf >> aclk_dbg_shift) << 4);  /* q units */
     int16_t best = 0x7FFF, dd;
     uint8_t k, i = ACLK_NOM;
     if (target > 4000) target = 4000;
@@ -344,9 +407,9 @@ static uint8_t aclk_sample(void) {
     uint8_t  i;
 
     /* Timestamp the next SOFFN change (<= 125 us) */
-    uf = (uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3) & 0x3FFFu;
+    uf = dwc3_uframe();
     for (i = 0u; i < 200u; i++) {
-        if (((uint16_t)(dwc3_reg_read(DWC3_DSTS) >> 3) & 0x3FFFu) != uf) break;
+        if (dwc3_uframe() != uf) break;
     }
     aclk_dt = aclk_now();
     aclk_dbg_edge = i;
@@ -358,6 +421,9 @@ static uint8_t aclk_sample(void) {
         uint32_t t = aclk_dt;
         aclk_dt -= aclk_t;
         aclk_t = t;
+        aclk_count(t);
+        aclk_dev = aclk_adv;
+        aclk_adv = 0;
     }
     if (!aclk_valid) { aclk_valid = 1u; return 0u; }
     return 1u;
@@ -393,6 +459,334 @@ void audio_clock_poll(uint8_t part) {
     aclk_set(i);
 }
 #else
+/*
+ * The source's sample clock against the crystal. HDMI sends N and CTS: fs = TMDS clock x N / (128 CTS).
+ * A frame of htot x vtot pixels takes a whole number of quarter TMDS clocks per pixel (k4 = 4 for 8-bit,
+ * 5 / 6 for 10 / 12-bit, 2 for YCbCr 4:2:0), so at exactly 48 kHz a frame would last
+ *   src_per = 125 k4 htot vtot N / (128 CTS)   ticks of the 24 MHz crystal,
+ * and 0xE160 has the length it really took. Averaged over 13 s that is good to ~0.1 ppm. The source's
+ * audio and video clocks may differ, then CTS moves; a few steps are followed, more start again.
+ */
+#define SRC_CTS_STEP 15
+#define SRC_MIN      16u            /* readings (0.1 s) before it is used */
+#define SRC_BAD      5u             /* readings in a row off by more than 160 ppm: not measurable */
+__xdata int16_t  src_dbg_q;         /* source against the crystal, x 2^24 (16.8 = 1 ppm) */
+__xdata int32_t  src_dbg_phase;     /* device minus source since the lock, ADV_SAMPLE = 1 sample */
+__xdata uint8_t  src_dbg_n;         /* readings so far (0 = none), 255 = enough */
+__xdata uint8_t  src_dbg_k4;
+__xdata uint8_t  src_dbg_resets;    /* measurements started */
+__xdata uint8_t  src_dbg_lock;      /* 1 = device clock follows the source, ASRC bypassed */
+static __xdata uint32_t src_per;    /* x 256 */
+static __xdata uint32_t src_cts, src_n_acr, src_pix;
+static __xdata uint16_t src_inv, src_slope, src_lim;
+static __xdata int32_t  src_avg;    /* mean of src_per - 0xE160, 1/256 ticks x 32 */
+static __xdata uint8_t  src_shift, src_bad;
+static __xdata uint8_t  src_lo = ACLK_NOM, src_duty;    /* pair src_lo + 1 for src_duty / 256 of the time */
+
+static __xdata uint16_t edge_hold;   /* polls (0.1 s) until the next move, see edge_poll() */
+static __xdata uint8_t edge_calm;    /* polls since repeated samples were last seen */
+#define EDGE_CALM  20u               /* 2 s: they are over, and so is the wait for the next move */
+
+static void src_reset(void) {
+    src_dbg_n = 0u;
+    src_cts = 0uL;
+    src_dbg_lock = 0u;
+}
+
+/* a x b / c without 64-bit library code: long division, one bit of b at a time (c < 2^31) */
+static uint32_t src_muldiv(uint32_t a, uint32_t b, uint32_t c) __reentrant {
+    static __xdata uint32_t aq, ar, q, r;
+    static __xdata uint8_t i;
+    aq = a / c;
+    ar = a % c;
+    q = 0uL;
+    r = 0uL;
+    for (i = 32u; i; i--) {
+        q <<= 1;
+        r <<= 1;
+        if (r >= c) { r -= c; q++; }
+        if (b & 0x80000000uL) {
+            q += aq;
+            r += ar;
+            if (r >= c) { r -= c; q++; }
+        }
+        b <<= 1;
+    }
+    return q;
+}
+
+static void src_setup(uint32_t per) __reentrant {
+    static __xdata uint32_t v;
+    src_cts = acr_cts;
+    src_n_acr = acr_n;
+    src_dbg_n = 0u;
+    src_bad = 0u;
+    src_dbg_resets++;
+    /* TMDS clocks per frame x 10, then per pixel */
+    v = acr_khz / 100uL;
+    per /= 24uL;
+    v *= per;
+    v /= 5uL;
+    v <<= 1;
+    v += src_pix >> 1;
+    video_genlock_poll();
+    v /= src_pix;
+    src_dbg_k4 = (v > 255uL) ? 0u : (uint8_t)v;
+    video_genlock_poll();
+    if (src_dbg_k4 < 2u || src_dbg_k4 > 8u) return;
+    src_per = src_muldiv(src_pix * src_dbg_k4, acr_n * 250uL, src_cts);
+    video_genlock_poll();
+    v = src_per >> 8;
+    if (v < 100000uL || v > 1200000uL) return;
+    src_inv = (uint16_t)((1uL << 29) / v);
+    src_lim = (uint16_t)(v / 6250uL);                 /* 160 ppm */
+    v <<= 4;
+    v /= src_cts;
+    src_slope = (uint16_t)v;
+    src_avg = 0;
+    src_shift = 0u;
+    src_dbg_n = 1u;
+}
+
+/* 10 Hz, after the rate was read */
+static void src_measure(uint32_t rate) __reentrant {
+    static __xdata uint32_t per, pix;
+    static __xdata int32_t  x, dc;
+    per = hdmirx_get_frame_ticks_now();
+    if (rate != 48000uL || !acr_cts || !per) { src_reset(); return; }
+    pix = hdmirx_get_input_htot();
+    x = hdmirx_get_input_vtot();
+    pix *= (uint32_t)x;
+    dc = (int32_t)acr_cts;
+    dc -= (int32_t)src_cts;
+    if (!src_cts || pix != src_pix || acr_n != src_n_acr || dc > SRC_CTS_STEP || dc < -SRC_CTS_STEP) {
+        src_dbg_lock = 0u;
+        src_pix = pix;
+        if (pix < 100000uL) { src_reset(); return; }
+        src_setup(per);
+        return;
+    }
+    if (!src_dbg_n) {                                 /* not measurable with these: again after 25 s */
+        if (++src_bad == 0u) src_cts = 0uL;
+        return;
+    }
+    x = src_slope;
+    dc *= x;
+    dc <<= 4;
+    x = (int32_t)src_per;
+    per <<= 8;
+    x -= (int32_t)per;
+    x -= dc;
+    dc = (x < 0) ? -x : x;
+    dc >>= 8;
+    if (dc >= (int32_t)src_lim) {
+        if (++src_bad >= SRC_BAD) { src_dbg_n = 0u; src_dbg_lock = 0u; src_bad = 0u; }
+        return;
+    }
+    src_bad = 0u;
+    x <<= 5;
+    x -= src_avg;
+    x >>= src_shift;
+    src_avg += x;                                     /* plain mean at first, then over 128 readings */
+    if (src_shift < 7u && src_dbg_n >= (uint8_t)(1u << src_shift)) src_shift++;
+    if (src_dbg_n != 255u) src_dbg_n++;
+    x = src_inv;
+    x *= src_avg;
+    x >>= 18;
+    src_dbg_q = (int16_t)x;
+}
+
+/* 10 Hz: choose the two pairs around the source's rate and how long to use each */
+static void src_steer(uint32_t ticks) {
+    static __xdata int32_t want;
+    static __xdata uint8_t i;
+    if (edge_hold) edge_hold--;
+    if (edge_calm < EDGE_CALM) edge_calm++;
+    else edge_hold = 0u;
+    if (aclk_dbg_on != 1u) { src_dbg_lock = 0u; return; }
+    if (!src_dbg_lock) {
+        if (src_dbg_n < SRC_MIN) return;
+        src_dbg_lock = 1u;
+        src_dbg_phase = 0;
+    } else {
+        want = src_dbg_q;
+        want *= (int32_t)ticks;
+        src_dbg_phase -= want;
+        src_dbg_phase += aclk_dev;
+        /* No SOFs for a while (USB asleep): the clocks have drifted apart by some samples. Any phase is as good
+         * as the old one, and going back there would cross the edge (edge_poll) once per sample. */
+        if (!aclk_valid) src_dbg_phase = 0;
+    }
+    /* back to the phase of the lock within ~0.5 s */
+    want = src_dbg_q - (src_dbg_phase >> 10);
+    if (want > 2982) want = 2982;
+    else if (want < -3121) want = -3121;
+    for (i = 0u; i < ACLK_CNT - 2u; i++) {
+        if ((int16_t)want < aclk_q[i + 1u]) break;
+    }
+    {
+        uint16_t duty = ((uint16_t)((int16_t)want - aclk_q[i]) << 5) / ((uint16_t)(aclk_q[i + 1u] - aclk_q[i]) >> 3);
+        src_duty = (duty > 255u) ? 255u : (uint8_t)duty;
+    }
+    src_lo = i;
+    aclk_dbg_idx = i;
+}
+
+/*
+ * USB packets of 47 or 49 samples. 0xF106 (packet length) applies to the packets that end after the
+ * write. The length of each one stays readable in its TRB until the next but one, so what was really
+ * sent is counted there; after a long main loop pass, by USB time.
+ */
+#define PKT_ERR (8L * 8000L)        /* samples of error before a packet changes */
+#define PKT_WILD (48L * 8000L)
+__xdata uint16_t pkt_dbg_long, pkt_dbg_short;   /* packets of 49 / 47 samples */
+__xdata uint8_t  pkt_dbg_miss;      /* lengths that never appeared */
+static __xdata uint8_t  pkt_state, pkt_len, pkt_seen;
+static __xdata uint16_t pkt_uf, pkt_tk;      /* when the length was written: USB time and timer ticks */
+__xdata uint8_t  pkt_dbg_wild;      /* errors too large to be corrected with packets */
+
+static uint8_t pkt_slots(void) {
+    uint8_t m = 0u;
+    if ((uint8_t)dwc3_mem_read32(DWC3_DMA_AUDIO_TRB + 8u) == pkt_len) m = 1u;
+    if ((uint8_t)dwc3_mem_read32(DWC3_DMA_AUDIO_TRB + 24u) == pkt_len) m |= 2u;
+    return m;
+}
+
+static void pkt_start(void) {
+    if (!audio_streaming || !src_dbg_lock) return;
+    /* More than a packet: either not true, or the samples are lost already. Going after it would lose more. */
+    if (aclk_dbg_errf > PKT_WILD || aclk_dbg_errf < -PKT_WILD) {
+        aclk_restart();
+        pkt_dbg_wild++;
+        return;
+    }
+    if (aclk_dbg_errf > PKT_ERR) pkt_len = 196u;
+    else if (aclk_dbg_errf < -PKT_ERR) pkt_len = 188u;
+    else return;
+    pkt_seen = 0u;
+    pkt_state = 1u;
+    pkt_uf = dwc3_uframe();
+    pkt_tk = (uint16_t)aclk_now();
+    XREG(REG_AUD_PKT_LEN_L) = pkt_len;
+}
+
+static void pkt_poll(void) {
+    static __xdata uint16_t dt;
+    static __xdata uint8_t  m;
+    static __xdata int32_t  e;
+    dt = (dwc3_uframe() - pkt_uf) & 0x3FFFu;
+    m = pkt_slots();
+    if (pkt_state == 1u) {
+        if (!m && dt < 160u) return;
+        XREG(REG_AUD_PKT_LEN_L) = 192u;
+        pkt_seen = m;
+        if (!m) { pkt_dbg_miss++; pkt_state = 0u; return; }
+        /* 3 ms or more until noticed: the TRBs only show the last two */
+        if (dt >= 24u) {
+            /* A wrong USB time here became up to 250 packets that never were, and as many more to make up
+             * for them. The timer (0.47 ms) has to agree. */
+            pkt_tk = (uint16_t)((uint16_t)aclk_now() - pkt_tk);
+            pkt_tk = (pkt_tk > 500u) ? 252u : (pkt_tk >> 1) + 2u;
+            pkt_seen = (uint8_t)((dt > 2000u ? 2004u : dt + 4u) >> 3);
+            if (pkt_seen > (uint8_t)pkt_tk) pkt_seen = (uint8_t)pkt_tk;
+        }
+        pkt_state = (dt >= 24u) ? 3u : 2u;
+        pkt_uf = dwc3_uframe();
+        return;
+    }
+    if (pkt_state == 2u) pkt_seen |= m;               /* one more may have ended before the write */
+    if (dt < 24u) return;                             /* the last one has left the TRBs after 3 ms */
+    if (pkt_state == 2u) pkt_seen = (pkt_seen == 3u) ? 2u : 1u;
+    pkt_state = 0u;
+    e = (int32_t)pkt_seen * 8000L;
+    if (pkt_len == 196u) { e = -e; pkt_dbg_long += pkt_seen; }
+    else                 pkt_dbg_short += pkt_seen;
+    aclk_dbg_err += e;
+    aclk_dbg_errf += e;
+}
+
+/*
+ * Where the source's and the device's sample clocks meet, single samples are repeated and lost at random. The
+ * phase between the two is not readable, but this shows in the samples in the USB SRAM: a stereo sample
+ * that is exactly the one before, with steps of 64 or more to both sides. Four of those in 30 ms (a crossing
+ * has 3..26 in 10 ms, noise and music mostly none), and the device clock moves on by half a sample.
+ * That ends a crossing. If the repeats go on, they are in the audio (24 kHz sent as 48, nearest-neighbour
+ * resampling), and every two moves cost a sample: after EDGE_ROW moves without calm in between, only one a minute, until
+ * they stop.
+ */
+#define EDGE_WORDS 6u               /* samples read per main loop pass */
+#define EDGE_HITS  4u
+#define EDGE_ROW   3u
+#define EDGE_WAIT  600u
+__xdata uint8_t  edge_dbg_moves;    /* times the phase was moved (wrap-around) */
+__xdata uint8_t  edge_dbg_row;      /* moves without calm in between; EDGE_ROW = the audio repeats samples */
+static __xdata uint8_t  edge_i, edge_hits, edge_win, edge_eq;
+static __xdata uint32_t edge_w, edge_p1;
+static __xdata uint32_t edge_p2;    /* the sample before edge_p1 */
+
+static __xdata uint32_t edge_a;     /* the sample to compare with */
+static uint8_t edge_far(int16_t a, int16_t b) {
+    int16_t d = (a >> 1) - (b >> 1);
+    return (d >= 32 || d <= -32) ? 1u : 0u;
+}
+/* A step from edge_a to edge_w in either channel (one alone can be silent, or have pairs of equal samples) */
+static uint8_t edge_step(void) {
+    if (edge_far((int16_t)edge_w, (int16_t)edge_a)) return 1u;
+    return edge_far((int16_t)(edge_w >> 16), (int16_t)(edge_a >> 16));
+}
+
+static void edge_poll(void) {
+    static __xdata uint8_t k;
+    static __xdata uint16_t at;
+    k = (uint8_t)t0_ticks >> 6;
+    if (k != edge_win) { edge_win = k; edge_hits = 0u; }
+    at = (edge_i & 0x40u) ? DWC3_DMA_AUDIO_BUF1 : DWC3_DMA_AUDIO_BUF;
+    at += (uint16_t)(edge_i & 0x3Fu) << 2;
+    for (k = EDGE_WORDS; k; k--) {
+        edge_w = dwc3_mem_read32(at);
+        at += 4u;
+        if ((edge_i & 0x3Fu) >= 2u) {
+            if (edge_w == edge_p1) {
+                edge_a = edge_p2;
+                edge_eq = edge_step();
+            } else {
+                edge_a = edge_p1;
+                if (edge_eq && edge_step()) edge_hits++;
+                edge_eq = 0u;
+            }
+        } else {
+            edge_eq = 0u;
+        }
+        edge_p2 = edge_p1;
+        edge_p1 = edge_w;
+        edge_i++;
+    }
+    if ((edge_i & 0x3Fu) >= 47u) edge_i = (edge_i & 0x40u) ^ 0x40u;     /* the other half; 47 samples are always there */
+    if (edge_hits >= EDGE_HITS) {
+        edge_hits = 0u;
+        if (edge_calm >= EDGE_CALM) edge_dbg_row = 0u;
+        edge_calm = 0u;
+        if (edge_hold) return;
+        if (edge_dbg_row < EDGE_ROW) edge_dbg_row++;
+        edge_hold = (edge_dbg_row < EDGE_ROW) ? 5u : EDGE_WAIT;     /* 0.5 s to get there */
+        edge_dbg_moves++;
+        src_dbg_phase += ADV_SAMPLE / 2;
+    }
+}
+
+/* Every main loop pass: alternate between the two pairs every 120 ms, so that the device clock stays
+ * within ~0.1 samples of the source's */
+void audio_poll(void) {
+    if (src_dbg_lock) {
+        uint8_t i = src_lo;
+        if ((uint8_t)t0_ticks < src_duty) i++;
+        if (i != aclk_cur) aclk_set(i);
+        if (audio_streaming) edge_poll();
+    }
+    if (pkt_state) pkt_poll();
+    else pkt_start();
+}
+
 static void aclk_poll(void) {
     uint16_t uf;
     uint8_t  i;
@@ -412,14 +806,23 @@ static void aclk_poll(void) {
         uint32_t t = aclk_dt;
         aclk_dt -= aclk_t;
         aclk_t = t;
+        aclk_count(t);
+        aclk_dev = aclk_adv;
+        aclk_adv = 0;
     }
+    if (src_dbg_lock || src_dbg_n) src_steer(aclk_dt);
+    audio_asrc_bypass(src_dbg_lock);
     if (!aclk_valid) { aclk_valid = 1u; return; }
+    /* The interval is measured, only math is left (~0.5 ms): don't keep the genlock waiting */
+    video_genlock_poll();
     if (aclk_duf == 0u || !aclk_integrate()) { aclk_dbg_skips++; return; }
+    video_genlock_poll();
 
+    if (src_dbg_lock) return;                /* audio_poll() */
     i = ACLK_NOM;
     if (aclk_dbg_on == 2u) {
         i = (aclk_dbg_idx < ACLK_CNT) ? aclk_dbg_idx : ACLK_NOM;
-    } else if (aclk_dbg_on == 1u && aclk_dbg_per) {
+    } else if (aclk_dbg_on && aclk_dbg_per) {
         i = aclk_choose();
     }
     if (aclk_dbg_on != 2u) aclk_dbg_idx = i;
@@ -602,6 +1005,9 @@ void audio_on_hdmi_lock(void) {
 }
 
 void audio_on_hdmi_unlock(void) {
+#ifndef BOARD_MS2130S
+    src_reset();
+#endif
     /* Mute HDMI RX audio output while no signal so there is no static/noise */
     dwc_hdmi_mod32(HDMI_AUD_MUTE_CTRL, HDMI_AUD_MUTE_MASK, HDMI_AUD_MUTE_MASK);
 }
@@ -649,6 +1055,10 @@ uint8_t audio_poll_rate(void) {
         audio_on_hdmi_lock();
         return 0u;
     }
+#else
+    video_genlock_poll();                    /* that took ~0.4 ms */
+    src_measure(rate);
+    video_genlock_poll();
 #endif
     if (aud_recover_holdoff) aud_recover_holdoff--;
     fill = (uint16_t)(dwc_hdmi_read32(HDMI_AUD_FIFO_FILL) & 0xFFFFuL);
@@ -687,8 +1097,8 @@ uint8_t audio_poll_rate(void) {
 }
 
 
-__xdata uint8_t aud_dbg_end_timeouts = 0u; /* EP 5 End Transfers that never completed */
-static __xdata uint8_t aud_ending_ticks = 0u;
+__xdata uint8_t aud_dbg_end_timeouts; /* EP 5 End Transfers that never completed */
+static __xdata uint8_t aud_ending_ticks;
 
 #ifdef BOARD_MS2130S
 /*
@@ -759,6 +1169,9 @@ void audio_stream_start(uint16_t cur_uframe) {
 
     audio_streaming = 1u;
     aclk_restart();
+#ifndef BOARD_MS2130S
+    pkt_state = 0u;
+#endif
 
     /* 1. Reset & configure Hardware Audio Packetizer (0xF100..0xF109) */
     XREG16(REG_PKT_EVT_BASE_L) = DWC3_DMA_EVT_BUF;

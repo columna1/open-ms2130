@@ -55,9 +55,9 @@ jobs:
           grep -F ' ${{ matrix.sdcc }} #' "$RUNNER_TEMP/sdcc-version"
           echo '## SDCC ${{ matrix.sdcc }} (${{ matrix.role }})' >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Build control tool and run HDMI and codec simulations
+      - name: Build the host tools and run the simulations
         if: matrix.role == 'compatibility'
-        run: make CC=clang ctl test
+        run: make CC=clang ctl flash-tool test flash-test
 
       - name: Cross-compile the control tool for Windows
         if: matrix.role == 'compatibility'

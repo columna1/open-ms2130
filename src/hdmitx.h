@@ -45,5 +45,6 @@ extern __xdata uint8_t hdmitx_dbg_errors; /* failed attempts (NACK, timeout, bad
 
 extern __xdata uint8_t hdmitx_dbg_out;    /* 0 = off, 1 = powering up, 2 = on */
 extern __xdata uint8_t hdmitx_dbg_starts; /* transmitter starts since boot */
+extern __xdata uint8_t hdmitx_dbg_resyncs; /* of those, restarts after the source's clock changed */
 
 #endif /* HDMITX_H */

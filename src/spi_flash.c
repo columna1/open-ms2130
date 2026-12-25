@@ -43,17 +43,22 @@ static void spi_op_begin(void);
 #define SPI_OP_BEGIN()     SPICFG &= 0x3F
 #endif
 
+/* Runs for every byte of a firmware update. The timeout counts in __data like delay_10us(): in XDATA it would be
+ * written back on every pass, depending on the compiler's version and flags */
 static uint8_t spi_xfer(uint8_t out) {
+    __data uint8_t i = 0u, left = 0u;       /* 256 * 256 polls */
 #ifdef BOARD_MS2130S
     if (spi_flash_error) return 0xFF;
 #endif
     SPIDAT = out;
-    for (uint16_t t = 0; t < 30000u; t++) {
-        if (SPIF) {
-            SPIF = 1; /* write-1-to-clear (SETB 0xCF) */
-            return SPIDAT;
-        }
-    }
+    do {
+        do {
+            if (SPIF) {
+                SPIF = 1; /* write-1-to-clear (SETB 0xCF) */
+                return SPIDAT;
+            }
+        } while (--i);
+    } while (--left);
 #ifdef BOARD_MS2130S
     spi_flash_error = 1u;
 #endif

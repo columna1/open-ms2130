@@ -178,9 +178,10 @@ static __xdata uint8_t flash_uid[SPI_UID_LEN];
 static __xdata uint8_t flash_uid_valid;
 /* USB serial number: the SPI flash's 128-bit unique ID as 32 hex digits, or "00000001" without one */
 static __xdata char serial[SPI_UID_LEN * 2u + 1u];
-static __xdata uint32_t flash_write_addr = 0;
-static __xdata uint16_t flash_write_len = 0;
-static __xdata uint16_t flash_write_pos = 0;
+static __xdata uint32_t flash_write_addr;
+static __xdata uint16_t flash_write_len;
+static __xdata uint16_t flash_write_pos;
+static __xdata uint8_t flash_update_on;   /* FLASH_REQ_BEGIN came, pages may be written */
 
 /* --- DWC3 Event Ring & EP0 State --- */
 
@@ -205,21 +206,21 @@ enum {
     OUT_FLASH_PAGE
 };
 
-static __xdata uint8_t evt_pos = 0;
+static __xdata uint8_t evt_pos;
 static __xdata uint8_t ep0_state = EP0_SETUP;
-static __xdata uint8_t ep0_setup_armed = 0;
+static __xdata uint8_t ep0_setup_armed;
 static __xdata uint8_t ep0_pending_out = OUT_NONE;
-static __xdata uint8_t ep0_pu_cs = 0;
-static __xdata uint8_t usb_is_ss = 0;
+static __xdata uint8_t ep0_pu_cs;
+static __xdata uint8_t usb_is_ss;
 
 uint8_t usb_hid_is_superspeed(void) {
     return usb_is_ss;
 }
-static __xdata uint8_t usb_config_val = 0;
-static __xdata uint8_t audio_alt = 0;
-static __xdata uint8_t ep7_start_pending = 0;
-static __xdata uint8_t ep5_start_pending = 0;
-static __xdata uint16_t ep5_pending_uframe = 0;
+static __xdata uint8_t usb_config_val;
+static __xdata uint8_t audio_alt;
+static __xdata uint8_t ep7_start_pending;
+static __xdata uint8_t ep5_start_pending;
+static __xdata uint16_t ep5_pending_uframe;
 static __xdata uint8_t setup_pkt[8];
 
 /* 9: page 3 bFrameIndex numbers the 11-size list (1 = 1920x1080 .. 11 = 640x480, uvc.c)
@@ -229,8 +230,8 @@ static __xdata uint8_t setup_pkt[8];
  * 14: page 3 bFrameIndex 15 = 2560x1440
  * 15: first-copy search (HID_CFG_FIRST_COPY)
  * 16: fast SDRAM clock (HID_CFG_FAST_SDRAM; page 9 d3) */
-#define HID_STATUS_PROTO_VER    16u
-#define HID_STATUS_NUM_PAGES    17u
+#define HID_STATUS_PROTO_VER    17u
+#define HID_STATUS_NUM_PAGES    18u
 
 /*
  * HID_OP_CONFIG keys. 0x01..0x7F act on the live setting (RAM only); key | 0x80 is the saved
@@ -285,7 +286,7 @@ static void put_le24(__xdata uint8_t *p, uint32_t v) {
  *              d4 FIFO wedge recoveries, d5 raw 0xE27C RX audio FIFO status
  *  15 fit    : (protocol >= 11) d0 input state for the committed mode (VID_IN_*: 0 no signal,
  *              1 live, 2 live fitted, 3 OUT OF RANGE size, 4 OUT OF RANGE bandwidth), d1 b0 fit
- *              policy on, b1 OUT OF RANGE screen shown, d2..3 stored SDRAM width, d4..5 unfitted
+ *              policy on, b1 OUT OF RANGE screen shown, b2 clock but no frames, d2..3 stored SDRAM width, d4..5 unfitted
  *              SDRAM load (Mpx/s, 0 = unknown). Computed when the input or stream changes.
  *  16 rawin  : (protocol >= 11) d0..1 / d2..3 raw detected active width / height (also when
  *              unsupported), d4..5 input htot (protocol >= 13: in pixels with deep colour too)
@@ -391,7 +392,8 @@ static void hid_fill_status(uint8_t page) {
         case 15u:
             d[0] = video_get_input_state();
             d[1] = (uint8_t)(video_get_fit()
-                   | ((nosig_is_active() && nosig_shown_message() == NOSIG_MSG_OUT_OF_RANGE) ? 0x02u : 0u));
+                   | ((nosig_is_active() && nosig_shown_message() == NOSIG_MSG_OUT_OF_RANGE) ? 0x02u : 0u)
+                   | (hdmi_dbg_no_frames ? 0x04u : 0u));
             LE16(&d[2]) = video_get_mem_w();
             LE16(&d[4]) = video_get_sdram_load();
             break;
@@ -400,6 +402,9 @@ static void hid_fill_status(uint8_t page) {
             LE16(&d[0]) = w;
             LE16(&d[2]) = h;
             LE16(&d[4]) = hdmirx_get_input_htot();
+            break;
+        case 17u:
+            hdmirx_get_link_errors((__xdata uint16_t *)d);
             break;
         default:
             break;
@@ -604,6 +609,29 @@ static uint32_t hid_flash_addr(void) {
     return ((uint32_t)hid_cmd[2] << 16) | (uint16_t)(((uint16_t)hid_cmd[3] << 8) | hid_cmd[4]);
 }
 
+/* Erase the firmware image area */
+static void flash_erase_image(void) {
+#ifdef BOARD_MS2130S
+    flash_update_begin();
+#else
+    /* An MS2131 keeps the card's own serial number in this area, after the code: one
+       digit (0..9) per byte at FLASH_SERIAL_ADDR. Put it back after the erase. Anything
+       else found there (blank flash, code) is left erased. */
+    uint8_t keep = 1u;
+    uint8_t i;
+    spi_flash_read(FLASH_SERIAL_ADDR, flash_page_buf, FLASH_SERIAL_LEN);
+    for (i = 0u; i < FLASH_SERIAL_LEN; i++) {
+        if (flash_page_buf[i] > 9u) keep = 0u;
+    }
+    /* With a settings store (flash >= 128 KB) only the 64 KB block holding the image
+       (max 0x10000 bytes) is erased, so saved settings at 0x10000 survive a reflash */
+    if (settings_state() != SETTINGS_ST_DISABLED) spi_flash_block_erase(0x000000uL);
+    else spi_flash_chip_erase();
+    if (keep) spi_flash_write_page(FLASH_SERIAL_ADDR, flash_page_buf, FLASH_SERIAL_LEN);
+#endif
+    flash_write_len = 0u; /* flash_page_buf was used here */
+}
+
 #pragma save
 #pragma nogcse /* needs too much internal RAM with it, see Makefile */
 static void hid_handle_set_report(void) {
@@ -705,27 +733,9 @@ static void hid_handle_set_report(void) {
             }
             break;
 
-        case HID_OP_FLASH_ERASE: { /* Erase the firmware image area (ms213x_flash -w) */
-#ifdef BOARD_MS2130S
-            flash_update_begin();
-#else
-            /* An MS2131 keeps the card's own serial number in this area, after the code: one
-               digit (0..9) per byte at FLASH_SERIAL_ADDR. Put it back after the erase. Anything
-               else found there (blank flash, code) is left erased. */
-            uint8_t keep = 1u;
-            spi_flash_read(FLASH_SERIAL_ADDR, flash_page_buf, FLASH_SERIAL_LEN);
-            for (i = 0u; i < FLASH_SERIAL_LEN; i++) {
-                if (flash_page_buf[i] > 9u) keep = 0u;
-            }
-            /* With a settings store (flash >= 128 KB) only the 64 KB block holding the image
-               (max 0x10000 bytes) is erased, so saved settings at 0x10000 survive a reflash */
-            if (settings_state() != SETTINGS_ST_DISABLED) spi_flash_block_erase(0x000000uL);
-            else spi_flash_chip_erase();
-            if (keep) spi_flash_write_page(FLASH_SERIAL_ADDR, flash_page_buf, FLASH_SERIAL_LEN);
-#endif
-            flash_write_len = 0u;
+        case HID_OP_FLASH_ERASE: /* Erase the firmware image area (ms213x_flash -w) */
+            flash_erase_image();
             break;
-        }
 
         default:
             break;
@@ -828,66 +838,10 @@ static void ep0_send_str(const char *str) {
 static void ep0_receive(uint8_t out) {
     ep0_pending_out = out;
     ep0_state = EP0_DATA_OUT;
-#ifdef BOARD_MS2130S
-    if (out == OUT_FLASH_PAGE && !usb_is_ss) { /* whole packets: four of 64 */
-        dwc3_ep0_start_trb(0, DWC3_DMA_EP0_DATA, SPI_PAGE_SIZE, DWC3_TRBCTL_CONTROL_DATA);
-        return;
-    }
-#endif
-    dwc3_ep0_start_trb(0, DWC3_DMA_EP0_DATA, usb_is_ss ? 512u : 64u, DWC3_TRBCTL_CONTROL_DATA);
+    /* Whole packets: a flash page is a short 512-byte packet, or four of 64 */
+    dwc3_ep0_start_trb(0, DWC3_DMA_EP0_DATA, usb_is_ss ? 512u : (out == OUT_FLASH_PAGE) ? 256u : 64u,
+                       DWC3_TRBCTL_CONTROL_DATA);
 }
-
-#ifdef BOARD_MS2130S
-/*
- * Fast flash access for open-ms2130-flash: vendor requests to the HID interface that move whole
- * pages instead of 6 or 8 bytes per HID report. wValue is the page number (address / 256).
- *   BEGIN  OUT, no data   start an update (erases the header's sector)
- *   WRITE  OUT, 256 bytes the next page in order; stalls on any other page and after an error
- *   READ   IN, 256..1024  whole pages
- *   STATUS IN, 8 bytes    'O' 'F' version state next_lo next_hi 0 0
- */
-#define FLASH_REQ_BEGIN  1u
-#define FLASH_REQ_WRITE  2u
-#define FLASH_REQ_READ   3u
-#define FLASH_REQ_STATUS 4u
-#define FLASH_REQ_VERSION 1u
-
-/* Returns 0 to stall */
-static uint8_t ep0_flash_request(uint8_t in, uint8_t bReq, uint16_t page, uint16_t wLen) {
-    static __xdata uint16_t off;
-
-    if (bReq == FLASH_REQ_BEGIN && !in && wLen == 0u) {
-        flash_write_len = 0u;
-        flash_update_begin();
-        ep0_state = EP0_STATUS2_IN_WAIT;
-        return 1u;
-    }
-    if (bReq == FLASH_REQ_WRITE && !in && wLen == SPI_PAGE_SIZE) {
-        if (flash_update_state != FLASH_UPDATE_ACTIVE || page != flash_update_next) return 0u;
-        ep0_receive(OUT_FLASH_PAGE);
-        return 1u;
-    }
-    if (bReq == FLASH_REQ_READ && in && wLen != 0u && wLen <= DWC3_DMA_EP0_MAXLEN && (uint8_t)wLen == 0u) {
-        for (off = 0u; off < wLen; off += SPI_PAGE_SIZE, page++) {
-            spi_flash_read_page_fast((uint32_t)page << 8, flash_page_buf);
-            if (spi_flash_error) return 0u;
-            dwc3_mem_write_page(DWC3_DMA_EP0_DATA + off, flash_page_buf);
-        }
-        ep0_state = EP0_DATA_IN;
-        dwc3_ep0_start_trb(1, DWC3_DMA_EP0_DATA, wLen, DWC3_TRBCTL_CONTROL_DATA);
-        return 1u;
-    }
-    if (bReq == FLASH_REQ_STATUS && in) {
-        ep0_begin();
-        ep0_put16('O' | 'F' << 8);
-        ep0_put16(FLASH_REQ_VERSION | (uint16_t)flash_update_state << 8);
-        ep0_put32(flash_update_next);
-        ep0_end();
-        return 1u;
-    }
-    return 0u;
-}
-#endif
 
 #pragma save
 #pragma nogcse /* needs too much internal RAM with it, see Makefile */
@@ -948,7 +902,7 @@ static uint8_t ep0_std_request(void) {
             if (value == 1u) {
                 dwc3_ep_start_cfg();
                 dwc3_ep_bulk_in_cfg(usb_is_ss ? 1024u : 512u, usb_is_ss ? 15u : 0u);
-                dwc3_ep_isoch_in_cfg(192u, 4u);
+                dwc3_ep_isoch_in_cfg(UAC_EP_LEN, 4u);
                 dwc3_ep_intr_in_cfg(64u, 16u);
             }
             break;
@@ -1114,16 +1068,113 @@ static uint8_t ep0_class_request(void) {
     return 0u;
 }
 
+/*
+ * Fast flash access for open-ms2130-flash: vendor requests to the HID interface that move whole
+ * pages, not 6 or 8 bytes per report. wValue is the page number (address / 256).
+ *   BEGIN  OUT, no data    erase the image; wValue = the product ID the image is made for, stalls
+ *                          when that is another board
+ *   WRITE  OUT, 256 bytes  one page of the image area, after BEGIN. MS2130S: only the next page
+ *   READ   IN, 256..1024   whole pages
+ *   STATUS IN, 8 bytes     'O' 'F' version updating 0 0 0 0. MS2130S: FLASH_UPDATE_* and the next page
+ */
+#define FLASH_REQ_BEGIN   1u
+#define FLASH_REQ_WRITE   2u
+#define FLASH_REQ_READ    3u
+#define FLASH_REQ_STATUS  4u
+#define FLASH_REQ_VERSION 1u
+
+#ifdef BOARD_MS2130S
+/* Returns 0 to stall */
+static uint8_t ep0_vendor_request(void) {
+    uint8_t  in   = setup_pkt[0] & USB_RT_DIR_IN;
+    uint8_t  bReq = setup_pkt[1];
+    uint16_t page = LE16(&setup_pkt[2]);
+    uint16_t wLen = LE16(&setup_pkt[6]);
+    static __xdata uint16_t off;
+
+    if ((setup_pkt[0] & USB_RT_RECIP_MASK) != USB_RT_RECIP_IF || LE16(&setup_pkt[4]) != USB_IF_HID) return 0u;
+
+    if (bReq == FLASH_REQ_BEGIN && !in && wLen == 0u && page == (0x2100u | USB_PID_LO)) {
+        flash_write_len = 0u;
+        flash_update_begin();
+        ep0_state = EP0_STATUS2_IN_WAIT;
+        return 1u;
+    }
+    if (bReq == FLASH_REQ_WRITE && !in && wLen == SPI_PAGE_SIZE) {
+        if (flash_update_state != FLASH_UPDATE_ACTIVE || page != flash_update_next) return 0u;
+        ep0_receive(OUT_FLASH_PAGE);
+        return 1u;
+    }
+    if (bReq == FLASH_REQ_READ && in && wLen != 0u && wLen <= DWC3_DMA_EP0_MAXLEN && (uint8_t)wLen == 0u) {
+        for (off = 0u; off < wLen; off += SPI_PAGE_SIZE, page++) {
+            spi_flash_read_page_fast((uint32_t)page << 8, flash_page_buf);
+            if (spi_flash_error) return 0u;
+            dwc3_mem_write_page(DWC3_DMA_EP0_DATA + off, flash_page_buf);
+        }
+        ep0_state = EP0_DATA_IN;
+        dwc3_ep0_start_trb(1, DWC3_DMA_EP0_DATA, wLen, DWC3_TRBCTL_CONTROL_DATA);
+        return 1u;
+    }
+    if (bReq == FLASH_REQ_STATUS && in) {
+        ep0_begin();
+        ep0_put16('O' | 'F' << 8);
+        ep0_put16(FLASH_REQ_VERSION | (uint16_t)flash_update_state << 8);
+        ep0_put32(flash_update_next);
+        ep0_end();
+        return 1u;
+    }
+    return 0u;
+}
+#else
+/* Returns 0 to stall */
+static uint8_t ep0_vendor_request(void) {
+    uint8_t in  = setup_pkt[0] & USB_RT_DIR_IN;
+    uint8_t len = setup_pkt[7];                     /* wLength / 256 */
+    uint8_t i;
+
+    if ((setup_pkt[0] & USB_RT_RECIP_MASK) != USB_RT_RECIP_IF || setup_pkt[4] != USB_IF_HID) return 0u;
+    switch (setup_pkt[1]) {
+        case FLASH_REQ_BEGIN:
+            if (in || len || setup_pkt[6] || setup_pkt[2] != USB_PID_LO || setup_pkt[3] != 0x21u) return 0u;
+            flash_erase_image();
+            flash_update_on = 1u;
+            ep0_state = EP0_STATUS2_IN_WAIT;
+            return 1u;
+        case FLASH_REQ_WRITE:                       /* the settings are after the first 256 pages */
+            if (in || len != 1u || setup_pkt[6] || setup_pkt[3] || !flash_update_on) return 0u;
+            ep0_receive(OUT_FLASH_PAGE);
+            return 1u;
+        case FLASH_REQ_READ:
+            if (!in || !len || len > 4u || setup_pkt[6]) return 0u;
+            flash_write_len = 0u;                   /* flash_page_buf is used here */
+            ep0_begin();
+            do {
+                spi_flash_read((uint32_t)LE16(&setup_pkt[2]) << 8, flash_page_buf, SPI_PAGE_SIZE);
+                i = 0u;
+                do ep0_put(flash_page_buf[i]); while (++i);
+                LE16(&setup_pkt[2])++;
+            } while (--len);
+            ep0_end();
+            return 1u;
+        case FLASH_REQ_STATUS:
+            if (!in) return 0u;
+            ep0_begin();
+            ep0_put16('O' | 'F' << 8);
+            ep0_put16(FLASH_REQ_VERSION | (uint16_t)flash_update_on << 8);
+            ep0_put32(0uL);
+            ep0_end();
+            return 1u;
+    }
+    return 0u;
+}
+#endif
+
 static void ep0_handle_setup(void) {
     uint8_t type = setup_pkt[0] & USB_RT_TYPE_MASK;
 
     if ((type == USB_RT_TYPE_STD && ep0_std_request())
-        || (type == USB_RT_TYPE_CLASS && ep0_class_request())) return;
-#ifdef BOARD_MS2130S
-    if (type == USB_RT_TYPE_VENDOR && (setup_pkt[0] & USB_RT_RECIP_MASK) == USB_RT_RECIP_IF
-        && LE16(&setup_pkt[4]) == USB_IF_HID
-        && ep0_flash_request(setup_pkt[0] & USB_RT_DIR_IN, setup_pkt[1], LE16(&setup_pkt[2]), LE16(&setup_pkt[6]))) return;
-#endif
+        || (type == USB_RT_TYPE_CLASS && ep0_class_request())
+        || (type == USB_RT_TYPE_VENDOR && ep0_vendor_request())) return;
     dwc3_ep0_stall();
     ep0_arm_setup();
 }
@@ -1141,6 +1192,14 @@ static void ep0_handle_data_out(void) {
         /* a reset in between ends the update, which refuses the page */
         dwc3_mem_read_page(DWC3_DMA_EP0_DATA, flash_page_buf);
         flash_update_page((uint32_t)flash_update_next << 8, flash_page_buf, SPI_PAGE_SIZE, 1u);
+        return;
+    }
+#else
+    if (out == OUT_FLASH_PAGE) {
+        dwc3_mem_read_bytes(DWC3_DMA_EP0_DATA, flash_page_buf, 128u);
+        dwc3_mem_read_bytes(DWC3_DMA_EP0_DATA + 128u, flash_page_buf + 128u, 128u);
+        spi_flash_write_page((uint16_t)setup_pkt[2] << 8, flash_page_buf, SPI_PAGE_SIZE);
+        flash_write_len = 0u;
         return;
     }
 #endif
@@ -1301,7 +1360,7 @@ static void handle_dwc3_event(uint32_t ev) {
     }
 }
 
-static __xdata uint8_t in_usb_poll = 0;
+static __xdata uint8_t in_usb_poll;
 
 void usb_hid_init(void) {
     evt_pos = 0;
@@ -1398,7 +1457,7 @@ void usb_hid_poll(void) {
 #else
 /* Most events found waiting (write 0 over HID to restart). The buffer holds 64. When it overflows, USB is
  * dead until a replug, so 64 minus this is the margin of the longest time without a poll or drain */
-__xdata uint8_t usb_dbg_evt_max = 0u;
+__xdata uint8_t usb_dbg_evt_max;
 static __xdata uint8_t evt_drained;   /* events usb_hid_drain() took, for the loop below */
 
 static uint8_t evt_waiting(void) {

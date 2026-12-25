@@ -156,6 +156,7 @@ void main(void) {
     for (;;) {
         usb_hid_poll();
         hdmirx_poll();
+        audio_poll();
 #ifdef BOARD_MS2131
         hdmitx_poll();
         led_poll();
