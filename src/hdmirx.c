@@ -829,6 +829,7 @@ static uint8_t hdmirx_clk_moved(uint16_t clk_rate) {
 #define S_RX_READY  2u   /* locked */
 #define S_READY_POLLS   2u   /* same size this many polls in a row */
 #define S_TIMING_POLLS 10u   /* ~1 s without timing or with link errors: next equalizer setting */
+#define S_RETRY_POLLS  25u   /* 2.5 to 5 s between rounds while there is a clock but no timing */
 #define S_MD_READY 0x00001107uL
 
 __xdata uint8_t  hdmi_dbg_rx_state;     /* S_RX_* */
@@ -972,16 +973,23 @@ static void hdmirx_s_poll(void) {
         }
     }
 
-    /* Try each equalizer setting once per signal, then stay on the default */
-    if (ready && !errors) {
+    /* Try each equalizer setting once per signal, then stay on the default. Without timing there is
+     * no picture to disturb, so keep trying: a source can take longer than these attempts, and the
+     * decoder was seen to stay without timing on a stable clock. */
+    if (ready && (!errors || hdmi_s_tries >= 3u)) {
+        /* Back after a second or more: a new signal, the earlier search says nothing about it */
+        if (hdmi_s_tries >= 3u && hdmi_s_bad >= S_TIMING_POLLS) hdmi_s_tries = 0u;
         hdmi_s_bad = 0u;
-    } else if (++hdmi_s_bad >= S_TIMING_POLLS) {
-        hdmi_s_bad = 0u;
-        if (hdmi_s_tries < 3u) {
-            hdmi_s_tries++;
-            hdmi_dbg_eq = (hdmi_s_tries < 3u) ? hdmi_s_tries : 0u;
-            hdmirx_s_acquire(clk_rate);
+    } else if (hdmi_s_tries >= 3u) {
+        if (++hdmi_s_bad >= S_RETRY_POLLS) {
+            hdmi_dbg_eq = 0u;               /* a new round, so it can't end on a bad setting */
+            hdmi_s_tries = 0u;
+            hdmirx_s_acquire(clk_rate);     /* clears hdmi_s_bad */
         }
+    } else if (++hdmi_s_bad >= S_TIMING_POLLS) {
+        hdmi_s_tries++;
+        hdmi_dbg_eq = (hdmi_s_tries < 3u) ? hdmi_s_tries : 0u;
+        hdmirx_s_acquire(clk_rate);
     }
 }
 

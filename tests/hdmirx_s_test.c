@@ -58,7 +58,7 @@ void audio_clock_poll(uint8_t part) { CHECK(part == clock_part); clock_part = (p
 /* --- source, cable, PHY and mode detector --- */
 static struct { uint16_t clk, w, h, htot; uint8_t cd; } src;
 static uint16_t phy[256];
-static int phy_dead, phy_ops, bad_eq_mask, always_errors, hcount;
+static int phy_dead, phy_ops, bad_eq_mask, always_errors, no_timing, hcount;
 static unsigned last_addr;
 
 static uint32_t get32(unsigned a) { return regs[a] | regs[a+1] << 8 | regs[a+2] << 16 | (uint32_t)regs[a+3] << 24; }
@@ -109,7 +109,7 @@ static void settle(void) {
     if (!hpd) hcount++;
     regs[0xE003] = src.clk ? 0x0F : 0;
     put32(HDMI_CKM_RESULT, on ? 0x30000u | src.clk : 0x10000u);
-    live = on && (regs[HDMI_VIDEO_CTRL + 3] & 0x30) == 0x10 && !phy_dead
+    live = on && (regs[HDMI_VIDEO_CTRL + 3] & 0x30) == 0x10 && !phy_dead && !no_timing
         && phy[0x32] == (src.clk > 34125 ? 0x4445 : 0x4444);
     put32(HDMI_MD_STS, live ? 0x7F07 : 0);
     put32(HDMI_STS, 0x0F000040u | (uint32_t)(live ? src.cd : 0) << 28);
@@ -140,7 +140,7 @@ static void boot(void) {
     memset(regs, 0, sizeof(regs)); memset(phy, 0, sizeof(phy));
     memset(&src, 0, sizeof(src));
     regs[0xD1D6] = 7; phy[3] = 0x100; phy[0x32] = phy[0x52] = phy[0x72] = 0x4440;
-    phy_dead = bad_eq_mask = always_errors = hcount = 0;
+    phy_dead = bad_eq_mask = always_errors = no_timing = hcount = 0;
     hdmi_dbg_rx_state = 0; hdmi_dbg_acquires = 0; hdmi_dbg_eq = 0; hdmi_unlock_cnt = 0; hdmi_s_tries = 0;
     hdmirx_init(NULL);
     hardware();
@@ -311,13 +311,37 @@ static void test_equalizer(void) {
     CHECK(hdmi_dbg_acquires == 4 && phy[0x31] == 0x111F && hdmi_dbg_link_err[0] == 0x123);
 }
 
+/* A steady clock without timing for a long time: keep trying, slowly, and get the picture */
+static void test_no_timing(void) {
+    unsigned n;
+    boot(); no_timing = 1;
+    source(37092, 1920, 2160, 2200, 0); run(40);
+    CHECK(!hdmirx_is_locked() && hdmi_dbg_acquires == 4);
+    run(300); n = hdmi_dbg_acquires;
+    CHECK(!hdmirx_is_locked() && n >= 20 && n <= 26);   /* 4 in 5.5 s */
+    no_timing = 0; run(6);
+    expect_size(1920, 2160);
+    n = hdmi_dbg_acquires; run(200);
+    CHECK(hdmi_dbg_acquires == n);
+    /* Lost again without a clock change, and the default setting is now bad */
+    no_timing = 1; run(100); no_timing = 0; bad_eq_mask = 1; run(60);
+    expect_size(1920, 2160);
+    CHECK(hdmi_dbg_eq == 1 && hdmi_dbg_link_err[0] == 0);
+    /* A bad cable that also drops out for a moment: no new search each time */
+    boot(); always_errors = 1; run(1);
+    source(50636, 3840, 2160, 4400, 0); run(60); n = hdmi_dbg_acquires;
+    for (int i = 0; i < 20; i++) { no_timing = 1; run(3); no_timing = 0; run(10); }
+    CHECK(hdmi_dbg_acquires == n);
+    expect_size(3840, 2160);
+}
+
 static void test_dead_phy(void) {
     int ops;
     boot(); phy_dead = 1; usb_polls = 0;
     hdmirx_init(NULL);
     CHECK(hdmi_dbg_phy_err == 1 && (regs[0xF063] & 8) && usb_polls > 0);
     ops = phy_ops; source(11093, 1024, 768, 1344, 0); run(100);
-    CHECK(!hdmirx_is_locked() && phy_ops - ops <= 4); /* one bounded wait per attempt */
+    CHECK(!hdmirx_is_locked() && phy_ops - ops <= 9); /* one bounded wait per attempt */
     phy_dead = 0; src.clk = 0; run(4); src.clk = 11093; run(6);
     CHECK(hdmi_dbg_phy_err == 0);
     expect_size(1024, 768);
@@ -340,7 +364,7 @@ uint8_t usb_hid_is_configured(void) { return 1; }
 void flash_trial_tick(uint8_t configured) { CHECK(configured == 1); trial_calls++; }
 
 int main(void) {
-    test_init(); test_modes(); test_slow_loop(); test_loss(); test_colour_after_loss(); test_late_infoframe(); test_watch(); test_avmute(); test_deep_colour(); test_equalizer(); test_dead_phy(); test_edid();
+    test_init(); test_modes(); test_slow_loop(); test_loss(); test_colour_after_loss(); test_late_infoframe(); test_watch(); test_avmute(); test_deep_colour(); test_equalizer(); test_no_timing(); test_dead_phy(); test_edid();
     CHECK(trial_calls > 20);               /* the header restore gets its 10 Hz tick */
     puts("MS2130S HDMI receiver tests passed");
     return 0;
