@@ -901,6 +901,10 @@ uint32_t hdmirx_get_frame_ticks(void) {
     return hdmirx_read_frame_ticks();
 }
 
+uint32_t hdmirx_get_frame_ticks_now(void) {
+    return hdmirx_read_frame_ticks();
+}
+
 uint8_t hdmirx_has_5v(void) {
     return hdmi_has_5v;
 }

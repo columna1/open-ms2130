@@ -144,8 +144,9 @@ static const __code uint8_t hs_yuy2_rates[UVC_FRAMES_NUM] = {
     7, 0x24, 0x01, 3, 0, 0x01, 0x00, \
     /* CS_INTERFACE: AS_FORMAT_TYPE I (11 B; 2ch, 2B/sample, 16-bit, 48000 Hz) */ \
     11, 0x24, 0x02, 0x01, 2, 2, 16, 1, 0x80, 0xBB, 0x00, \
-    /* Standard AS Isochronous IN EP 0x82 (9 B; Sync, MPS=192, bInterval=4 -> 1 ms) */ \
-    9, 0x05, 0x82, 0x0D, 0xC0, 0x00, 4, 0, 0
+    /* Standard AS Isochronous IN EP 0x82 (9 B; Async, MPS=196, bInterval=4 -> 1 ms):   \
+     * 48 samples, now and then 47 or 49 (pkt_* in audio.c) */ \
+    9, 0x05, 0x82, 0x05, 0xC4, 0x00, 4, 0, 0
 
 #define UAC_CS_EP_AND_HID_IF4 \
     /* CS_ENDPOINT: AS_EP_GENERAL (7 B) */ \
@@ -187,8 +188,8 @@ static const __code uint8_t cfg_bulk_ss[] = {
     6, 0x30, 15, 0x00, 0x00, 0x00
 };
 static const __code uint8_t cfg_uac[] = { UAC_COMMON_AC_AND_AS_HEAD };
-/* SuperSpeed Endpoint Companion for Isoch IN EP 0x82 (wBytesPerInterval=192) (6 B) */
-static const __code uint8_t cfg_comp_82[] = { 6, 0x30, 0x00, 0x00, 0xC0, 0x00 };
+/* SuperSpeed Endpoint Companion for Isoch IN EP 0x82 (wBytesPerInterval=196) (6 B) */
+static const __code uint8_t cfg_comp_82[] = { 6, 0x30, 0x00, 0x00, 0xC4, 0x00 };
 static const __code uint8_t cfg_hid[] = { UAC_CS_EP_AND_HID_IF4 };
 /* SuperSpeed Endpoint Companion for Interrupt IN EP 0x84 (wBytesPerInterval=64) (6 B) */
 static const __code uint8_t cfg_comp_84[] = { 6, 0x30, 0x00, 0x00, 64, 0x00 };

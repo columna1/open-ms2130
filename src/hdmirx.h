@@ -72,6 +72,7 @@ extern __xdata uint8_t hdmi_dbg_stalls;  /* relocks because the InfoFrames stopp
 
 /* Returns measured HDMI input frame period in 24 MHz ticks (0 if unavailable) */
 uint32_t hdmirx_get_frame_ticks(void);
+uint32_t hdmirx_get_frame_ticks_now(void);  /* the last frame, 24 MHz ticks (0 = none) */
 
 /* Telemetry (values from the last ~10 Hz poll): +5V present, CKM clock stable, and the
  * raw CKM TMDS rate count (TMDS clock kHz = raw * 375 / 64) */
