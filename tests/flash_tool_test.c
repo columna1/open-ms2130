@@ -104,6 +104,12 @@ static int sim_transfer(libusb_device_handle *h, uint8_t type, uint8_t req, uint
         resp[0] = 0xA1; resp[1] = d[1];
         if (d[1] == 4) { resp[2] = sim_proto; resp[6] = sim_build; }
     }
+    if (sim_pid == 1 && d[0] == 0xC6 && d[1] == 0xFE && d[2] == 1) {    /* the S ROM loader resets into the image */
+        sim_reloads++;
+        if (sim_back == BACK_STAYS) return len;
+        sim_away = 1; sim_pid = 0x2132;
+        return LIBUSB_ERROR_TIMEOUT;
+    }
     if (d[0] == 0xA4) {
         sim_reloads++;
         memset(resp, 0, 8);
@@ -230,7 +236,8 @@ static int open_card(const char *serial) {
 static int scan_cards(uint16_t pid, int *roms) {
     int other_rom, here = sim_listing(&other_rom);
     if (sim_away && sim_open) sim_open_at_list++;       /* looked for the card while still holding it */
-    *roms = other_rom + (here && sim_is_rom());
+    *roms = other_rom + (here && (sim_is_rom() || is_rom_of(pid, sim_vid, sim_pid)));
+    listed = (here && !sim_is_rom() && sim_vid == VID && sim_pid == pid) + (sim_twin && sim_vid == VID && sim_pid == pid);
     if (strcmp(card_sn, "20250001")) return 0;
     return (here && !sim_is_rom() && sim_vid == VID && sim_pid == pid) + (sim_twin && sim_vid == VID && sim_pid == pid);
 }
@@ -373,6 +380,19 @@ int main(void) {
             CHECK(rom == (im == 2) ? WRITTEN() : UNTOUCHED());
         }
     }
+
+    /* from the ROM loader of an MS2130S: started by a reset, unless -n. Back, gone for good, or never left */
+    make_image(0x2132, 1, 0x18000);
+    make_card(VID, 0x0001, 0);
+    CHECK(run("ms2130s", NULL) == 0 && WRITTEN() && sim_reloads == 1 && sim_away_lists == 3);
+    make_card(VID, 0x0001, 0);
+    CHECK(run("ms2130s", "-n") == 0 && WRITTEN() && sim_reloads == 0);
+    make_card(VID, 0x0001, 0);
+    sim_back = BACK_NEVER;
+    CHECK(run("ms2130s", NULL) == 1 && WRITTEN() && sim_reloads == 1 && sim_lists > 50);
+    make_card(VID, 0x0001, 0);
+    sim_back = BACK_STAYS;
+    CHECK(run("ms2130s", NULL) == 0 && WRITTEN() && sim_reloads == 1);
 
     /* an MS2131 that got MS2130 firmware: back with -b, which its firmware would refuse */
     make_image(0x2131, 0, 0xD0A2);

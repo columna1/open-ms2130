@@ -96,6 +96,7 @@ struct image {
 };
 
 static struct card card;
+static int listed;              /* scan_cards(): cards with that product ID, whatever their serial number */
 static char card_sn[64];        /* its USB serial number: how start_image() knows it again */
 static int card_open_fw;        /* HID_ONLY: its manufacturer string is open-ms2130's */
 
@@ -347,7 +348,7 @@ static int scan_cards(uint16_t pid, int *roms) {
     GUID guid;
     SP_DEVICE_INTERFACE_DATA ifd = { .cbSize = sizeof ifd };
     int same = 0;
-    *roms = 0;
+    *roms = listed = 0;
     HidD_GetHidGuid(&guid);
     HDEVINFO set = SetupDiGetClassDevsW(&guid, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
     if (set == INVALID_HANDLE_VALUE) return -1;
@@ -373,6 +374,7 @@ static int scan_cards(uint16_t pid, int *roms) {
         } else if (is_rom_of(pid, a.VendorID, a.ProductID)) {
             ++*roms;
         } else if (a.VendorID == VID && a.ProductID == pid) {
+            listed++;
             /* The string comes from the card itself, so a card that has one and is not ready
              * to give it does not count yet */
             if (HidD_GetSerialNumberString(h, w, sizeof w)) utf8_of(w, sn, sizeof sn);
@@ -634,7 +636,7 @@ static int scan_cards(uint16_t pid, int *roms) {
     /* Without hotplug events (e.g. in a container), the original context can keep
        listing the disconnected device. A new context enumerates the current bus. */
     libusb_context *ctx = NULL;
-    *roms = 0;
+    *roms = listed = 0;
     if (libusb_init(&ctx) < 0) return -1;
     ssize_t n = libusb_get_device_list(ctx, &list);
     for (ssize_t i = 0; i < n; i++) {
@@ -643,7 +645,9 @@ static int scan_cards(uint16_t pid, int *roms) {
         char sn[64] = "";
         if (libusb_get_device_descriptor(list[i], &dd)) continue;
         if (is_rom_of(pid, dd.idVendor, dd.idProduct)) { ++*roms; continue; }
-        if (dd.idVendor != VID || dd.idProduct != pid || libusb_open(list[i], &h)) continue;
+        if (dd.idVendor != VID || dd.idProduct != pid) continue;
+        listed++;
+        if (libusb_open(list[i], &h)) continue;
         if (dd.iSerialNumber) libusb_get_string_descriptor_ascii(h, dd.iSerialNumber, (unsigned char *)sn, sizeof sn);
         libusb_close(h);
         if (!strcmp(sn, card_sn)) same++;
@@ -989,6 +993,33 @@ static int start_image(const struct image *m, uint16_t pid) {
     return -1;
 }
 
+/*
+ * The same for an MS2130S in the ROM loader, whose SFR write command reaches the 8051's reset (0xFE, with
+ * 0xFA = 0: start the ROM, which loads the flash; src/ms2130_regs.h). The new firmware has another serial
+ * number than the loader, so the card is back when the loader has gone and one more MS2130S is listed.
+ * Returns as start_image().
+ */
+static int start_from_rom(void) {
+    int roms_before, roms, before, left = 0;
+
+    if (scan_cards(0x2132, &roms_before) < 0 || roms_before < 1) return 1;
+    before = listed;
+    if (hid_set((uint8_t[8]){ 0xC6, 0xFA, 0 }, TIMEOUT)) return 1;
+    (void)hid_set((uint8_t[8]){ 0xC6, 0xFE, 1 }, STEP_TIMEOUT);     /* no answer: the reset comes first */
+    release_card();
+    for (int i = 0; i < BACK_STEPS; i++) {
+        if (scan_cards(0x2132, &roms) >= 0) {
+            if (roms < roms_before) left = 1;
+            if (left && listed > before) return 0;
+        }
+        pause_ms(STEP_MS);
+    }
+    if (!left) return 1;
+    printf("The card did not come back within %d s. Unplug and replug it to start the new firmware.\n",
+           BACK_STEPS * STEP_MS / 1000);
+    return -1;
+}
+
 static void usage(void) {
     puts("open-ms2130-flash [options] IMAGE     write a firmware image and verify it\n"
          "open-ms2130-flash [options] -v IMAGE  only compare the flash with an image\n"
@@ -1064,7 +1095,7 @@ int main(int argc, char **argv) {
             puts("Verified: the flash matches the image");
             r = 0;
             if (!verify_only) {
-                int started = no_start ? 1 : start_image(&img, target->pid);
+                int started = no_start ? 1 : !card.board && card.s ? start_from_rom() : start_image(&img, target->pid);
                 if (started == 0) puts("The card restarted and runs the new firmware");
                 else if (started > 0) puts("Unplug and replug the card to start it");
                 else r = 1;
