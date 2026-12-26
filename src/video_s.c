@@ -215,8 +215,29 @@ static void processing_init(void) {
     clr8(0xFCBAu, 0x1Fu);
 }
 
+/* 0xFCB9 bit 0 puts the pattern generator in place of the picture, 0xFCBA bits 4:0 select what it shows:
+ * the MS2130's 0xF6E9 and 0xF6EA with the same codes (0 to 4 = black, blue, green, red, white). A blank goes
+ * before a test pattern, and both before the black of video_blank(). */
+static __xdata uint8_t video_pattern;       /* 0 = off, else code + 1 (not saved) */
+static __xdata uint8_t blank_colour;        /* 0 = off, 1 black, 2 white, 3 red, 4 green, 5 blue (not saved) */
+static __xdata uint8_t pic_hidden;          /* video_blank() */
+static const __code uint8_t blank_pattern[5] = { 0u, 4u, 3u, 2u, 1u };
+
+static void pic_apply(void) {
+    uint8_t code = 0u;
+    if (blank_colour) code = blank_pattern[blank_colour - 1u];
+    else if (video_pattern) code = video_pattern - 1u;
+    else if (!pic_hidden) {
+        clr8(0xFCB9u, 0x01u);
+        return;
+    }
+    mod8(0xFCBAu, 0x1Fu, code);
+    set8(0xFCB9u, 0x01u);
+}
+
 /* Stock 0xAD93: stop input and output, then reset the video blocks */
 static void pipeline_stop(void) {
+    clr8(0xFCBAu, 0x1Fu);
     set8(0xFCB9u, 0x01u);
     XREG(0xF007) &= 0x0Cu;
     clr8(0xF04Cu, 0x07u);
@@ -775,7 +796,8 @@ static void pipeline_start(const __code vmode_t *m, uint8_t fps) {
         set8(base + 0x0Bu, 0x80u);
     }
     wait_ms(40u);                           /* black until the buffer holds a picture */
-    clr8(0xFCB9u, 0x01u);
+    pic_hidden = 0u;
+    pic_apply();
 }
 
 /* 0xF130: 1:0 input encoding, 4 = BT.709 instead of BT.601 for RGB (as the MS2130 driver, BT.601).
@@ -922,7 +944,17 @@ uint8_t video_check_input(uint16_t out_w, uint16_t out_h, uint32_t frame_interva
 }
 
 void video_blank(uint8_t on) {
-    if (video_streaming) mod8(0xFCB9u, 0x01u, on);
+    pic_hidden = on;
+    if (video_streaming) pic_apply();
+}
+void video_set_pattern(uint8_t v) {
+    video_pattern = (v > VIDEO_PATTERNS) ? 0u : v;
+    if (video_streaming) pic_apply();
+}
+uint8_t video_get_pattern(void) { return video_pattern; }
+void video_set_blank(uint8_t colour) {
+    blank_colour = (colour > 5u) ? 1u : colour;
+    if (video_streaming) pic_apply();
 }
 uint8_t  video_is_live(void)         { return video_streaming; }
 uint8_t  video_get_input_state(void) { return hdmirx_is_locked() ? in_state : VID_IN_NO_SIGNAL; }

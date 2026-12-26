@@ -125,6 +125,28 @@ int main(void) {
     CHECK((regs[0xF632] & 0x82) == 0x82 && (regs[0xF633] & 0x82) == 0x82);
     CHECK(!(regs[0xF607] & 3) && !(regs[0xF634] & 7) && !(regs[0xF635] & 7) && video_get_mem_w() == 640);
     CHECK((regs[0xF604] & 0x3C) == 8 && (regs[0xF605] & 0xF0) == 0 && (regs[0xF581] & 0x21) == 0x21 && regs[0xF58B] == 0x80);
+
+    /* blank and pattern: a blank before a pattern before the black of an input change; the live picture last */
+#define SHOWS(code) ((regs[0xFCB9] & 1) && (regs[0xFCBA] & 0x1F) == (code))
+#define LIVE() (!(regs[0xFCB9] & 1))
+    regs[0xFCBA] |= 0xA0;                                   /* the other bits stay */
+    video_blank(1); CHECK(SHOWS(0)); video_blank(0); CHECK(LIVE());
+    video_set_pattern(9); CHECK(SHOWS(8) && video_get_pattern() == 9);
+    video_set_blank(3); CHECK(SHOWS(3));                    /* red */
+    video_blank(1); CHECK(SHOWS(3)); video_blank(0); CHECK(SHOWS(3));
+    video_set_pattern(0); CHECK(SHOWS(3));
+    video_set_blank(0); CHECK(LIVE());
+    static const uint8_t colour[6] = { 0, 4, 3, 2, 1, 0 };  /* black, white, red, green, blue; unknown = black */
+    for (uint8_t i = 0; i < 6; i++) { video_set_blank(i + 1); CHECK(SHOWS(colour[i])); }
+    video_blank(1); video_set_blank(0); CHECK(SHOWS(0)); video_blank(0); CHECK(LIVE());
+    video_set_pattern(18); CHECK(LIVE() && !video_get_pattern());
+    CHECK((regs[0xFCBA] & 0xE0) == 0xA0);
+    /* kept over a stop and a start, never live in between */
+    video_set_blank(2); video_stream_stop(); CHECK(SHOWS(0));
+    video_set_pattern(2); CHECK(SHOWS(0));
+    CHECK(video_stream_start(640, 480, 166666, fmt) && SHOWS(4));
+    video_set_blank(0); CHECK(SHOWS(1)); video_set_pattern(0); CHECK(LIVE());
+    ended = 0;
     video_stream_stop();
     CHECK((regs[0xF130] & 0x13) == 0 && (regs[0xF131] & 0x18) == 0x18);
     CHECK(regs[0xFC91] == 0x81);                             /* full range: one step of contrast */

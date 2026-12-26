@@ -477,7 +477,6 @@ static void write_sfr_by_addr(uint8_t addr, uint8_t val) {
  * result (protocol >= 5) = SETTINGS_* status of a saved-default write (0 = OK).
  * Saving can erase a 4 KB flash sector (once per 256 saves, tens of ms), never more.
  */
-#ifndef BOARD_MS2130S    /* no blank or pattern there: "unknown" */
 /* Blank (HID_CFG_BLANK): one colour for HDMI OUT, the USB capture, or both, with or without their
  * audio. Never saved. hid_blank is what is in force, in the key's own layout. */
 #define HID_BLANK_COLOUR    0x07u
@@ -514,7 +513,6 @@ static void hid_set_blank(uint8_t v) {
     hdmitx_set_blank((hid_blank & HID_BLANK_OUT) ? colour : 0u, mute);
 #endif
 }
-#endif
 
 static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
     uint8_t field = 0xFFu;
@@ -554,6 +552,7 @@ static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
             if (set) video_set_fast_sdram(val);
             hid_resp_buf[2] = video_get_fast_sdram();
             return;
+#endif
         case HID_CFG_PATTERN:
             if (set) video_set_pattern(val);
             hid_resp_buf[2] = video_get_pattern();
@@ -562,7 +561,6 @@ static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
             if (set) hid_set_blank(val);
             hid_resp_buf[2] = hid_blank | HID_BLANK_HAS_OUT;
             return;
-#endif
 #ifdef BOARD_MS2131
         case HID_CFG_OUT_LEVEL:
             if (set) codec_set_out_level(val);

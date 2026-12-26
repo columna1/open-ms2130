@@ -352,4 +352,4 @@ Measured on the card in [MS2130S.md](MS2130S.md) unless marked *stock* (taken fr
 * `0xF620`: bit 0 = timing latch, clears at an output VSYNC.
 * `0xF70C`, `0xF720..0xF73B`: packetizer, same layout as `0xF10C`, `0xF120..0xF13B`. Halves of `0x7400` bytes.
 * `0xFE00..0xFE67`: MJPEG encoder, write-only (reads return an unrelated constant). See `jpeg_configure()`. `0xFE20`: reset (`2`), run (`1`), bits 7:6 = engines (`0` = eight). Engine records of 8 bytes at `0xFE04`, `0xFE30`, `0xFE38` .. `0xFE60`: height (BE), `1`, `0xE6` (with restart markers), `0`, `0`, MCU count - 1 (BE). `0xFE26`/`0xFE27`: quantization table index and data. `0xFE21..0xFE24`: width and height for the JPEG header (LE). `0xF04C` bit 1 selects MJPEG.
-* `0xFC80` bit 0 = sharpening. `0xFC90..0xFC93` = brightness (signed), contrast, saturation, hue (signed). `0xFCB9` bit 0 = blank to black.
+* `0xFC80` bit 0 = sharpening. `0xFC90..0xFC93` = brightness (signed), contrast, saturation, hue (signed). `0xFCB9` bit 0 = pattern generator in place of the picture, `0xFCBA` bits 4:0 = its pattern, with the codes of `0xF6EA` (0 = black).

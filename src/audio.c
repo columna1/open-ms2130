@@ -11,9 +11,7 @@
 #endif
 
 static __xdata uint8_t  audio_muted;
-#ifndef BOARD_MS2130S
 static __xdata uint8_t  audio_blank_mute;   /* blank with its audio (usb_hid.c): 1 = the USB capture only, 2 = the analogue output too */
-#endif
 static __xdata uint8_t  audio_streaming;
 static __xdata uint32_t audio_last_rate = 48000uL;
 static __xdata uint8_t  audio_vol_db;      /* attenuation in dB, 0..40 */
@@ -1358,7 +1356,7 @@ void audio_on_xfer_not_ready(uint16_t cur_uframe) {
 static void audio_apply_gain(void) {
 #ifdef BOARD_MS2130S
     /* attenuation: out = in x (256 - v) / 256, 0xFF = silent */
-    XREG(0xD2A3) = audio_muted ? 0xFFu : (uint8_t)~audio_vol_gain[audio_vol_db];
+    XREG(0xD2A3) = (audio_muted || audio_blank_mute) ? 0xFFu : (uint8_t)~audio_vol_gain[audio_vol_db];
 #else
     XREG(REG_AUD_GAIN) = (audio_muted || audio_blank_mute == 2u) ? 0u : audio_vol_gain[audio_vol_db];
 #endif
@@ -1375,19 +1373,21 @@ uint8_t audio_get_mute(void) {
     return audio_muted;
 }
 
-#ifndef BOARD_MS2130S    /* no blank there */
 /*
  * Silence for a blanked capture, on top of the host's own mute. 0xF0B0 bit 2 zeroes the samples on their
  * way to USB and leaves the analogue output alone (measured: exact zeros in the capture, the jack unchanged).
  * mode 2 (HDMI OUT is blanked as well) also takes the gain to 0, which silences the analogue output too.
+ * The MS2130S has neither output and only uses its gain.
  * A stream's first two packets are what the last stream left in the USB SRAM (measured: 84 old samples
  * in the first 2 ms), so a mute that starts between streams clears them.
  */
 void audio_set_blank_mute(uint8_t mode) {
     uint8_t i;
     audio_blank_mute = mode;
+#ifndef BOARD_MS2130S
     if (mode) XREG(0xF0B0) |= 0x04u;
     else XREG(0xF0B0) &= (uint8_t)~0x04u;
+#endif
     audio_apply_gain();
     if (mode && !audio_streaming) {
         for (i = 0u; i < 50u; i++) {        /* 49 samples at most in a packet */
@@ -1400,7 +1400,6 @@ void audio_set_blank_mute(uint8_t mode) {
 uint8_t audio_is_silent(void) {
     return (audio_muted || audio_blank_mute == 2u) ? 1u : 0u;
 }
-#endif
 
 void audio_set_volume(int16_t vol) {
     /* round to whole dB (vol is <= 0 in 1/256 dB) and clamp to 0..40 dB attenuation */

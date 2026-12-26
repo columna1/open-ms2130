@@ -133,6 +133,10 @@ int main(void) {
     audio_set_volume(-6 * 256); CHECK(regs[0xD2A3] == 0xFF);
     audio_set_mute(0); CHECK(regs[0xD2A3] == 127 && audio_get_volume() == -6 * 256);
     audio_set_volume(0); CHECK(regs[0xD2A3] == 0);
+    /* blank --mute, apart from the host's mute */
+    audio_set_blank_mute(1); CHECK(regs[0xD2A3] == 0xFF && !audio_get_mute());
+    audio_set_mute(1); audio_set_blank_mute(0); CHECK(regs[0xD2A3] == 0xFF);
+    audio_set_mute(0); CHECK(regs[0xD2A3] == 0);
     /* Clock correction: over many intervals the exact sum, for every divider */
     for (aclk_cur = 0; aclk_cur < ACLK_CNT; aclk_cur++) {
         long long ticks = 0, ufs = 0, dev = 0;
