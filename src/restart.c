@@ -11,6 +11,7 @@
 
 __xdata uint8_t restart_dbg_why;
 __xdata uint8_t restart_due = 0u;
+static __xdata uint8_t restart_load = 0u;    /* restart through the ROM */
 static __xdata uint8_t restart_ticks = 0u;   /* 10 Hz polls until the restart, 0 = none asked for */
 
 uint8_t restart_init(void) {
@@ -25,6 +26,13 @@ void restart_request(uint8_t val) {
     /* The old firmware is still the one in RAM, but a half-written image needs it to go on */
     if (!(val & 1u) || flash_update_state == FLASH_UPDATE_ACTIVE) return;
     restart_note[3] = RESTART_REQUEST;
+    restart_load = 0u;
+    restart_ticks = 2u;
+}
+
+void restart_reload(void) {
+    if (flash_update_state == FLASH_UPDATE_ACTIVE) return;
+    restart_load = 1u;
     restart_ticks = 2u;
 }
 
@@ -42,7 +50,20 @@ void restart_tick(void) {
         uvc_stream_stop();
         return;
     }
-    restart_due = 1u;
+    restart_due = restart_load ? RESTART_DUE_ROM : RESTART_DUE_RAM;
+}
+
+/* The reset takes effect at once. The loop only runs if there was none: the watchdog then starts the
+ * old firmware again, and the host sees that the card has not changed. */
+void restart_go_rom(void) __naked {
+#ifdef __SDCC
+    __asm
+        mov     _BOOT_FROM_RAM,#0
+        mov     _CPU_RESET,#1
+00001$:
+        sjmp    00001$
+    __endasm;
+#endif
 }
 
 /* Like the watchdog: no interrupts, bank 0, a fresh stack, and "return" to address 0 */

@@ -157,7 +157,10 @@ static int sim_desc(libusb_device *d, struct libusb_device_descriptor *dd) {
     (void)d;
     memset(dd, 0, sizeof *dd);
     dd->idVendor = sim_vid; dd->idProduct = sim_pid;
-    if (d == (libusb_device *)&sim_ifs || (d == (libusb_device *)&sim_cfg && sim_is_rom())) { dd->idVendor = 0x534D; dd->idProduct = 0x2130; }
+    if (d == (libusb_device *)&sim_ifs || (d == (libusb_device *)&sim_cfg && sim_is_rom())) {
+        dd->idVendor = sim_pid == 0x2132 ? 0x345F : 0x534D;
+        dd->idProduct = sim_pid == 0x2132 ? 0x0001 : 0x2130;
+    }
     return 0;
 }
 static int sim_open(libusb_device *d, libusb_device_handle **h) { *h = (libusb_device_handle *)d; return 0; }
@@ -551,10 +554,19 @@ int main(void) {
         make_reload_card(fast);
         CHECK(run(NULL, flag) == 0 && WRITTEN() && sim_reloads == 0);
     }
-    /* an MS2130S that answers like a card with the command: never tried on that chip, nothing is sent */
+    /* an MS2130S: any image for it, without the catch. Its ROM loader has its own ID */
     make_image(0x2132, 1, 0x18000);
+    for (int back = 0; back < 3; back++) {
+        make_card(VID, 0x2132, 1);
+        sim_proto = 19; sim_build = 0x06;
+        sim_back = back == 0 ? BACK_FW : back == 1 ? BACK_ROM : BACK_NEVER;
+        CHECK(run(NULL, NULL) == (back != 0) && WRITTEN() && sim_reloads == 1 && (sim_lists > 50) == (back == 2));
+    }
     make_card(VID, 0x2132, 1);
-    sim_proto = 19; sim_build = 0x06;
+    sim_proto = 19; sim_build = 0x06; sim_reload_result = 5;    /* refused */
+    CHECK(run(NULL, NULL) == 0 && WRITTEN() && sim_reloads == 1 && !sim_away);
+    make_card(VID, 0x2132, 1);
+    sim_proto = 19; sim_build = 0x02;                           /* an earlier build */
     CHECK(run(NULL, NULL) == 0 && WRITTEN() && sim_reloads == 0 && sim_lists == 1);
 
 #ifdef FLASH_SIM_HIDCLASS

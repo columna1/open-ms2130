@@ -56,6 +56,7 @@
 #define BUILD_RELOAD 0x04        /* status page 4 d4: this firmware can do it */
 #define VID_ROM 0x534d           /* the mask ROM's own USB device, which a card with an invalid image starts as */
 #define PID_ROM 0x2130
+#define PID_ROM_S 0x0001         /* that of an MS2130S: 345f:0001 */
 #define CFG_LOW_LATENCY 0x01
 #define CFG_PILLARBOX 0x02
 #define CFG_FORCE_USB2 0x03 /* live = this boot's link mode (read-only); saved = next boot */
@@ -120,6 +121,10 @@ static const char *edid_src_name(uint8_t src);
 
 static char dev_serial[64]; /* iSerial of the opened stick: how `restart --reload` knows it again */
 static uint16_t dev_pid;    /* its product ID: which board to name when it comes back as the ROM loader */
+
+static int is_rom_of_dev(uint16_t v, uint16_t p) {
+    return dev_pid == PID_MS2130S ? v == VID && p == PID_ROM_S : v == VID_ROM && p == PID_ROM;
+}
 
 static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static uint32_t le24(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16); }
@@ -491,7 +496,7 @@ static int scan_cards(const char *serial, int *roms) {
         if (h != INVALID_HANDLE_VALUE && HidD_GetAttributes(h, &a)) {
             wchar_t w[128];
             char sn[64] = "";
-            if (a.VendorID == VID_ROM && a.ProductID == PID_ROM) {
+            if (is_rom_of_dev(a.VendorID, a.ProductID)) {
                 (*roms)++;
             } else if (a.VendorID == VID && a.ProductID == dev_pid && is_if4(d->DevicePath)
                        && (a.ProductID != PID_MS2131
@@ -655,7 +660,7 @@ static int scan_cards(const char *serial, int *roms) {
         libusb_device_handle *h;
         char sn[64] = "", mf[32] = "";
         if (libusb_get_device_descriptor(list[i], &dd) != 0) continue;
-        if (dd.idVendor == VID_ROM && dd.idProduct == PID_ROM) {
+        if (is_rom_of_dev(dd.idVendor, dd.idProduct)) {
             (*roms)++;
             continue;
         }
@@ -964,6 +969,7 @@ static int read_status(status_t *s);
 #define RELOAD_STEP_MS 100
 #define RELOAD_LEAVE_STEPS 30   /* each up to CTRL_TIMEOUT_MS longer while the card is silent */
 #define RELOAD_BACK_STEPS 100   /* 10 s */
+#define RELOAD_READY_TRIES 20   /* 10 s */
 
 static int reload_cmd(void) {
     uint8_t cmd[8] = { OP_RELOAD, 1, 'L', 'D' }, resp[8], d[6];
@@ -986,8 +992,13 @@ static int reload_cmd(void) {
         fprintf(stderr, "Cannot locate the selected card before reload. Nothing was restarted.\n");
         return 3;
     }
-    if ((r = hid_xfer(cmd, resp, 1000)) < 0) return r;
-    if (resp[0] != OP_RELOAD || resp[1] != 1) return 1;
+    /* An MS2130S refuses with 5 until it has written its flash header back, about 5 s after a start */
+    for (i = 0; i < RELOAD_READY_TRIES; i++) {
+        if ((r = hid_xfer(cmd, resp, 1000)) < 0) return r;
+        if (resp[0] != OP_RELOAD || resp[1] != 1) return 1;
+        if (dev_pid != PID_MS2130S || resp[2] != 5) break;
+        sleep_ms(500);
+    }
     if (resp[2] != 0) {
         fprintf(stderr, "%s\n",
                 resp[2] == 3 ? "Refused: the flash holds no firmware image (no header). Nothing was restarted.\n"
@@ -995,11 +1006,15 @@ static int reload_cmd(void) {
                 : resp[2] == 4 ? "Refused: the image in the flash cannot be started this way (it lacks the code at\n"
                                  "0xF6E3 that a reload needs, like releases before this feature).\n"
                                  "Unplug and replug the card to start it."
+                : resp[2] == 5 && dev_pid == PID_MS2130S ?
+                                 "Refused: the firmware has not finished writing its flash header back after its\n"
+                                 "start. Nothing was restarted. Leave the card plugged in and try again."
                 : resp[2] == 5 ? "Refused: the chip is not in the state for a reload (0xFF10 is not 2).\n"
                                  "Unplug and replug the card."
                 : "Refused by the firmware. Unplug and replug the card to start a new image.");
         return 3;
     }
+    if (dev_pid == PID_MS2130S) sleep_ms(1000);     /* as in restart_cmd() */
     for (i = 0, r = 0; i < RELOAD_LEAVE_STEPS && !hid_gone(r); i++) {
         sleep_ms(RELOAD_STEP_MS);
         r = read_page(0, d);
@@ -1022,8 +1037,9 @@ static int reload_cmd(void) {
             fprintf(stderr, "The card came back as the ROM loader (%04x:%04x): its loader did not accept the image\n"
                             "in the flash (wrong checksum?). Write an image now with\n"
                             "  open-ms2130-flash -b %s IMAGE\n"
-                            "No replug is needed for that.\n", VID_ROM, PID_ROM,
-                    dev_pid == PID_MS2131 ? "ms2131" : "ms2130");
+                            "No replug is needed for that.\n",
+                    dev_pid == PID_MS2130S ? VID : VID_ROM, dev_pid == PID_MS2130S ? PID_ROM_S : PID_ROM,
+                    dev_pid == PID_MS2130S ? "ms2130s" : dev_pid == PID_MS2131 ? "ms2131" : "ms2130");
             return 3;
         }
         sleep_ms(RELOAD_STEP_MS);

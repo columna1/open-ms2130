@@ -56,6 +56,14 @@ int main(void) {
     }
     trial_dbg_state = TRIAL_WAIT; restart_request(1); CHECK(ticks(2) == 2);
     trial_dbg_state = TRIAL_FAILED; restart_request(1); CHECK(ticks(2) == 2);
+    /* A start of the image in flash: the same way out, but through the ROM and without a note */
+    memset(restart_note, 0, 4);
+    restart_reload(); CHECK(ticks(10) == 2 && restart_due == RESTART_DUE_ROM && !restart_note[3]);
+    CHECK(!ticks(50) && restart_init() == RESTART_COLD);
+    flash_update_state = FLASH_UPDATE_ACTIVE; restart_reload(); CHECK(!ticks(50));
+    flash_update_state = FLASH_UPDATE_DONE; CHECK(!ticks(50));
+    restart_reload(); restart_request(1); CHECK(ticks(10) == 2 && restart_due == RESTART_DUE_RAM);
+    restart_request(1); restart_reload(); CHECK(ticks(10) == 2 && restart_due == RESTART_DUE_ROM);
     puts("Restart on request: timing, updates and the note for the next start passed");
     return 0;
 }

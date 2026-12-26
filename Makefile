@@ -29,7 +29,7 @@ ifeq ($(BOARD),ms2131)
 SRCS += src/hdmitx.c src/codec.c
 endif
 ifeq ($(BOARD),ms2130s)
-# Its own video driver instead of these. Its ROM loader is another one, so no restart through it
+# Its own video driver instead of these. It enters its ROM loader with a reset (src/restart.c), so no reload.c
 SRCS := $(filter-out src/video.c src/video_clock.c src/video_timing.c src/genlock.c,$(SRCS)) src/video_s.c src/flash_update.c src/restart.c
 else
 # Restart through the mask ROM's flash loader (src/reload.h), on both boards: two short pieces of code at
@@ -72,7 +72,7 @@ OUTLINE_KEEP = aclk_t0_isr evt_waiting evt_next video_genlock_poll gl_time gl_av
             reload_switch reload_go reload_catch
 ifeq ($(BOARD),ms2130s)
 # Every pass or every byte; wd_restart and restart_go move the stack, so they can't call anything
-OUTLINE_KEEP += wd_restart restart_go hdmirx_s_watch audio_stall_poll uvc_stall_poll flash_trial_poll \
+OUTLINE_KEEP += wd_restart restart_go restart_go_rom hdmirx_s_watch audio_stall_poll uvc_stall_poll flash_trial_poll \
             spi_queue_wait spi_flash_read_page_fast spi_flash_write_page_fast dwc3_mem_read_page dwc3_mem_write_page
 endif
 RELS = $(patsubst src/%.c,$(B)/%.rel,$(SRCS))

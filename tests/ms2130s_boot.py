@@ -67,7 +67,7 @@ def run_simulator(build, cmds, poll):
     return out.decode()
 
 
-def simulate(build, ss, dead_flash=False, hang=False, restart=False):
+def simulate(build, ss, dead_flash=False, hang=False, restart=False, reload=False):
     symbols = (build / "open_ms2130.map").read_text()
     poll = int(re.search(r"C:\s+([\dA-Fa-f]+)\s+_usb_hid_poll\b", symbols)[1], 16)
     cleared = int(re.search(r"D:\s+([\dA-Fa-f]+)\s+_trial_dbg_cleared\b", symbols)[1], 16)
@@ -188,6 +188,36 @@ def simulate(build, ss, dead_flash=False, hang=False, restart=False):
         assert rows[trial][-1][0] == 0 and rows[0x1fc0][-1][:3] == bytes([0xa5, 0x5a, 0]) and rows[0x1fe4][-1][0] == 0
         assert rows[0x3c08][-1][:4] == bytes.fromhex("5f 34 32 21"), rows[0x3c08][-1].hex()   # USB ID
         print("A simulated restart on request connected again")
+        return
+
+    if reload:
+        # HID A4: into the ROM with a reset. Here the "ROM" starts the same program again
+        why, trial, clear = (int(re.search(rf"D:\s+([\dA-Fa-f]+)\s+_{s}\b", symbols)[1], 16)
+                                   for s in ("restart_dbg_why", "trial_dbg_state", "trial_dbg_cleared"))
+        ask, answer = "a4 01 4c 44", "a1 01 01 03 04 00 09 00"
+        cmds.extend(['set mem sfr 0xfa 1', 'break sfr w 0xfe',
+                     'commands 7 expression xram[0x6008]=sfr[0xfa]+2;expression xram[0x6009]=xram[0x6009]+1;pc 0;run'])
+        cmds.extend(['run'] * 150)
+        header = ['fill xram 0x6100 0x61ff 0x5a', put(0x6104, [0x3c, 0xc3]), put(0x6000, [0])]
+        cmds.extend([put(trial, [1])] + header)
+        report(ask)             # the header is not written back yet: refused
+        control(answer)
+        cmds.extend([put(trial, [5])] + header)
+        report(ask)
+        control(answer)
+        cmds.extend(header + [put(0x6113, [0, 0]), put(0x4704, [0, 0, 0, 0x80])])
+        for n in range(1, 4):
+            cmds.extend([put(0x470c, struct.pack("<I", (1 << 22) | (n * 900) << 3 | (4 if ss else 0)))] + ['run'] * 20)
+        cmds.extend(['dx 0x6008 0x600f', f'dx {why:#x} {why + 7:#x}', f'dx {clear:#x} {clear + 7:#x}'])
+        out = run_simulator(build, cmds, poll)
+        rows = {}
+        for addr, hexdata in re.findall(r"^0x(....) ((?:[0-9a-f]{2} ){8})", out, re.M):
+            rows.setdefault(int(addr, 16), []).append(bytes.fromhex(hexdata))
+        answers = [r[1:4] for r in rows[0x3c00] if r[1] == 0xa4]
+        assert answers[0] == bytes([0xa4, 1, 5]) and answers[-1] == bytes([0xa4, 1, 0]), answers
+        assert rows[0x6008][-1][:2] == bytes([2, 1]), rows[0x6008][-1].hex()    # FA was 0, one reset
+        assert rows[why][-1][0] == 0 and rows[clear][-1][0] == 1    # a cold start with its own trial boot
+        print("A simulated reload went through the ROM's reset")
         return
 
     report("b5 d1 48")
@@ -362,5 +392,5 @@ STOCK = {
 if __name__ == "__main__":
     build = Path(sys.argv[1] if len(sys.argv) > 1 else 'build-ms2130s')
     with ProcessPoolExecutor() as pool:  # searching the simulators' output takes most of the time
-        for run in [pool.submit(simulate, build, *args) for args in ((False,), (True,), (True, True), (True, False, True), (True, False, False, True), (False, False, False, True))]:
+        for run in [pool.submit(simulate, build, *args) for args in ((False,), (True,), (True, True), (True, False, True), (True, False, False, True), (False, False, False, True), (True, False, False, False, True))]:
             run.result()

@@ -30,6 +30,11 @@ __sfr  __at(0xC7) SPI_CTRL2;
 __sfr  __at(0xC8) SPICON;   /* Bit 7 (0xCF) = SPIF (write 1 to clear) */
 __sbit __at(0xCF) SPIF;
 __sfr  __at(0xC9) SPIDAT;   /* Hardware SPI shift/FIFO data register */
+#ifdef BOARD_MS2130S
+/* Found on one MS2130S (docs/MS2130S.md). They read 01 and 00 while the firmware runs. */
+__sfr  __at(0xFA) BOOT_FROM_RAM; /* bit 0: a reset starts 1 = the program in code RAM, 0 = the mask ROM */
+__sfr  __at(0xFE) CPU_RESET;     /* 1 = reset the 8051; SRAM and the peripherals keep their state */
+#endif
 __sfr  __at(0xCA) SPICFG;   /* Bits 7:6 = 4-byte burst mode (0 = 1-byte mode) */
 
 /* Synopsys DWC3 Register Bridge SFRs */

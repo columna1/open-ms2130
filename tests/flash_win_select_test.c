@@ -223,7 +223,9 @@ HDEVINFO SetupDiGetClassDevsW(const GUID *guid, const WCHAR *enumerator, HANDLE 
             if (rc_half_kind == 2) rc->serial = NULL;
         } else if (rc_back == BACK_NEVER) rc->absent = 1;
         else if (rc_back == BACK_ROM) {
-            rc->path = P_ROM; rc->vid = 0x534D; rc->pid = 0x2130;
+            rc->path = P_ROM;
+            rc->vid = rc->pid == 0x2132 ? 0x345F : 0x534D;
+            rc->pid = rc->pid == 0x2132 ? 0x0001 : 0x2130;
             rc->serial = NULL; rc->report_id = 0;
         }
         if (rc_relist_breaks) enum_fails_at = 0;
@@ -643,14 +645,18 @@ int main(void) {
         rc_pid = n ? 0x2131 : 0x2130;
         restart_tests();
     }
-    /* an MS2130S that answers like a card with the command: nothing is sent */
-    rc_pid = 0x2131;
-    add_reload_card(L"20250001");
-    rc->path = L"\\\\?\\hid#vid_345f&pid_2132&mi_04#7&7081929a&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
-    rc->pid = 0x2132;
-    CHECK(try_open(NULL) == 0 && card.s);
-    CHECK(KEPT(try_start_for(0x2132, 1)) && rc_reloads == 0 && rc_ios == 0);
-    done();
+    /* an MS2130S: any image for it, without the catch, and its ROM loader has its own ID */
+    for (int n = 0; n < 2; n++) {
+        rc_pid = 0x2131;
+        add_reload_card(L"20250001");
+        rc->path = L"\\\\?\\hid#vid_345f&pid_2132&mi_04#7&7081929a&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        rc->pid = 0x2132;
+        if (n) rc_back = BACK_ROM;
+        CHECK(try_open(NULL) == 0 && card.s);
+        if (n) CHECK(NOT_BACK(try_start_for(0x2132, 0), "-b ms2130s"));
+        else CHECK(RESTARTED(try_start_for(0x2132, 0), 3));
+        done();
+    }
 
     if (!freopen("/dev/null", "w", stderr) || !freopen("/dev/null", "w", stdout)) return 1;
     remove(tmp_out);

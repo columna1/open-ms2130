@@ -15,7 +15,7 @@
  * serves the card, so no libusb, no Zadig and no driver change. That driver only passes feature
  * reports on, no vendor requests, so the Windows build uses the HID protocol for every card.
  *
- * An MS2130 or MS2131 that runs open-ms2130 with the reload command (HID 0xA4, src/reload.h)
+ * A card that runs open-ms2130 with the reload command (HID 0xA4, src/reload.h, src/restart.h)
  * starts the new image without a replug: see start_image().
  */
 #if defined(_WIN32) && !defined(_WIN32_WINNT)
@@ -49,6 +49,12 @@
 #define VID         0x345F
 #define VID_ROM     0x534D      /* the mask ROM's own USB device, 534d:2130 */
 #define PID_ROM     0x2130
+#define PID_ROM_S   0x0001      /* that of an MS2130S: 345f:0001 */
+
+/* Is this the ROM loader of a card with that product ID? */
+static int is_rom_of(uint16_t pid, uint16_t v, uint16_t p) {
+    return pid == 0x2132 ? v == VID && p == PID_ROM_S : v == VID_ROM && p == PID_ROM;
+}
 #define HEADER_LEN  0x30u
 #define PAGE        256u
 #define FLASH_LEN   0x10000u    /* MS2130 / MS2131: the image and the MS2131's serial number */
@@ -364,7 +370,7 @@ static int scan_cards(uint16_t pid, int *roms) {
         if (h == INVALID_HANDLE_VALUE) continue;
         if (!HidD_GetAttributes(h, &a)) {
             /* not answering */
-        } else if (a.VendorID == VID_ROM && a.ProductID == PID_ROM) {
+        } else if (is_rom_of(pid, a.VendorID, a.ProductID)) {
             ++*roms;
         } else if (a.VendorID == VID && a.ProductID == pid) {
             /* The string comes from the card itself, so a card that has one and is not ready
@@ -636,7 +642,7 @@ static int scan_cards(uint16_t pid, int *roms) {
         libusb_device_handle *h;
         char sn[64] = "";
         if (libusb_get_device_descriptor(list[i], &dd)) continue;
-        if (dd.idVendor == VID_ROM && dd.idProduct == PID_ROM) { ++*roms; continue; }
+        if (is_rom_of(pid, dd.idVendor, dd.idProduct)) { ++*roms; continue; }
         if (dd.idVendor != VID || dd.idProduct != pid || libusb_open(list[i], &h)) continue;
         if (dd.iSerialNumber) libusb_get_string_descriptor_ascii(h, dd.iSerialNumber, (unsigned char *)sn, sizeof sn);
         libusb_close(h);
@@ -900,7 +906,7 @@ static int keep_serial(struct image *m, int fast) {
     return 0;
 }
 
-/* --- starting the new image without a replug (MS2130, MS2131) --- */
+/* --- starting the new image without a replug --- */
 
 #define CATCH_ADDR   0xF6E3u    /* CODE address of the hand-over catch, src/reload_catch.c */
 #define STEP_MS      100
@@ -910,7 +916,8 @@ static int keep_serial(struct image *m, int fast) {
 static const uint8_t catch_code[8] = { 0x90, 0xFF, 0xFF, 0x74, 0x01, 0xF0, 0x80, 0xFE };
 
 /* The reload ends in a card that hangs until a replug when the image it loads has other bytes
- * here, like the image of an older release. */
+ * here, like the image of an older release. An MS2130S enters its ROM by a reset instead, which works
+ * with any image. */
 static int image_has_catch(const struct image *m) {
     unsigned n = image_len(m->d, m->len, m->s);
     return !m->s && n >= HEADER_LEN + CATCH_ADDR + sizeof catch_code + 4u
@@ -922,8 +929,7 @@ static int image_has_catch(const struct image *m) {
  * which loads the new image as a replug does. It is the OLD firmware that does this, so it must
  * be open-ms2130 (it has the fast protocol; where that can't be asked, HID_ONLY, its manufacturer
  * string says so) and have the command (status protocol >= 19 and page 4 d4 bit 2), and the NEW
- * image must have the catch. Only for the two boards whose builds have it, MS2130 and MS2131,
- * and only when the card says it is the board the image is for: not with a -b that corrects
+ * image must have the catch (not on an MS2130S). Only when the card says it is the board the image is for: not with a -b that corrects
  * the card. Returns 0 = the new firmware runs, 1 = not possible here, nothing was done (the
  * caller prints the replug line), -1 = tried and the card is not back as firmware (message
  * printed).
@@ -938,7 +944,9 @@ static int start_image(const struct image *m, uint16_t pid) {
     uint8_t v[8];
     int same_before, same, roms_before, roms, left = !LEFT_BY_LISTING, r = 0;
 
-    if ((pid != 0x2130 && pid != 0x2131) || !card.board || card.board->pid != pid || !image_has_catch(m)
+    const int s = pid == 0x2132;
+
+    if (!card.board || card.board->pid != pid || (!s && !image_has_catch(m))
         || !(HID_ONLY ? card_open_fw : fast_state() >= 0)) return 1;
     if (hid_set((uint8_t[8]){ 0xA1, 4 }, TIMEOUT) || hid_get(v) || v[0] != 0xA1 || v[1] != 4 || v[2] < 19 || !(v[6] & 0x04))
         return 1;
@@ -946,6 +954,9 @@ static int start_image(const struct image *m, uint16_t pid) {
     if (!same_before) same_before = 1;
     if (hid_set((uint8_t[8]){ 0xA4, 1, 'L', 'D' }, TIMEOUT) || hid_get(v) || v[0] != 0xA4 || v[1] != 1 || v[2] != 0)
         return 1;
+    /* An MS2130S ends its streams first and leaves up to 0.8 s later. Don't ask before that: over USB 3.0
+     * a PC with a request in progress takes 5 s to notice that the card has gone */
+    if (s) pause_ms(1000);
     /* It leaves once it has answered: silent while the loader reads the flash, then off USB */
     for (int i = 0; i < LEAVE_STEPS && !card_gone(r); i++) {
         pause_ms(STEP_MS);
@@ -961,8 +972,9 @@ static int start_image(const struct image *m, uint16_t pid) {
             if (same < same_before) left = 1;
             else if (left) return 0;
             if (roms > roms_before) {
-                printf("The card came back as the ROM loader (534d:2130): its loader did not accept the image.\n"
-                       "Run this again with -b %s. No replug is needed for that.\n", pid == 0x2131 ? "ms2131" : "ms2130");
+                printf("The card came back as the ROM loader (%s): its loader did not accept the image.\n"
+                       "Run this again with -b %s. No replug is needed for that.\n", s ? "345f:0001" : "534d:2130",
+                       s ? "ms2130s" : pid == 0x2131 ? "ms2131" : "ms2130");
                 return -1;
             }
         }
@@ -985,9 +997,9 @@ static void usage(void) {
          "  -b BOARD   ms2130, ms2131 or ms2130s: what the card really is. Needed for a card in\n"
          "             the ROM loader, or one that got the firmware of another board\n"
          "  -c         use the slow HID protocol even if the card has the fast one\n"
-         "  -n         do not start the new firmware: it starts at the next replug. Without -n an\n"
-         "             MS2130 or MS2131 that runs open-ms2130 with the reload command starts it\n"
-         "             right away; every other card needs the replug as before\n"
+         "  -n         do not start the new firmware: it starts at the next replug. Without -n a\n"
+         "             card that runs open-ms2130 with the reload command starts it right away;\n"
+         "             every other card needs the replug as before\n"
          "The image must be for the same board as the card, otherwise nothing is written.\n"
          "Works with open-ms2130, the stock firmware and the ROM loaders (345f:0001, 534d:2130).");
     if (HID_ONLY)

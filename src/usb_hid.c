@@ -241,11 +241,7 @@ static __xdata uint8_t setup_pkt[8];
  * 19: HID_OP_RELOAD; page 4 d4 b2 = this build can restart through the ROM's flash loader (hosts test the bit) */
 #define HID_STATUS_PROTO_VER    19u
 #define HID_STATUS_NUM_PAGES    18u
-#ifdef BOARD_MS2130S
-#define HID_BUILD_RELOAD        0x00u  /* its ROM loader is another one */
-#else
 #define HID_BUILD_RELOAD        0x04u  /* page 4 d4 b2 */
-#endif
 
 /*
  * HID_OP_CONFIG keys. 0x01..0x7F act on the live setting (RAM only); key | 0x80 is the saved
@@ -683,11 +679,12 @@ static void hid_handle_edid(void) {
  * card is still reachable over USB.
  */
 #define RELOAD_OK            0u
-#define RELOAD_ERR_BOARD     1u /* not in this build: a build without reload.c (MS2130S) */
+#define RELOAD_ERR_BOARD     1u /* not in this build (earlier MS2130S builds) */
 #define RELOAD_ERR_KEY       2u /* not 'L' 'D', or go is not 0 or 1 */
 #define RELOAD_ERR_NO_IMAGE  3u /* the flash does not start with an image header */
 #define RELOAD_ERR_NO_CATCH  4u /* the image in the flash has no hand-over catch */
-#define RELOAD_ERR_STATE     5u /* 0xFF10 is not 2: the chip would not switch to its ROM (see ROADMAP.md) */
+#define RELOAD_ERR_STATE     5u /* 0xFF10 is not 2: the chip would not switch to its ROM (see ROADMAP.md).
+                                * MS2130S: the firmware is still writing its header back after a start */
 
 #define FLASH_HEADER_LEN 0x30u
 #define REG_ROM_SWITCH_OK 0xFF10u
@@ -714,6 +711,16 @@ static uint8_t reload_check(void) {
     }
     return RELOAD_OK;
 }
+#else
+/* The ROM checks the rest. No image needs special code here: the ROM is entered by a reset (restart.c).
+ * In the first seconds of a run the header is still cleared (trial boot): not now, but soon. */
+static uint8_t reload_check(void) {
+    if (trial_dbg_state >= TRIAL_WAIT && trial_dbg_state <= TRIAL_WRITE) return RELOAD_ERR_STATE;
+    flash_write_len = 0u; /* flash_page_buf is used here */
+    spi_flash_read(0uL, flash_page_buf, 2u);
+    if (spi_flash_error || flash_page_buf[0] != 0x3Cu || flash_page_buf[1] != 0xC3u) return RELOAD_ERR_NO_IMAGE;
+    return RELOAD_OK;
+}
 #endif
 
 /* The host has taken an answer (GET_REPORT): a reload that was agreed to may run */
@@ -726,12 +733,8 @@ static void hid_handle_reload(void) {
     hid_resp_buf[0] = HID_OP_RELOAD;
     hid_resp_buf[1] = hid_cmd[1];
     if (hid_cmd[1] <= 1u && hid_cmd[2] == 'L' && hid_cmd[3] == 'D') {
-#ifdef BOARD_MS2130S
-        r = RELOAD_ERR_BOARD;
-#else
         r = reload_check();
         if (r == RELOAD_OK && hid_cmd[1]) reload_state = RELOAD_ARMED;
-#endif
     }
     hid_resp_buf[2] = r;
 }
@@ -1668,9 +1671,15 @@ void usb_hid_poll(void) {
         }
         handle_dwc3_event(evq_ev);
     }
-    /* "restart", between two requests, so that none is cut off */
+    /* HID_OP_RELOAD: the host has read the answer. The streams end first (restart_tick) */
+    if (reload_state == RELOAD_ANSWERED) {
+        reload_state = RELOAD_IDLE;
+        restart_reload();
+    }
+    /* "restart" or a reload, between two requests, so that none is cut off */
     if (restart_due && ep0_state == EP0_SETUP) {
         dwc3_stop();
+        if (restart_due == RESTART_DUE_ROM) restart_go_rom();
         restart_go();
     }
     in_usb_poll = 0u;
