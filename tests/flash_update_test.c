@@ -94,7 +94,8 @@ static uint8_t code[0x1000];        /* the running program */
 #define CODE_BYTE(a) (*code_at(a))
 static const uint8_t *code_at(unsigned a) { CHECK(a < 0x1000 - 0x30); return &code[a]; }
 
-void usb_hid_drain_long(void) {}   /* no USB here */
+static unsigned drains;
+void usb_hid_drain_long(void) { drains++; }
 #include "../src/spi_flash.c"
 #include "../src/flash_update.c"
 #include "../src/settings.c"
@@ -280,6 +281,13 @@ static void test_settings(void) {
 }
 
 int main(void) {
+    /* The wait for an erase has to let USB events through all the time */
+    drains = 0;
+    spi_flash_sector_erase(0x21000uL);
+    CHECK(!busy && !spi_flash_error && drains >= 50);
+    memset(erases, 0, sizeof erases);
+    writes = 0;
+
     unsigned h = 0, c = 0;
     memset(image, 0xFF, sizeof image);
     for (unsigned i = 0; i < IMAGE_LEN - 4; i++) image[i] = (uint8_t)(i * 7 + (i >> 8));

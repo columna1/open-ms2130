@@ -94,6 +94,7 @@ static void spi_wait_busy(void) {
     static __xdata uint32_t polls;
     uint8_t st, silent = 0u;
     for (polls = 0uL; polls < SPI_BUSY_POLLS; polls++) {
+        usb_hid_drain_long();   /* an erase takes far longer than a video stream's events can wait */
         spi_begin(SPI_CMD_READ_SR);
         st = spi_xfer(0xFF);
         SPI_CS = 1;
