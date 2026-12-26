@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Run the linked MS2130S firmware in uCsim with synthetic DWC3 events."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 import re
 import struct
@@ -67,7 +67,7 @@ def run_simulator(build, cmds, poll):
     return out.decode()
 
 
-def simulate(build, ss, dead_flash=False, hang=False):
+def simulate(build, ss, dead_flash=False, hang=False, restart=False):
     symbols = (build / "open_ms2130.map").read_text()
     poll = int(re.search(r"C:\s+([\dA-Fa-f]+)\s+_usb_hid_poll\b", symbols)[1], 16)
     cleared = int(re.search(r"D:\s+([\dA-Fa-f]+)\s+_trial_dbg_cleared\b", symbols)[1], 16)
@@ -102,15 +102,16 @@ def simulate(build, ss, dead_flash=False, hang=False):
             f'set mem xram 0x470c {4 if ss else 0}']
     if hang:
         # Run on until the watchdog is armed, then loop forever at FFF0 shortly before it is due
-        ticks = int(re.search(r"D:\s+([\dA-Fa-f]+)\s+_wd_ticks\b", symbols)[1], 16)
+        ticks, why = (int(re.search(rf"D:\s+([\dA-Fa-f]+)\s+_{s}\b", symbols)[1], 16) for s in ("wd_ticks", "restart_dbg_why"))
         cmds.extend(['run'] * 6 + [put(ticks, [0xf0, 0x21]), 'set mem rom 0xfff0 0x80 0xfe', 'pc 0xfff0',
-                                  'run', 'dx 0x1fc0 0x1fd7'])
+                                  'run', 'dx 0x1fc0 0x1fd7', f'dx {why:#x} {why + 7:#x}'])
         out = run_simulator(build, cmds, poll)
         rows = {int(a, 16): bytes.fromhex(h) for a, h in
                 re.findall(r"^0x(....) ((?:[0-9a-f]{2} ){8})", out, re.M)}
         record = rows[0x1fc0] + rows[0x1fc8]
         assert record[:3] == bytes([0xa5, 0x5a, 1]), record.hex()
         assert record[8:10] == bytes([0xff, 0xf0]), record.hex()  # PC of the loop
+        assert rows[why][0] == 0x80
         print("A simulated hang restarted the firmware and left its address")
         return
     pos = 0
@@ -157,6 +158,37 @@ def simulate(build, ss, dead_flash=False, hang=False):
 
     def report(payload):
         control("21 09 01 03 04 00 09 00", bytes.fromhex("01 " + payload).ljust(9, b"\0"))
+
+    if restart:
+        # "open-ms2130-ctl restart" writes FFFF = 1. The flash header is valid by now
+        core, why, trial = (int(re.search(rf"[CD]:\s+([\dA-Fa-f]+)\s+_{s}\b", symbols)[1], 16)
+                            for s in ("dwc3_core_init", "restart_dbg_why", "trial_dbg_state"))
+        cmds.extend([f'break {core:#x}', 'commands 7 dx 0x5700 0x5707;run'])
+        cmds.extend(['run'] * 150)      # the waits in hdmirx_init() poll USB too: get to the main loop
+        report("b6 ff ff 01")
+        cmds.extend(['fill xram 0x6100 0x61ff 0x5a', put(0x6104, [0x3c, 0xc3]), 'fill xram 0x6200 0x62ff 0', put(0x6000, [0]),
+                     put(0x4704, [0, 0, 0, 0x80])])   # DCTL reads as running
+        for n in range(1, 4):   # the 10 Hz poll looks at the USB time in DSTS every 8th pass, then takes 8 more
+            cmds.extend([put(0x470c, struct.pack("<I", (1 << 22) | (n * 900) << 3 | (4 if ss else 0)))] + ['run'] * 20)
+        cmds.extend(['dx 0x6200 0x620f', f'dx {why:#x} {why + 7:#x}', f'dx {trial:#x} {trial + 7:#x}', 'dx 0x1fc0 0x1fc7',
+                     'dx 0x1fe4 0x1feb', 'dx 0xf060 0xf067'])
+        pos = 0                 # a new event buffer
+        events(0x101, 0x201)
+        control("80 06 00 01 00 00 12 00")
+        out = run_simulator(build, cmds, poll)
+        rows = {}
+        for addr, hexdata in re.findall(r"^0x(....) ((?:[0-9a-f]{2} ){8})", out, re.M):
+            rows.setdefault(int(addr, 16), []).append(bytes.fromhex(hexdata))
+        assert rows[why][-1][0] == 1, "did not restart"
+        # The controller was stopped and reset before its new set-up
+        assert rows[0x5700][-1][4:] == bytes.fromhex("00 00 00 40"), rows[0x5700][-1].hex()
+        # The header was read and left alone, with nothing to put back; not a watchdog restart
+        sent = rows[0x6200][-1] + rows[0x6208][-1]
+        assert sent[:4] == bytes([3, 0, 0, 0]) and 6 not in sent, sent.hex()
+        assert rows[trial][-1][0] == 0 and rows[0x1fc0][-1][:3] == bytes([0xa5, 0x5a, 0]) and rows[0x1fe4][-1][0] == 0
+        assert rows[0x3c08][-1][:4] == bytes.fromhex("5f 34 32 21"), rows[0x3c08][-1].hex()   # USB ID
+        print("A simulated restart on request connected again")
+        return
 
     report("b5 d1 48")
     control("a1 01 01 03 04 00 09 00")
@@ -329,6 +361,6 @@ STOCK = {
 
 if __name__ == "__main__":
     build = Path(sys.argv[1] if len(sys.argv) > 1 else 'build-ms2130s')
-    with ThreadPoolExecutor() as pool:  # each run waits for its own simulator process
-        for run in [pool.submit(simulate, build, *args) for args in ((False,), (True,), (True, True), (True, False, True))]:
+    with ProcessPoolExecutor() as pool:  # searching the simulators' output takes most of the time
+        for run in [pool.submit(simulate, build, *args) for args in ((False,), (True,), (True, True), (True, False, True), (True, False, False, True), (False, False, False, True))]:
             run.result()

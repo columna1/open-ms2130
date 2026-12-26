@@ -44,6 +44,7 @@
 /* DWC3 DCTL / DSTS / Event Buffer constants */
 #define DWC3_DCTL_CSFTRST           (1uL << 30)
 #define DWC3_DCTL_RUN_STOP          (1uL << 31)
+#define DWC3_DSTS_DEVCTRLHLT        (1uL << 22)
 #define DWC3_DSTS_SUPERSPEED        4u
 
 #define DWC3_DEVT_USBRST            1u
@@ -164,6 +165,11 @@ void     dwc3_mem_write_page(uint16_t addr, const __xdata uint8_t *src);
 #endif
 void     dwc3_set_address(uint8_t addr);
 void     dwc3_core_init(void);
+#ifdef BOARD_MS2130S
+void     dwc3_stop(void);
+void     dwc3_disconnect(void); /* leave the bus before a new start; takes 200 ms */
+extern __xdata uint8_t usb_dbg_halted; /* after a restart: 1 = the controller stopped by itself, 0 = reset */
+#endif
 
 extern __xdata uint8_t dwc3_forced_hs; /* High-Speed forced at boot */
 

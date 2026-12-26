@@ -121,19 +121,34 @@ static int bootable(void) { return flash[0] == 0x3C && flash[1] == 0xC3; }
 static void test_trial(void) {
     static const struct { int fault; unsigned at; } bad[] = { {DEAD, 0}, {DEAD, 1}, {FF, 0}, {FF, 1}, {STUCK, 0} };
     reset(); memcpy(flash, image, IMAGE_LEN); trial_dbg_cleared = 0;
-    flash_trial_clear_header();
+    flash_trial_clear_header(0);
     CHECK(trial_dbg_cleared && !flash[0] && !flash[1] && writes == 1);
     CHECK(!memcmp(flash + 2, image + 2, IMAGE_LEN - 2));
     for (unsigned i = 0; i < sizeof bad / sizeof *bad; i++) {
         reset(); memcpy(flash, image, IMAGE_LEN); trial_dbg_cleared = 0;
         fault = bad[i].fault; fail_at = bad[i].at;
-        flash_trial_clear_header();          /* must return */
+        flash_trial_clear_header(0);          /* must return */
         CHECK(trial_dbg_cleared == (bad[i].fault == STUCK));
         CHECK(xfers < 3000000);
     }
     reset(); memset(flash, 0, 16); trial_dbg_cleared = 0;
-    flash_trial_clear_header();              /* never saw a magic: claim and write nothing */
+    flash_trial_clear_header(0);              /* never saw a magic: claim and write nothing */
     CHECK(!trial_dbg_cleared && !writes);
+}
+
+/* A restart without a power cycle: the program in RAM may not be the image in flash any more */
+static void test_trial_restart(void) {
+    reset(); memcpy(flash, image, IMAGE_LEN); trial_dbg_cleared = 0; trial_dbg_state = TRIAL_OFF;
+    flash_trial_clear_header(1);
+    CHECK(!writes && flash[0] == 0x3C && flash[1] == 0xC3 && trial_dbg_state == TRIAL_OFF);
+    flash_trial_clear_header(0);             /* power-up, then a restart before the 3 s are over */
+    CHECK(trial_dbg_state == TRIAL_WAIT && writes == 1);
+    trial_dbg_state = TRIAL_OFF;
+    flash_trial_clear_header(1);
+    CHECK(trial_dbg_state == TRIAL_WAIT && writes == 1);   /* goes on waiting to put it back */
+    memset(flash, 0xFF, 16); trial_dbg_state = TRIAL_OFF;  /* no image: nothing to put back */
+    flash_trial_clear_header(1);
+    CHECK(trial_dbg_state == TRIAL_OFF && writes == 1);
 }
 
 /* A valid magic always stands on a whole image, whenever the power goes */
@@ -150,7 +165,7 @@ static int steps(int n) {
 static void boot(void) {
     reset(); memcpy(flash, image, IMAGE_LEN); flash_update_abort();
     trial_dbg_cleared = 0; trial_dbg_state = TRIAL_OFF; trial_ticks = 0; spi_erasing = 0;
-    flash_trial_clear_header();
+    flash_trial_clear_header(0);
     CHECK(trial_dbg_state == TRIAL_WAIT && !bootable());
 }
 static void configured(void) { for (int i = 0; i < 30; i++) flash_trial_tick(1); CHECK(trial_dbg_state == TRIAL_CHECK); }
@@ -296,7 +311,7 @@ int main(void) {
     for (unsigned i = 0x30; i < IMAGE_LEN - 4; i++) c += image[i];
     image[0x18030] = h >> 8; image[0x18031] = h; image[0x18032] = c >> 8; image[0x18033] = c;
     memcpy(code, image + 0x30, sizeof code);
-    test_trial();
+    test_trial(); test_trial_restart();
     test_restore();
     for (fast = 0; fast < 2; fast++) {
         test_update();

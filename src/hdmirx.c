@@ -9,6 +9,7 @@
 #include "dwc3.h"
 #ifdef BOARD_MS2130S
 #include "flash_update.h"
+#include "restart.h"
 #endif
 #ifdef BOARD_MS2131
 #include "hdmitx.h"
@@ -154,7 +155,7 @@ __xdata uint8_t hdmi_dbg_hpd_level;   /* HPD as driven now (1 = high) */
 __xdata uint8_t hdmi_dbg_hpd_idle;    /* polls since the last UVC/UAC stream (on-stream policy) */
 __xdata uint8_t hdmi_dbg_hpd_raises;  /* policy-driven HPD rises since boot */
 
-static void hdmirx_set_hpd(uint8_t high) {
+void hdmirx_set_hpd(uint8_t high) {
     hdmi_dbg_hpd_level = high ? 1u : 0u;
     if (high) {
         XREG(0xF063) |= 0x08;
@@ -592,6 +593,7 @@ static void hdmirx_s_core_init(void) {
 
     dwc_hdmi_write32(0xE2E0u, 0x0018001AuL); /* PHY I2C timing for the 24 MHz reference */
     dwc_hdmi_write32(HDMI_PHY_I2C_CTRL, 0x00000052uL);
+    dwc_hdmi_write32(HDMI_ICLR, 0x70000000uL); /* a hang can leave a completion behind, and every read would be one late */
     delay_ms_approx(2u);
     dwc_phy_i2c_mod(0x0Du, 0x0002u, 0x0002u);
     dwc_phy_i2c_write(0x02u, 0x2260u);
@@ -1050,6 +1052,7 @@ void hdmirx_poll(void) {
     switch (hdmi_poll_step) {
     case 1u:
         flash_trial_tick(usb_hid_is_configured());
+        restart_tick();
         hdmirx_s_poll();
         break;
     case 2u:

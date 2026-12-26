@@ -3,6 +3,8 @@
 #include "spi_flash.h"
 #ifdef BOARD_MS2130S
 #include "flash_update.h"
+#include "restart.h"
+#include "dwc3.h"
 #endif
 #include "usb_hid.h"
 #include "video.h"
@@ -103,10 +105,15 @@ void main(void) {
 #ifdef BOARD_MS2130S
     /* Until USB has worked for a while, the next power-up enters the ROM loader (flash_update.c).
      * USB first, then video, audio and HDMI input. */
-    *(volatile __xdata uint8_t *)REG_AUD_PKT_CTRL = AUD_PKT_STOP;   /* still running after a watchdog restart */
+    *(volatile __xdata uint8_t *)REG_AUD_PKT_CTRL = AUD_PKT_STOP;   /* still running after a restart */
     *(volatile __xdata uint8_t *)REG_VID_PKT_CTRL = VID_PKT_STOP;
     spi_flash_init();
-    flash_trial_clear_header();
+    if (restart_init() != RESTART_COLD) {
+        /* As after a replug: the source sees the card go, and so does the host (200 ms) */
+        hdmirx_set_hpd(0u);
+        dwc3_disconnect();
+    }
+    flash_trial_clear_header(restart_dbg_why);
     settings_init();
     usb_hid_init();
     video_init();

@@ -8,6 +8,7 @@
 #include "audio.h"
 #ifdef BOARD_MS2130S
 #include "watchdog.h"
+#include "restart.h"
 #endif
 #include "hdmirx.h"
 #include "nosig.h"
@@ -810,6 +811,12 @@ static void hid_handle_set_report(void) {
             break;
 
         case HID_OP_WRITE_XDATA: /* Write XDATA: B6 hi lo val */
+#ifdef BOARD_MS2130S
+            if (addr16 == 0xFFFFu) {    /* the MS2130's 8051 reset, which this chip doesn't have */
+                restart_request(hid_cmd[3]);
+                break;
+            }
+#endif
             XREG(addr16) = hid_cmd[3];
             break;
 
@@ -1660,6 +1667,11 @@ void usb_hid_poll(void) {
             break;
         }
         handle_dwc3_event(evq_ev);
+    }
+    /* "restart", between two requests, so that none is cut off */
+    if (restart_due && ep0_state == EP0_SETUP) {
+        dwc3_stop();
+        restart_go();
     }
     in_usb_poll = 0u;
 }

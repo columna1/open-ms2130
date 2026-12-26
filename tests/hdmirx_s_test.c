@@ -361,6 +361,7 @@ static void test_edid(void) {
 
 static unsigned trial_calls;
 uint8_t usb_hid_is_configured(void) { return 1; }
+void restart_tick(void) { }
 void flash_trial_tick(uint8_t configured) { CHECK(configured == 1); trial_calls++; }
 
 int main(void) {

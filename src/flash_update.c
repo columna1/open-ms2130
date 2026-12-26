@@ -28,13 +28,17 @@ static __xdata uint8_t trial_ticks = 0u, trial_page;
  * USB. If USB never comes up, a replug finds no valid image and the ROM's USB loader (345f:0001)
  * takes over, without opening the case. Only write after reading the magic, and give up after two
  * failed writes: USB must come up even when the flash does not answer.
+ *
+ * After a restart (restart.c) a valid header stays: the program in RAM may no longer be the image
+ * in flash, and then it could not write the header back. Nor is it needed, the next power-up has
+ * its own trial. A header that this program had cleared before the restart is put back as usual.
  */
-void flash_trial_clear_header(void) {
-    uint8_t seen = 0u, failed = 0u;
+void flash_trial_clear_header(uint8_t restart) {
+    uint8_t seen = restart, failed = 0u;
     for (uint8_t n = 0; n < 8u; n++) {
         spi_flash_read(0uL, trial_buf, 2u);
         if (trial_buf[0] == MAGIC0 && trial_buf[1] == MAGIC1) {
-            if (failed == 2u) return;
+            if (restart || failed == 2u) return;
             seen = 1u;
             trial_buf[0] = 0u;
             trial_buf[1] = 0u;

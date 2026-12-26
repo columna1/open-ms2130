@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 /* MS2130S only: trial boot and HID firmware update (docs/MS2130S.md) */
-void flash_trial_clear_header(void);                /* before USB */
+void flash_trial_clear_header(uint8_t restart);     /* before USB. 0 at power-up */
 void flash_trial_tick(uint8_t configured);          /* ~10 Hz */
 void flash_trial_poll(void);                        /* main loop */
 #define TRIAL_OFF    0u /* header not cleared by this boot, or an update took over */

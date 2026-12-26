@@ -3,6 +3,9 @@
 #include "hw.h"
 #include "ms2130_regs.h"
 #include "settings.h"
+#ifdef BOARD_MS2130S
+#include "restart.h"
+#endif
 
 /* 1 = this boot connected High-Speed only (saved SETTING_FORCE_USB2), for USB 2.0 testing */
 __xdata uint8_t dwc3_forced_hs;
@@ -573,12 +576,38 @@ static void ms2130_dwc3_sram_init(void) {
 __xdata uint32_t usb_dbg_pipectl;   /* GUSB3PIPECTL after the core reset, before our change */
 #endif
 
+#ifdef BOARD_MS2130S
+__xdata uint8_t usb_dbg_halted;
+
+void dwc3_stop(void) {
+    dwc3_reg_write(DWC3_DCTL, dwc3_reg_read(DWC3_DCTL) & ~DWC3_DCTL_RUN_STOP);
+}
+
+/* What stock does at 0x3240 to connect anew: stop the controller, wait, set it up. It reports the
+ * halt only once its events are taken; the core reset is for the case that it never does. Over USB 3.0
+ * a host with a control transfer in progress still notices only after 5 s (docs/MS2130S.md). */
+void dwc3_disconnect(void) {
+    dwc3_stop();
+    usb_dbg_halted = 0u;
+    for (uint8_t n = 200u; n && !usb_dbg_halted; n--) {
+        dwc3_reg_write(DWC3_GEVNTCOUNT0, dwc3_reg_read(DWC3_GEVNTCOUNT0));
+        if (dwc3_reg_read(DWC3_DSTS) & DWC3_DSTS_DEVCTRLHLT) usb_dbg_halted = 1u;
+    }
+    dwc3_reg_write(DWC3_DCTL, (dwc3_reg_read(DWC3_DCTL) & ~DWC3_DCTL_RUN_STOP) | DWC3_DCTL_CSFTRST);
+    delay_ms(200u);
+}
+#endif
+
 void dwc3_core_init(void) {
     uint32_t r;
 
 #ifdef BOARD_MS2130S
+    /* The clock runs on through a requested restart, as in stock's reconnect. After a hang it is
+     * suspect too */
+    if (restart_dbg_why == RESTART_REQUEST) goto clock_runs;
 retry_reset:
     ms2130s_usb_clock_init();
+clock_runs:
     XREG(0xF73D) |= 3u; /* stock 0x5BDA, before the PHY writes */
 #else
     /* 1. Power up & lock USB3 250 MHz PLL1, enable USB3 clocks & PHY wrappers */

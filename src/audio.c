@@ -260,7 +260,7 @@ void wd_init(void) {
     wd_ticks[1] = 0u;
 }
 
-/* Jumped to from the interrupt: save the stack, then leave the interrupt to address 0 */
+/* Jumped to from the interrupt: save the stack, then leave the interrupt to address 0 (restart.c) */
 void wd_restart(void) __naked {
 #ifdef __SDCC
     __asm
@@ -282,11 +282,10 @@ void wd_restart(void) __naked {
         inc     dptr
         dec     r0
         djnz    r1,00001$
-        mov     sp,#7
-        clr     a
-        push    acc
-        push    acc
-        reti
+        mov     dptr,#(0x1FE4 + 3)  ; RESTART_WATCHDOG
+        mov     a,#0x80
+        movx    @dptr,a
+        ljmp    _restart_go
     __endasm;
 #endif
 }

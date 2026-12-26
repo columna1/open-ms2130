@@ -917,7 +917,7 @@ static int usb2_cmd(int argc, char **argv, int argi) {
     if ((r = config_op((uint8_t)(CFG_FORCE_USB2 | CFG_SAVED), set >= 0, (uint8_t)(set > 0), &sv)) != 0) return r;
     printf("this boot: %s\n", live ? "USB 2.0 High-Speed forced" : "USB 3.0 SuperSpeed capable");
     printf("saved    : %s\n", saved_name(sv, "on (force USB 2.0 High-Speed)", "off (SuperSpeed capable)"));
-    if (set >= 0 && set != live) printf("Replug the stick to apply.\n");
+    if (set >= 0 && set != live) printf("To apply: open-ms2130-ctl restart, or replug the stick.\n");
     return 0;
 }
 
@@ -935,7 +935,9 @@ static int restart_cmd(void) {
     int r;
     if ((r = read_page(0, d)) != 0) return r; /* also no reset after a reply that isn't ours */
     (void)hid_xfer(cmd, resp, 500); /* the card leaves USB: the answer never comes */
-    sleep_ms(500);
+    /* An MS2130S finishes the request first and leaves up to 0.8 s later. Ask only once: with a request
+     * in progress when it leaves, the PC takes 5 s to notice */
+    sleep_ms(1000);
     if ((r = read_page(0, d)) >= 0) {
         fprintf(stderr, "The card still answers: it did not restart\n");
         return 3;

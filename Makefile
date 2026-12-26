@@ -30,7 +30,7 @@ SRCS += src/hdmitx.c src/codec.c
 endif
 ifeq ($(BOARD),ms2130s)
 # Its own video driver instead of these. Its ROM loader is another one, so no restart through it
-SRCS := $(filter-out src/video.c src/video_clock.c src/video_timing.c src/genlock.c,$(SRCS)) src/video_s.c src/flash_update.c
+SRCS := $(filter-out src/video.c src/video_clock.c src/video_timing.c src/genlock.c,$(SRCS)) src/video_s.c src/flash_update.c src/restart.c
 else
 # Restart through the mask ROM's flash loader (src/reload.h), on both boards: two short pieces of code at
 # fixed addresses, which line up with the ROM's code. The image reaches up to the second one, so it is 0xF6EB
@@ -71,8 +71,8 @@ OUTLINE_KEEP = aclk_t0_isr evt_waiting evt_next video_genlock_poll gl_time gl_av
             hdmirx_get_pixclk_raw video_pkt_progress hdmitx_poll hdmitx_has_monitor \
             reload_switch reload_go reload_catch
 ifeq ($(BOARD),ms2130s)
-# Every pass or every byte; wd_restart moves the stack, so it can't call anything
-OUTLINE_KEEP += wd_restart hdmirx_s_watch audio_stall_poll uvc_stall_poll flash_trial_poll \
+# Every pass or every byte; wd_restart and restart_go move the stack, so they can't call anything
+OUTLINE_KEEP += wd_restart restart_go hdmirx_s_watch audio_stall_poll uvc_stall_poll flash_trial_poll \
             spi_queue_wait spi_flash_read_page_fast spi_flash_write_page_fast dwc3_mem_read_page dwc3_mem_write_page
 endif
 RELS = $(patsubst src/%.c,$(B)/%.rel,$(SRCS))
@@ -211,6 +211,7 @@ test: $(wildcard tests/*_test.c) tests/nosig_check.py tests/pack_fw_test.py tool
 	$(TEST_CC) tests/codec_test.c -o $(B)/codec_test
 	$(TEST_CC) tests/settings_test.c -o $(B)/settings_test
 	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S tests/flash_update_test.c -o $(B)/flash_update_test
+	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S tests/restart_test.c -o $(B)/restart_test
 	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S -Wno-int-to-pointer-cast -Wno-unknown-pragmas -fno-sanitize=alignment tests/hdmirx_s_test.c -o $(B)/hdmirx_s_test
 	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S -Wno-int-to-pointer-cast -Wno-unknown-pragmas tests/video_s_test.c -o $(B)/video_s_test
 	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S -Wno-int-to-pointer-cast -Wno-unknown-pragmas -fno-sanitize=alignment,shift tests/audio_s_test.c -o $(B)/audio_s_test
@@ -220,6 +221,7 @@ test: $(wildcard tests/*_test.c) tests/nosig_check.py tests/pack_fw_test.py tool
 	$(B)/codec_test
 	$(B)/settings_test
 	$(B)/flash_update_test
+	$(B)/restart_test
 	$(B)/hdmirx_s_test
 	$(B)/video_s_test
 	$(B)/audio_s_test
@@ -242,7 +244,7 @@ test: tests/usb_hid_test.c src/usb_hid.c $(B)/fw_version.h
 # Leave local research, backups and release artifacts alone.
 GENERATED = *.rel *.asm *.lst *.rst *.sym open_ms2130.ihx open_ms2130.lk open_ms2130.map \
             open_ms2130.mem open_ms2130.bin fw_version.h open-ms2130-ctl open-ms2130-ctl.exe \
-            ctl_win_test.exe hdmitx_test codec_test audio_clock_test flash_tool_test flash_update_test hdmirx_s_test video_s_test audio_s_test nosig_test nosig_s_test nosig_frames/* \
+            ctl_win_test.exe hdmitx_test codec_test audio_clock_test flash_tool_test flash_update_test restart_test hdmirx_s_test video_s_test audio_s_test nosig_test nosig_s_test nosig_frames/* \
             open-ms2130-flash open-ms2130-flash.exe settings_test audio_clock_test_ms2130 usb_hid_test usb_hid_test_ms2130 \
             flash_tool_hid_test flash_select_test flash_win_select_test ctl_test
 clean:
