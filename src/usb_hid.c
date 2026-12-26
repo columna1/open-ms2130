@@ -906,6 +906,26 @@ static void ep0_arm_setup(void) {
     }
 }
 
+#ifdef BOARD_MS2130S
+/*
+ * While video and sound stream over USB 3.0, a control transfer at the wrong moment made the controller miss
+ * audio packets (2 ms lost per gap, ~10 times a second at 1000 requests a second). It depends on the
+ * microframe in which the data stage starts: from microframe 0 of the 8 per audio packet there was no loss,
+ * from 3 or 4 it was 40 to 60 gaps a second. So wait for microframe 0, 1 ms at most.
+ */
+__xdata uint8_t usb_dbg_ep0_late;    /* data stages started without their microframe */
+
+static void ep0_wait_slot(void) {
+    static __xdata uint8_t n;
+    if (!usb_is_ss || !audio_is_streaming() || !uvc_is_streaming()) return;
+    for (n = 60u; n; n--)
+        if (((uint8_t)dwc3_uframe() & 7u) == 0u) return;
+    usb_dbg_ep0_late++;
+}
+#else
+#define ep0_wait_slot()
+#endif
+
 /*
  * EP0 IN data stage: bytes go into DWC3 DMA RAM in 4-byte LE words, the first 1 KB to
  * DWC3_DMA_EP0_DATA, the rest (UVC config descriptors) to DWC3_DMA_EP0_DATA2 (chained TRB).
@@ -957,6 +977,7 @@ static void ep0_end(void) {
     if (len > DWC3_DMA_EP0_MAXLEN) {
         dwc3_ep0_start_data_in_chained((uint16_t)(len - DWC3_DMA_EP0_MAXLEN));
     } else {
+        ep0_wait_slot();
         dwc3_ep0_start_trb(1, DWC3_DMA_EP0_DATA, len, DWC3_TRBCTL_CONTROL_DATA);
     }
 }
@@ -991,6 +1012,7 @@ static void ep0_send_str(const char *str) {
 static void ep0_receive(uint8_t out) {
     ep0_pending_out = out;
     ep0_state = EP0_DATA_OUT;
+    ep0_wait_slot();
     /* Whole packets: a flash page is a short 512-byte packet, or four of 64 */
     dwc3_ep0_start_trb(0, DWC3_DMA_EP0_DATA, usb_is_ss ? 512u : (out == OUT_FLASH_PAGE) ? 256u : 64u,
                        DWC3_TRBCTL_CONTROL_DATA);
@@ -1269,6 +1291,7 @@ static uint8_t ep0_vendor_request(void) {
             dwc3_mem_write_page(DWC3_DMA_EP0_DATA + off, flash_page_buf);
         }
         ep0_state = EP0_DATA_IN;
+        ep0_wait_slot();
         dwc3_ep0_start_trb(1, DWC3_DMA_EP0_DATA, wLen, DWC3_TRBCTL_CONTROL_DATA);
         return 1u;
     }
