@@ -117,7 +117,7 @@ Measured against a stock stick (`UltraSemi` / `USB3 Video`, `bcdDevice 31.00`) o
 - **MS2131 (experimental, `make BOARD=ms2131`):** runs on two cards so far (PCBs `MS2131_V1.2_20230416` and `U166-C-V1_2`, an Xbox Series S or a laptop as the source, one 1440p monitor, Linux host). Working there: capture, USB audio, HDMI OUT with and without a stream, the monitor's EDID passed on to the source, the status LEDs (HDMI input locked, monitor on HDMI OUT, stream open; on the `U166-C-V1_2` board the one by the USB port is always on, whatever the firmware does, so only the two HDMI ones follow there), and reflashing over USB. On the second card, HDR from a laptop reached an HDR monitor on HDMI OUT (`open-ms2130-ctl hdr on`, see [docs/COLOUR.md](docs/COLOUR.md#hdr)). The 3.5 mm output and its level setting (`open-ms2130-ctl jack-level`) were checked by ear on both cards. The microphone jack carried a line-level signal into the USB audio on the second card (it replaces the HDMI sound while plugged in, as stock). Not tested: a real microphone, a console as the HDR source, other sources, monitors and boards. Make a full 64 KiB backup first (see [Build & Flash](#build--flash)), and don't flash the MS2130 build: HDMI OUT stays dead with it.
 - **MS2130S (experimental, `345f:2132`)** — [Simulate boot, verify a backup and read stock registers](docs/MS2130S.md). HDMI input, video capture and audio work, with every video mode of the stock firmware: YUY2, MJPEG, NV12 and RGB24, up to `2160p60` and `1080p240` in MJPEG. Tested on one card, over USB 3.0 and 2.0. After each plug-in, leave it connected to a running PC for about 5 seconds, otherwise the next one starts the ROM loader and the firmware has to be flashed again. Never flash the MS2130/MS2131 images to an MS2130S.
 - **MS2131S** remains untested.
-- **Current scope:** Uncompressed YUY2 and hardware-encoded MJPEG output (stock's 11 sizes from `640×480` to `1920×1080` plus `640×360`/`384×216`/`320×240`, at 10 to 60 fps plus `720p120`, and `2560×1440` at 15 to 30 fps, scaling HDMI inputs from `640×480` up to `3840×2160@30`) and 48 kHz 16-bit stereo PCM audio (32 and 44.1 kHz HDMI audio is resampled to 48 kHz by the hardware ASRC at the correct pitch, but with audible-quality limits (~−35 dBc images); 88.2–192 kHz is not supported, and the EDIDs only advertise 32/44.1/48 kHz). Idle power gating is in (132 → 100 mA idle); further improvements are planned — see [ROADMAP.md](ROADMAP.md).
+- **Current scope:** Uncompressed YUY2 and hardware-encoded MJPEG output (stock's 11 sizes from `640×480` to `1920×1080` plus `640×360`/`384×216`/`320×240`, at 10 to 60 fps plus `720p120`, and `2560×1440` at 15 to 30 fps, scaling HDMI inputs from `640×480` up to `3840×2160@30`) and 48 kHz 16-bit stereo PCM audio (32 and 44.1 kHz HDMI audio is resampled to 48 kHz by the hardware ASRC at the correct pitch, but with audible-quality limits (~−35 dBc images); 88.2 and 96 kHz go through the resampler too, at lower quality than 48 kHz; 176.4/192 kHz is not supported, and the EDIDs only advertise 32/44.1/48 kHz). Idle power gating is in (132 → 100 mA idle); further improvements are planned — see [ROADMAP.md](ROADMAP.md).
 
 ## Toolchain
 Install **SDCC 4.2.0 or newer** (Small Device C Compiler; releases are built with 4.6.0) and Python 3; check with `sdcc --version`, and if your distribution ships an older one, use the [SDCC release](https://sourceforge.net/projects/sdcc/files/) instead:
@@ -133,9 +133,9 @@ sudo apt install sdcc python3
 ```bash
 make
 ```
-Compiles the 8051 C firmware (~49 KB of code for MS2130 and ~53 KB for MS2131; the linker allows 64,512 bytes, `--code-size 0xFC00`) with `sdcc` and packs `build/open_ms2130.bin` in the MS2130 `3C C3` flash image format with verified header and code checksums (`make verify` re-checks an existing image).
+Compiles the 8051 C firmware (~49 KB of code for MS2130 and ~53 KB for MS2131; the linker allows 64,512 bytes, `--code-size 0xFC00`; an image for either chip is always 63,263 bytes, because 8 bytes of it sit at a fixed address near the end) with `sdcc` and packs `build/open_ms2130.bin` in the MS2130 `3C C3` flash image format with verified header and code checksums (`make verify` re-checks an existing image).
 
-Back up your existing firmware, then flash over USB with our own tool (Linux and macOS, needs the libusb-1.0 development files):
+Back up your existing firmware, then flash over USB with our own tool (Linux and macOS, needs the libusb-1.0 development files; for Windows see [below](#open-ms2130-flash-on-windows)):
 ```bash
 make flash-tool
 build/open-ms2130-flash -r backup.bin   # the whole 64 KiB
@@ -153,6 +153,8 @@ On MS2130 and MS2131, both protocols write the header last. The HID path checks 
 
 Unplug and replug the stick to boot the new firmware.
 
+**No replug after a flash (MS2130 and MS2131).** When the card already runs an open-ms2130 build with the reload command, the flasher starts the new firmware itself: after `Verified` it asks the running firmware to restart through the chip's ROM loader, which loads the flash again as a replug does, waits, and prints `The card restarted and runs the new firmware`. The card is off USB for about a second (measured on an MS2131). `-n` skips this. It is the old firmware that does the restart, so the first flash of a build with this feature still needs one replug; so does a card on stock firmware or in the ROM loader, an image without the feature (an older release), and every MS2130S. `open-ms2130-ctl restart --reload` does the same without flashing. If the ROM loader does not accept the image, the card comes back as the ROM loader (`534d:2130`) and both tools say so: flash again with `-b ms2130` or `-b ms2131` (the tools name the one), no replug needed. If the card does not come back at all, replug it. The Windows build of the flasher does the same, with the same messages; there this step has only run against simulated cards so far (`open-ms2130-ctl.exe restart --reload` has run on Windows 11 with a card). Measured on one MS2131 so far. On one MS2130 the same code worked in a shorter test: `restart --reload` had the card back after 2.4 s, and an image written without a replug was the one that ran afterwards. Details in [DEVELOPMENT.md](docs/DEVELOPMENT.md#restart-through-the-roms-flash-loader).
+
 ### `open-ms2130-ctl` on Windows
 The control CLI uses the Windows HID driver that already serves the stick, so it needs no libusb, no Zadig and no driver change, and it can run while a viewer or llmon uses the stick. Build one static `open-ms2130-ctl.exe` (Windows 10 or newer) by cross-compiling from Linux, or natively in MSYS2:
 ```bash
@@ -163,6 +165,22 @@ make ctl                                              # in an MSYS2 UCRT64 shell
 The commands are the same as on Linux. `list` shows each stick's serial number, with no bus/address numbers.
 
 On Windows, CLI processes take turns using the same stick. `watch` releases it between updates and skips a refresh if the device is busy. If another HID tool keeps interrupting commands, pause its polling and try again. If a change could not be confirmed, check the current setting or `edid info` before repeating it. Close other HID clients, including `watch`, before running `flashread`, which needs exclusive access.
+
+### `open-ms2130-flash` on Windows
+> **Tried on one machine so far**: Windows 11 with MS2131 cards (backup, verify and write with open-ms2130 or the stock firmware on the card, and a write through the ROM loader) and an MS2130 stick with open-ms2130. Not tried: an MS2130 with stock firmware or in its ROM loader, and the MS2130S. Please report how it goes.
+
+The flasher also builds as one static `open-ms2130-flash.exe` that uses the Windows HID driver, like the control CLI: no libusb, no Zadig, no driver change.
+```bash
+make flash-tool-win                                   # mingw-w64, or WIN_CC="zig cc -target x86_64-windows-gnu"
+make flash-tool                                       # in an MSYS2 UCRT64 shell
+```
+The options and all checks are the same as on Linux: the board check, the image checks, `-r` backups that never go over an existing file, the MS2131 serial number, the header page last, the verify pass, and on an MS2130 or MS2131 the start of the new firmware without a replug (`-n` skips it). For that last step the tool closes the card, so other programs can open it from then on.
+
+The Windows HID driver only passes 8-byte feature reports on to the card, so this build uses the slow HID protocol for every card, including ones that run open-ms2130 (`-c` changes nothing there). For a 62 KiB image on an MS2131 that took about 10 s to write and 15 s to read back with open-ms2130 on the card, 16 s and 22 s through the ROM loader, and 37 s and 55 s with the stock firmware on the card (which answers that slowly on Linux too). The fast protocol is only in the libusb build.
+
+The tool opens the card for itself alone. Close llmon's settings window, `open-ms2130-ctl watch` and other HID tools first; if another program has the HID interface open, the tool says so and writes nothing. open-ms2130 builds from before the report ID fix (`7083cd8`) can't be reached through the Windows HID driver: the tool refuses them and writes nothing, update those once from Linux or macOS.
+
+If a write is interrupted, the card has no header page and starts the ROM loader on the next replug. Run the same command again with `-b ms2130` or `-b ms2131` (what the card really is). That worked on Windows with an MS2131 (the cable pulled during the write); the libusb build on Linux or macOS and `ms213x_flash` remain as other ways back.
 
 ## Repository Layout
 - `src/main.c` — Safe-boot initialization order and non-blocking USB + HDMI poll loop

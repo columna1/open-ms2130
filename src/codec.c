@@ -165,7 +165,7 @@ void codec_tick(void) {
     out_update();
     if (MIC_JACK) {
         XREG(0xF0A2) = 0x09;
-        if (!audio_get_mute()) level = (uint8_t)(MIC_0DB + 2 * (int8_t)(audio_get_volume() >> 8));
+        if (!audio_is_silent()) level = (uint8_t)(MIC_0DB + 2 * (int8_t)(audio_get_volume() >> 8));
     } else {
         XREG(0xF0A2) = 0x08;
     }

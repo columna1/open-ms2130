@@ -44,6 +44,7 @@ static uint8_t sda_in(void) { half_bit_sim(); return line(); }
 /* --- stand-ins for audio.c --- */
 static uint8_t muted; static int16_t volume;
 uint8_t audio_get_mute(void) { return muted; }
+uint8_t audio_is_silent(void) { return muted; }
 int16_t audio_get_volume(void) { return volume; }
 
 #define half_bit half_bit_sim

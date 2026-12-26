@@ -1,5 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* tools/open_ms2130_flash.c against simulated cards: libusb is replaced by the functions below. */
+/*
+ * tools/open_ms2130_flash.c against simulated cards: libusb is replaced by the functions below.
+ * With -DFLASH_SIM_HIDCLASS the tool is built as for Windows, and the test is the HID class
+ * driver in between: reports must fit the card's report descriptor, and there are no vendor
+ * requests. Every check has to come out the same, over the slow protocol alone.
+ */
 #include <libusb.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -13,6 +18,27 @@ static uint8_t sim_flash[0x20000], page_buf[256];
 static unsigned page_no, page_pos;
 static int sim_keep, sim_busy, sim_early;
 static int sim_lazy;    /* erases a sector only when its first page comes: open-ms2130 on the MS2130S */
+static int sim_old;         /* open-ms2130 from before it knew the report ID in front */
+static int sim_vendor_reqs;
+/* Starting the image without a replug: what status page 4 says, the firmware's answer to the reload
+   command, how often that command came, and what the card does once the answer was read: stay silent
+   for some requests, leave USB, and be listed again later as itself, as the ROM loader, or never */
+enum { BACK_FW, BACK_ROM, BACK_NEVER, BACK_STAYS };
+static uint8_t sim_proto, sim_build, sim_reload_result;
+static int sim_reloads, sim_back, sim_armed, sim_away, sim_silent, sim_away_lists, sim_lists, sim_roms;
+static int sim_stale;       /* listings that still have the card after it left: only Windows has those */
+static int sim_twin;        /* a second card with the same serial number, plugged in after the card was opened */
+
+/* One listing. Is the card in it (see sim_is_rom for as what), and another card's ROM loader? */
+static int sim_listing(int *other_rom) {
+    sim_lists++;
+    *other_rom = sim_roms && sim_lists > 1;     /* there since the card was opened */
+    if (!sim_away) return 1;
+    if (sim_stale > 0) { sim_stale--; return 1; }
+    sim_away_lists++;                           /* away: not listed, then back in the third listing */
+    return sim_back != BACK_NEVER && sim_away_lists >= 3;
+}
+static int sim_is_rom(void) { return sim_away && sim_back == BACK_ROM; }
 
 static int sim_s(void) { return sim_vid == 0x345F && (sim_pid == 0x2132 || sim_pid == 1); }
 static void sim_erase(void) {
@@ -37,7 +63,12 @@ static int sim_transfer(libusb_device_handle *h, uint8_t type, uint8_t req, uint
     static uint8_t resp[8];
     (void)h; (void)timeout;
     if (index != 4) return LIBUSB_ERROR_PIPE;
+    if (sim_away) {
+        if (sim_silent > 0) { sim_silent--; return LIBUSB_ERROR_TIMEOUT; }
+        return LIBUSB_ERROR_NO_DEVICE;
+    }
     if ((type & 0x60) == 0x40) {
+        sim_vendor_reqs++;
         if (!sim_fast) return LIBUSB_ERROR_PIPE;
         switch (req) {
             case 1:
@@ -50,15 +81,38 @@ static int sim_transfer(libusb_device_handle *h, uint8_t type, uint8_t req, uint
         }
         return LIBUSB_ERROR_PIPE;
     }
-    unsigned id = sim_s() ? 1 : 0;              /* the report ID only on the S chips */
+    /* the report ID on the S chips, and on open-ms2130 for a host that sends or asks for 9 bytes */
+    unsigned id = sim_s() || (sim_fast && len > 8) ? 1 : 0;
+    if (sim_old) {                              /* takes the ID for the op code, answers 8 bytes */
+        if (type & 0x80) memset(d, 0, len);
+        return len;
+    }
     if (type & 0x80) {
         if (len < 8 + id) return LIBUSB_ERROR_PIPE;
         memset(d, 0, len);
+        d[0] = (uint8_t)id;
         memcpy(d + id, resp, 8);
+        if (sim_armed && sim_back != BACK_STAYS) sim_away = 1;
+        sim_armed = 0;
         return len;
     }
-    if (len != 8 + id) return LIBUSB_ERROR_PIPE;
+    if (len != 8 + id || (!sim_s() && id && d[0] != 1)) return LIBUSB_ERROR_PIPE;
     d += id;
+    sim_armed = 0;
+    if (d[0] == 0xA1 && sim_proto) {            /* open-ms2130's status op; others leave the answer as it was */
+        memset(resp, 0, 8);
+        resp[0] = 0xA1; resp[1] = d[1];
+        if (d[1] == 4) { resp[2] = sim_proto; resp[6] = sim_build; }
+    }
+    if (d[0] == 0xA4) {
+        sim_reloads++;
+        memset(resp, 0, 8);
+        if (sim_proto >= 19) {
+            resp[0] = 0xA4; resp[1] = d[1];
+            resp[2] = d[1] == 1 && d[2] == 'L' && d[3] == 'D' ? sim_reload_result : 2;
+            sim_armed = resp[2] == 0;
+        }
+    }
     if (d[0] == 0xFE) {
         sim_erase();
         if (sim_busy) sim_flash[0xFFFF] = 0; /* first page blank, last page still busy */
@@ -78,21 +132,36 @@ static int sim_transfer(libusb_device_handle *h, uint8_t type, uint8_t req, uint
     return len;
 }
 
+#ifndef FLASH_SIM_HIDCLASS
 static struct libusb_interface_descriptor sim_if = { .bInterfaceClass = LIBUSB_CLASS_HID, .bInterfaceNumber = 4 };
 static struct libusb_interface sim_ifs = { &sim_if, 1 };
 static struct libusb_config_descriptor sim_cfg = { .bNumInterfaces = 1, .interface = &sim_ifs };
 static int sim_config(libusb_device *d, struct libusb_config_descriptor **c) { (void)d; *c = &sim_cfg; return 0; }
+/* Without hotplug notifications only a new context discovers the returning card. */
+static int sim_init(libusb_context **ctx) {
+    if (ctx) *ctx = (libusb_context *)&sim_away;
+    return 0;
+}
 static ssize_t sim_list(libusb_context *c, libusb_device ***l) {
-    static libusb_device *one[2] = { (libusb_device *)&sim_cfg, NULL };
-    (void)c; *l = one; return 1;
+    static libusb_device *devs[4];
+    int n = 0, other_rom, here = sim_listing(&other_rom);
+    if (sim_away && !c) return LIBUSB_ERROR_NO_DEVICE;
+    if (other_rom) devs[n++] = (libusb_device *)&sim_ifs;
+    if (here) devs[n++] = (libusb_device *)&sim_cfg;
+    if (sim_twin && sim_lists > 1) devs[n++] = (libusb_device *)&sim_if;
+    devs[n] = NULL;
+    *l = devs;
+    return n;
 }
 static int sim_desc(libusb_device *d, struct libusb_device_descriptor *dd) {
     (void)d;
     memset(dd, 0, sizeof *dd);
     dd->idVendor = sim_vid; dd->idProduct = sim_pid;
+    if (d == (libusb_device *)&sim_ifs || (d == (libusb_device *)&sim_cfg && sim_is_rom())) { dd->idVendor = 0x534D; dd->idProduct = 0x2130; }
     return 0;
 }
 static int sim_open(libusb_device *d, libusb_device_handle **h) { *h = (libusb_device_handle *)d; return 0; }
+#endif
 
 /* Advance the erase timeout without waiting 15 seconds in the test. */
 static int sim_clock(clockid_t id, struct timespec *t) {
@@ -103,6 +172,8 @@ static int sim_clock(clockid_t id, struct timespec *t) {
     seconds += 5;
     return 0;
 }
+static int sim_sleep(const struct timespec *t, struct timespec *left) { (void)t; (void)left; return 0; }
+#define nanosleep sim_sleep
 #define clock_gettime sim_clock
 #define libusb_control_transfer sim_transfer
 #define libusb_get_active_config_descriptor sim_config
@@ -112,16 +183,64 @@ static int sim_clock(clockid_t id, struct timespec *t) {
 #define libusb_get_device_descriptor sim_desc
 #define libusb_open sim_open
 #define libusb_close(h) (void)(h)
-#define libusb_get_string_descriptor_ascii(h, i, b, n) (void)(b)
+__attribute__((unused)) static int sim_string(const void *b) { (void)b; return 0; }
+#define libusb_get_string_descriptor_ascii(h, i, b, n) sim_string(b)
 #define libusb_set_auto_detach_kernel_driver(h, v) (void)(h)
 #define libusb_claim_interface(h, i) 0
 #define libusb_release_interface(h, i) (void)(h)
-#define libusb_init(c) 0
+#define libusb_init sim_init
 #define libusb_exit(c) (void)0
-#define libusb_strerror(e) "simulated"
+#define libusb_strerror(e) ((void)(e), "simulated")
 #define main flash_main
 #include "../tools/open_ms2130_flash.c"
 #undef main
+
+#ifdef FLASH_SIM_HIDCLASS
+static int sim_bad_reports;
+
+/* What the card's report descriptor says: open-ms2130 and the S chips have report ID 1, the
+ * stock firmware and ROM loader of the MS2130 / MS2131 have none */
+static uint8_t sim_report_id(void) { return sim_s() || sim_fast || sim_old; }
+
+static int sim_open, sim_open_at_list;
+
+static int usb_init(void) { return 0; }
+static void close_card(void) { sim_open = 0; }
+static void release_card(void) { sim_open = 0; }
+static const char *usb_strerror(int r) { (void)r; return "simulated"; }
+static int card_gone(int r) { return r == LIBUSB_ERROR_NO_DEVICE; }
+
+static int open_card(const char *serial) {
+    int other_rom;
+    (void)serial;
+    (void)sim_listing(&other_rom);
+    if (!find_card(sim_vid, sim_pid, &card)) return -1;
+    feat_id = sim_report_id();
+    feat_len = 9;
+    card_open_fw = sim_fast;                    /* the manufacturer string */
+    strcpy(card_sn, "20250001");
+    sim_open = 1;
+    return 0;
+}
+
+/* The listing of the Windows transport, from the same simulated USB as libusb's in the other run */
+static int scan_cards(uint16_t pid, int *roms) {
+    int other_rom, here = sim_listing(&other_rom);
+    if (sim_away && sim_open) sim_open_at_list++;       /* looked for the card while still holding it */
+    *roms = other_rom + (here && sim_is_rom());
+    if (strcmp(card_sn, "20250001")) return 0;
+    return (here && !sim_is_rom() && sim_vid == VID && sim_pid == pid) + (sim_twin && sim_vid == VID && sim_pid == pid);
+}
+
+/* As hidclass.sys: refuse what does not fit the descriptor, leave a report ID of 0 off the wire */
+static int os_feature(int get, uint8_t *b, unsigned len, unsigned timeout) {
+    unsigned skip = sim_report_id() ? 0 : 1;
+    if (len != 9 || b[0] != sim_report_id() || !sim_open) { sim_bad_reports++; return -87; }
+    int r = sim_transfer(NULL, get ? 0xA1 : 0x21, get ? 1 : 9, (uint16_t)(0x0300 | b[0]), 4, b + skip,
+                         (uint16_t)(len - skip), timeout);
+    return r == (int)(len - skip) ? 0 : r < 0 ? r : ERR_IO;
+}
+#endif
 
 static int failed;
 static FILE *report;
@@ -154,9 +273,33 @@ static void make_image(uint16_t pid, int s, unsigned code_len) {
 
 static void make_card(uint16_t vid, uint16_t pid, int fast) {
     sim_vid = vid; sim_pid = sim_board = pid; sim_fast = fast;
-    sim_keep = sim_busy = sim_early = sim_lazy = 0;
+    sim_keep = sim_busy = sim_early = sim_lazy = sim_old = 0;
     sim_break = sim_erases = sim_writes = 0;
+    sim_proto = sim_build = sim_reload_result = 0;
+    sim_reloads = sim_armed = sim_away = sim_silent = sim_away_lists = sim_roms = sim_stale = sim_twin = 0;
+    sim_back = BACK_FW;
     memset(sim_flash, 0x55, sizeof sim_flash);
+}
+
+/* The board of the reload cases: each runs for an MS2130 and for an MS2131 */
+static uint16_t reload_pid = 0x2131;
+
+/* A card of that board that runs open-ms2130 with the reload command */
+static void make_reload_card(int fast) {
+    make_card(VID, reload_pid, fast);
+    sim_fast = 1;                               /* the firmware has the fast protocol; -c only stops its use */
+    sim_proto = 19; sim_build = 0x06;
+}
+
+/* An image for that board as the build makes it: the code ends with the hand-over catch at CODE 0xF6E3 */
+static void make_reload_image(void) {
+    static const uint8_t c[8] = { 0x90, 0xFF, 0xFF, 0x74, 0x01, 0xF0, 0x80, 0xFE };
+    unsigned sum = 0, n;
+    make_image(reload_pid, 0, 0xF6EB);
+    n = HEADER_LEN + 0xF6EB;
+    memcpy(file + HEADER_LEN + 0xF6E3, c, sizeof c);
+    for (unsigned i = HEADER_LEN; i < n; i++) sum += file[i];
+    file[n + 2] = (uint8_t)(sum >> 8); file[n + 3] = (uint8_t)sum;
 }
 
 static int run(const char *board, const char *flag) {
@@ -168,10 +311,33 @@ static int run(const char *board, const char *flag) {
     if (board) { argv[argc++] = (char *)"-b"; argv[argc++] = (char *)board; }
     if (flag) argv[argc++] = (char *)flag;
     argv[argc++] = name;
+#ifndef FLASH_SIM_HIDCLASS
     devh = NULL;
+#endif
     optind = 1;
+    sim_lists = 0;
     return flash_main(argc, argv);
 }
+
+#ifdef FLASH_SIM_HIDCLASS
+static uint8_t backup_data[FLASH_LEN + 1];
+static size_t backup_len;
+
+/* -r to a file that is not there yet; backup_len = 0 when none was made */
+static int backup(void) {
+    char *argv[] = { (char *)"flash", (char *)"-r", name };
+    FILE *f;
+    remove(name);
+    optind = 1;
+    int r = flash_main(3, argv);
+    backup_len = 0;
+    if ((f = fopen(name, "rb"))) {
+        backup_len = fread(backup_data, 1, sizeof backup_data, f);
+        fclose(f);
+    }
+    return r;
+}
+#endif
 
 #define UNTOUCHED() (sim_erases == 0 && sim_writes == 0)
 #define WRITTEN()   (sim_erases == 1 && !memcmp(sim_flash, file, file_len))
@@ -295,7 +461,124 @@ int main(void) {
     make_card(VID, 0x2130, 0);
     sim_break = 100;
     CHECK(run(NULL, NULL) == 1 && sim_flash[0] == 0xFF);
+
+    /* --- starting the new image without a replug --- */
+    for (int n = 0; n < 4; n++) {
+        const int fast = n & 1;
+        const char *flag = fast ? NULL : "-c";
+        const char *board = n < 2 ? "ms2130" : "ms2131";
+        const uint16_t other_pid = n < 2 ? 0x2131 : 0x2130;
+        reload_pid = n < 2 ? 0x2130 : 0x2131;
+        /* the card can and the image has the catch: sent once, after the write, and the card comes back */
+        make_reload_image();
+        make_reload_card(fast);
+        CHECK(run(NULL, flag) == 0 && WRITTEN() && sim_reloads == 1 && sim_away);
+        make_reload_card(fast);
+        sim_silent = 4;                         /* silent while the loader reads the flash */
+        CHECK(run(NULL, flag) == 0 && WRITTEN() && sim_reloads == 1);
+        make_reload_card(fast);
+        sim_roms = 1;                           /* another card's ROM loader does not count */
+        CHECK(run(NULL, flag) == 0 && sim_reloads == 1);
+        /* nor does a second card with the same serial number: back is when both are listed */
+        make_reload_card(fast);
+        sim_twin = 1;
+        CHECK(run(NULL, flag) == 0 && sim_reloads == 1 && sim_away_lists == 3);
+        make_reload_card(fast);
+        sim_twin = 1; sim_back = BACK_NEVER;
+        CHECK(run(NULL, flag) == 1 && sim_reloads == 1 && sim_lists > 50);
+#ifdef FLASH_SIM_HIDCLASS
+        /* Windows may still list the card after the first error on its handle: not back yet */
+        make_reload_card(fast);
+        sim_stale = 2;
+        CHECK(run(NULL, flag) == 0 && sim_reloads == 1 && sim_away_lists == 3);
+        make_reload_card(fast);
+        sim_stale = 1000;                       /* an error, but it never leaves the listing: replug */
+        CHECK(run(NULL, flag) == 0 && WRITTEN() && sim_reloads == 1 && sim_lists == 102);
+#endif
+        /* -n, a comparison only and a backup never send it */
+        make_reload_card(fast);
+        CHECK(run(NULL, "-n") == 0 && WRITTEN() && sim_reloads == 0 && sim_lists == 1);
+        CHECK(run(NULL, "-v") == 0 && sim_reloads == 0);
+        /* it comes back as the ROM loader, or not at all: the write is good, the start failed */
+        make_reload_card(fast);
+        sim_back = BACK_ROM;
+        CHECK(run(NULL, flag) == 1 && WRITTEN() && sim_reloads == 1);
+        make_reload_card(fast);
+        sim_back = BACK_NEVER;
+        CHECK(run(NULL, flag) == 1 && WRITTEN() && sim_reloads == 1 && sim_lists > 50);
+        make_reload_card(fast);
+        sim_back = BACK_NEVER; sim_roms = 1;
+        CHECK(run(NULL, flag) == 1 && sim_lists > 50);
+        /* it never leaves (silent for good, or still answering), or refuses: replug as before */
+        make_reload_card(fast);
+        sim_silent = 1000;
+        CHECK(run(NULL, flag) == 0 && WRITTEN() && sim_reloads == 1 && sim_lists == 2);
+        make_reload_card(fast);
+        sim_back = BACK_STAYS;
+        CHECK(run(NULL, flag) == 0 && WRITTEN() && sim_reloads == 1 && sim_lists == 2);
+        for (int why = 1; why <= 5; why++) {
+            make_reload_card(fast);
+            sim_reload_result = (uint8_t)why;
+            CHECK(run(NULL, flag) == 0 && WRITTEN() && sim_reloads == 1 && !sim_away && sim_lists == 2);
+        }
+
+        /* cards that cannot: older open-ms2130, a build without the capability, stock firmware */
+        make_reload_card(fast);
+        sim_proto = 18; sim_build = 0x07;
+        CHECK(run(NULL, flag) == 0 && WRITTEN() && sim_reloads == 0 && sim_lists == 1);
+        make_reload_card(fast);
+        sim_build = 0x03;
+        CHECK(run(NULL, flag) == 0 && WRITTEN() && sim_reloads == 0);
+        make_card(VID, reload_pid, 0);              /* stock: no fast protocol, no status op */
+        CHECK(run(NULL, NULL) == 0 && WRITTEN() && sim_reloads == 0 && sim_lists == 1);
+        make_reload_card(fast);                 /* not open-ms2130, whatever it answers to the status op */
+        sim_fast = 0;
+        CHECK(run(NULL, flag) == 0 && WRITTEN() && sim_reloads == 0 && sim_lists == 1);
+        make_card(0x534D, 0x2130, 0);           /* the ROM loader */
+        CHECK(run(board, NULL) == 0 && WRITTEN() && sim_reloads == 0 && sim_lists == 1);
+        make_reload_card(fast);                 /* a card that says it is the other board gets its own image back */
+        sim_pid = sim_board = other_pid;
+        CHECK(run(board, "-c") == 0 && WRITTEN() && sim_reloads == 0);
+
+        /* images that must not be started this way: an older release, other bytes at the address */
+        make_image(reload_pid, 0, 0xE8AE);
+        make_reload_card(fast);
+        CHECK(run(NULL, flag) == 0 && WRITTEN() && sim_reloads == 0 && sim_lists == 1);
+        make_image(reload_pid, 0, 0xF6EB);
+        make_reload_card(fast);
+        CHECK(run(NULL, flag) == 0 && WRITTEN() && sim_reloads == 0);
+        make_image(reload_pid, 0, 0xF6EA);      /* one byte short */
+        make_reload_card(fast);
+        CHECK(run(NULL, flag) == 0 && WRITTEN() && sim_reloads == 0);
+    }
+    /* an MS2130S that answers like a card with the command: never tried on that chip, nothing is sent */
+    make_image(0x2132, 1, 0x18000);
+    make_card(VID, 0x2132, 1);
+    sim_proto = 19; sim_build = 0x06;
+    CHECK(run(NULL, NULL) == 0 && WRITTEN() && sim_reloads == 0 && sim_lists == 1);
+
+#ifdef FLASH_SIM_HIDCLASS
+    /* all of the above went through reports the driver accepts, and nothing else; and the card
+       was let go of before it was looked for again */
+    CHECK(!sim_bad_reports && !sim_vendor_reqs && !sim_open_at_list);
+
+    /* firmware that can't be reached through the driver: no erase, no backup of zeros */
+    make_image(0x2130, 0, 0xD0A2);
+    make_card(VID, 0x2130, 0);
+    sim_old = 1;
+    CHECK(run(NULL, NULL) == 1 && UNTOUCHED());
+    CHECK(run(NULL, "-v") == 1 && UNTOUCHED());
+    CHECK(backup() == 1 && !backup_len);
+    /* a backup comes out whole, and never goes over an existing file */
+    make_card(VID, 0x2131, 1);
+    CHECK(backup() == 0 && backup_len == FLASH_LEN && !memcmp(backup_data, sim_flash, FLASH_LEN));
+    optind = 1;
+    CHECK(flash_main(3, (char *[]){ (char *)"flash", (char *)"-r", name }) == 1);
+    CHECK(!sim_bad_reports && !sim_vendor_reqs);
+#else
+    CHECK(sim_vendor_reqs);
+#endif
     remove(name);
-    if (!failed) fputs("flash tool: all tests passed\n", report);
+    if (!failed) fputs(HID_ONLY ? "flash tool, HID only: all tests passed\n" : "flash tool: all tests passed\n", report);
     return failed;
 }

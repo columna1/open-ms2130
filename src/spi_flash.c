@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "spi_flash.h"
 #include "ms2130_regs.h"
+#include "usb_hid.h"
 
 /*
  * Hardware SPI NOR flash driver for MS2130 (25-series SPI flash):
@@ -81,7 +82,10 @@ static void spi_begin_addr(uint8_t op, uint32_t addr) {
 
 /* Clock in len bytes and end the transaction */
 static void spi_read_end(__xdata uint8_t *buf, uint16_t len) {
-    while (len--) *buf++ = spi_xfer(0xFF);
+    while (len--) {
+        *buf++ = spi_xfer(0xFF);
+        if (!((uint8_t)len & 0x0Fu)) usb_hid_drain_long();
+    }
     SPI_CS = 1;
 }
 
@@ -123,6 +127,7 @@ static void spi_end_busy(void) {
     uint8_t st;
     SPI_CS = 1;
     do {
+        usb_hid_drain_long();   /* an erase takes far longer than a video stream's events can wait */
         spi_begin(SPI_CMD_READ_SR);
         st = spi_xfer(0xFF);
         SPI_CS = 1;
@@ -162,6 +167,7 @@ void spi_flash_write_page(uint32_t addr, const __xdata uint8_t *buf, uint16_t le
             spi_xfer(*buf++);
             addr++;
             len--;
+            if (!((uint8_t)addr & 0x0Fu)) usb_hid_drain_long();   /* a full page is 256 bytes in a row */
         } while (len && (uint8_t)addr != 0u);
         spi_end_busy();
     }

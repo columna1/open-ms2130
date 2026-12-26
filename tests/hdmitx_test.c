@@ -293,6 +293,33 @@ static void check_running(const char *name, uint16_t p06, uint16_t p10, uint16_t
     if (phy[0x06] != p06 || phy[0x10] != p10 || phy[0x15] != p15) { printf("%s: PHY %04x %04x %04x\n", name, phy[0x06], phy[0x10], phy[0x15]); CHECK(0); }
 }
 
+/* blank on HDMI OUT: fill colour + enable + picture mute together; kept across a restart; off = picture back */
+static void test_blank(void) {
+    reset(); make_monitor(); plug(1); locked = 1; source(RAW(148500), AVI_1440P60); run(4);
+    CHECK(hdmitx_dbg_out == OUT_ON && !(regs[0xFB07] & 0x06) && !(regs[0xFB13] & 0x01) && hdmitx_get_blank() == 0);
+    hdmitx_set_blank(3, 0);                                                  /* red, audio stays */
+    CHECK(regs[0xFB10] == 0xFF && regs[0xFB11] == 0x00 && regs[0xFB12] == 0x00 && (regs[0xFB13] & 0x01) && (regs[0xFB07] & 0x06) == 0x02);
+    uint8_t starts = hdmitx_dbg_starts;
+    source(RAW(241500), AVI_1440P60); run(4);                                /* new mode: the output restarts */
+    CHECK(hdmitx_dbg_out == OUT_ON && hdmitx_dbg_starts == starts + 1 && (regs[0xFB13] & 0x01) && (regs[0xFB07] & 0x06) == 0x02);
+    hdmitx_set_blank(3, 1); CHECK((regs[0xFB07] & 0x06) == 0x06);            /* and no audio */
+    source(RAW(148500), AVI_1440P60); run(4);
+    CHECK(hdmitx_dbg_out == OUT_ON && hdmitx_dbg_starts == starts + 2 && (regs[0xFB13] & 0x01) && (regs[0xFB07] & 0x06) == 0x06);
+    hdmitx_set_blank(5, 0); CHECK((regs[0xFB07] & 0x06) == 0x02 && regs[0xFB10] == 0x00 && regs[0xFB12] == 0xFF); /* audio back, blue */
+    hdmitx_set_blank(0, 1);                                                  /* off: the mute flag means nothing */
+    CHECK(!(regs[0xFB13] & 0x01) && !(regs[0xFB07] & 0x06) && hdmitx_get_blank() == 0);
+    locked = 0; run(3); CHECK(hdmitx_dbg_out == OUT_OFF);
+    uint8_t muted = regs[0xFB07];
+    hdmitx_set_blank(1, 1); CHECK(regs[0xFB07] == muted && (regs[0xFB13] & 0x01));        /* off output: mutes left alone */
+    hdmitx_set_blank(0, 0); CHECK(regs[0xFB07] == muted && !(regs[0xFB13] & 0x01));
+    hdmitx_set_blank(2, 0); locked = 1; source(RAW(148500), AVI_1440P60); run(1);         /* set while off... */
+    CHECK(hdmitx_dbg_out != OUT_ON); hdmitx_set_blank(2, 1); CHECK(regs[0xFB07] == muted); /* ...or powering up: not yet */
+    run(3);                                                                               /* there from the first frame */
+    CHECK(hdmitx_dbg_out == OUT_ON && (regs[0xFB13] & 0x01) && (regs[0xFB07] & 0x06) == 0x06 && regs[0xFB10] == 0xFF && regs[0xFB12] == 0xFF);
+    hdmitx_set_blank(9, 0); CHECK(hdmitx_get_blank() == 1); hdmitx_set_blank(0, 0);
+    CHECK(!(regs[0xFB07] & 0x06));
+}
+
 static int is_off(void) { return hdmitx_dbg_out == OUT_OFF && !(regs[0xFD00] & 5) && !(regs[0xFD01] & 3) && (regs[0xFD04] & 7) == 5 && !(regs[0xFB0E] & 0x60); }
 
 static void test_output(void) {
@@ -509,7 +536,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     test_forward(); test_bad_links(); test_replug(); test_simple_monitors(); test_audio_block(); test_random(); test_output();
-    test_output_changes();
+    test_output_changes(); test_blank();
     test_hdr_edid(); test_hdr_off_sticks(); test_drm(); test_drm_mode_change();
     printf("hdmitx: all tests passed\n");
     return 0;

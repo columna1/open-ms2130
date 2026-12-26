@@ -13,7 +13,16 @@
 #define __reentrant
 
 static uint8_t regs[0x10001];
-#define XREG(a)   (regs[(a)])
+/* While wlog_on: every register access in order, with the value it left behind (reads too) */
+static struct { uint16_t a; uint8_t v; } wlog[256];
+static unsigned wlog_n, wlog_on;
+static void wlog_add(uint16_t a) {
+    if (wlog_n) wlog[wlog_n - 1].v = regs[wlog[wlog_n - 1].a];
+    CHECK(wlog_n < 256);
+    wlog[wlog_n++].a = a;
+}
+static uint8_t *xreg_at(uint16_t a) { if (wlog_on) wlog_add(a); return &regs[a]; }
+#define XREG(a)   (*xreg_at(a))
 #define XREG16(a) (*(uint16_t *)(void *)&regs[(a)])
 #define REG_AUD_GAIN 0xF0A3u
 #define REG_ASRC_CTRL 0xF841u
@@ -46,6 +55,7 @@ static double k_px;                            /* TMDS clocks per pixel */
 static double dev, src, sent, dev_max, dev_min, usb_max, usb_min;
 static uint32_t trb[2]; static unsigned trb_i; static double next_pkt;
 static unsigned active, polls;
+static unsigned fifo_fill = 0x100;             /* RX audio FIFO, healthy */
 static double frame_t(void) { return htot * (double)vtot * k_px / (tmds * (1 + src_ppm * 1e-6)); }
 
 static int asleep;                             /* no SOFs */
@@ -71,9 +81,9 @@ uint32_t dwc_hdmi_read32(uint16_t a) {
     if (a == HDMI_PDEC_ACR_CTS) return acr_cts_ + (cts_dither ? polls % 3u : 0u);
     if (a == HDMI_PDEC_ACR_N) return acr_n_;
     if (a == HDMI_CKM_RESULT) return (uint32_t)(tmds / 1000 * 64 / 375);
-    return a == HDMI_AUD_FIFO_FILL ? 0x100 : 0;
+    return a == HDMI_AUD_FIFO_FILL ? fifo_fill : 0;
 }
-void dwc_hdmi_mod32(uint16_t a, uint32_t m, uint32_t v) { (void)a; (void)m; (void)v; }
+void dwc_hdmi_mod32(uint16_t a, uint32_t m, uint32_t v) { *xreg_at(a) = (uint8_t)((regs[a] & ~m) | (v & m)); }
 uint32_t hdmirx_get_frame_ticks_now(void) { double f = frame_t(); return (uint32_t)(floor((floor(t / f) + 1) * f * 24e6) - floor(floor(t / f) * f * 24e6)); }
 uint16_t hdmirx_get_input_htot(void) { return (uint16_t)htot; }
 uint16_t hdmirx_get_input_vtot(void) { return (uint16_t)vtot; }
@@ -155,9 +165,130 @@ static void locks(const char *name, double secs, double pass) {
     CHECK(pkt_dbg_miss == 0);
 }
 
+/* The receiver PLL setting for the audio rate (audio_rx_pll_lock()), and that a change of it is
+ * written with the audio FIFO in reset. want: FC05, FC08, FC00 as written, with the PLL in reset */
+static void pll_writes(unsigned *i, uint8_t fc05, uint8_t fc08, uint8_t fc00) {
+    static const uint16_t seq[] = { 0xFC01, 0xFC00, 0xF063, 0xFC01, 0xFC00, 0xFC02, 0xFC03, 0xFC04, 0xFC05,
+                                    0xFC06, 0xFC07, 0xFC08, 0xFC0F, 0xFC00, 0xF063, 0xFC01, 0xFC10 };
+    const uint8_t val[] = { 0x00, 0x07, 0x00, 0x00, fc00, 0xD0, 0x20, 0x10, fc05,
+                            0x01, 0x20, fc08, 0x00, (uint8_t)(fc00 & 0xF0), 0x14, 0x02, 0x01 };
+    static const uint8_t mask[] = { 0x40, 0x07, 0x04, 0x02, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                                    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x14, 0x02, 0xFF };
+    for (unsigned k = 0; k < 17; k++, ++*i) {
+        CHECK(*i < wlog_n && wlog[*i].a == seq[k]);
+        CHECK((wlog[*i].v & mask[k]) == val[k]);
+    }
+}
+static void wlog_start(void) { wlog_n = 0; wlog_on = 1; }
+static void wlog_end(void) {                   /* keep the accesses the checks are about */
+    unsigned n = 0;
+    wlog_add(0); wlog_on = 0;
+    for (unsigned i = 0; i + 1 < wlog_n; i++) {
+        uint16_t a = wlog[i].a;
+        if ((a >= 0xFC00 && a <= 0xFC10) || a == 0xF063 || a == 0xFC3B || a == HDMI_AUD_FIFO_CTRL) wlog[n++] = wlog[i];
+    }
+    wlog_n = n;
+}
+/* The first step of a lock: FIFO into reset, then the setting for up to 48 kHz, whatever the rate was */
+static void pll_lock_is(uint8_t band, uint8_t fc05, uint8_t fc08) {
+    unsigned i = 2;
+    wlog_start(); audio_rx_pll_lock(band); wlog_end();
+    CHECK(wlog_n == 19 && wlog[0].a == HDMI_AUD_FIFO_CTRL && (wlog[0].v & 1) && wlog[1].a == 0xFC3B && !(wlog[1].v & 1));
+    pll_writes(&i, fc05, fc08, 0x67);
+}
+/* A poll or a lock (with the FIFO reset it starts with) that finds this N at 148.5 MHz */
+static void pll_rate_is(int lock, unsigned n, int changes, uint8_t fc05, uint8_t fc08, uint8_t fc00, uint32_t asrc_in) {
+    unsigned i = 0;
+    acr_n_ = n;
+    wlog_start(); if (lock) audio_on_hdmi_lock(); else audio_poll_rate(); wlog_end();
+    if (changes) {
+        CHECK(i + 2 < wlog_n && wlog[i].a == HDMI_AUD_FIFO_CTRL && (wlog[i].v & 1) && wlog[i + 1].a == 0xFC3B && !(wlog[i + 1].v & 1));
+        i += 2;
+        pll_writes(&i, fc05, fc08, fc00);
+    } else if (lock) {
+        CHECK(wlog_n == 4 && (wlog[0].v & 1) && !(wlog[1].v & 1)); i = 2;
+    }
+    if (changes || lock) {
+        CHECK(i + 2 == wlog_n && wlog[i].a == HDMI_AUD_FIFO_CTRL && !(wlog[i].v & 1) && wlog[i + 1].a == 0xFC3B && (wlog[i + 1].v & 1));
+    } else CHECK(wlog_n == 0);
+    CHECK((regs[0xF842] | regs[0xF843] << 8 | (uint32_t)regs[0xF844] << 16) == asrc_in);
+    CHECK(audio_get_rate() == asrc_in);
+}
+/* The first poll that finds a rate of another class: nothing is written, the rate stays */
+static void pll_poll_waits(unsigned n, uint32_t rate_was) { pll_rate_is(0, n, 0, 0, 0, 0, rate_was); }
+/* Polls with the FIFO wedged, each recovery followed by what hdmirx_poll() does then: how many? */
+static unsigned wedged_polls(unsigned n) {
+    unsigned r = 0;
+    while (n--) if (audio_poll_rate()) { r++; audio_on_hdmi_lock(); }
+    return r;
+}
+static void pll_test(void) {
+    double t_was = t;
+    tmds = 148500e3; htot = 2200; vtot = 1125; k_px = 1; acr_cts_ = 148500; acr_n_ = 6144;
+#ifdef BOARD_MS2131
+    /* up to 48 kHz: one setting in every TMDS band (04/40 disturbed the audio at 480p) */
+#define LOW_BAND_05 0x06
+#define LOW_BAND_08 0x00
+#define MID_BAND_05 0x06
+#define MID_BAND_08 0x00
+#else
+    /* up to 48 kHz: 05/80 from 50 to 100 MHz as before, and not 04/40 below it any more */
+#define LOW_BAND_05 0x06
+#define LOW_BAND_08 0x00
+#define MID_BAND_05 0x05
+#define MID_BAND_08 0x80
+#endif
+    pll_lock_is(0, LOW_BAND_05, LOW_BAND_08); pll_lock_is(1, MID_BAND_05, MID_BAND_08); pll_lock_is(2, 0x06, 0x00);
+    pll_rate_is(1, 6144, 0, 0, 0, 0, 48000);
+    pll_rate_is(0, 6144, 0, 0, 0, 0, 48000);
+    pll_rate_is(0, 5645, 0, 0, 0, 0, 44100);   /* 44.1 kHz: the resampler only */
+    /* a higher rate has to be there at two polls in a row: one reading (a CTS left from another mode) is none */
+    pll_poll_waits(12288, 44100);
+    pll_rate_is(0, 5645, 0, 0, 0, 0, 44100);
+    pll_poll_waits(12288, 44100);              /* the reading before the last doesn't count */
+    pll_rate_is(0, 12288, 1, 0x05, 0x80, 0x37, 96000); CHECK(!(audio_get_health() & 2) && !(regs[0xF841] & 8));
+    pll_rate_is(0, 12288, 0, 0, 0, 0, 96000);
+    pll_rate_is(0, 11290, 0, 0, 0, 0, 88200);
+    acr_cts_ = 0; pll_poll_waits(11290, 88200); acr_cts_ = 148500; /* nor is one poll without ACR values */
+    pll_rate_is(0, 11290, 0, 0, 0, 0, 88200);
+    /* a relock writes what it always did, in any band, and the lock after it finds the rate again */
+    pll_lock_is(0, LOW_BAND_05, LOW_BAND_08); pll_lock_is(2, 0x06, 0x00);
+    pll_rate_is(1, 11290, 1, 0x05, 0x80, 0x37, 88200);
+    pll_rate_is(1, 11290, 0, 0, 0, 0, 88200);  /* a FIFO reset without a relock keeps it */
+    /* above 96 kHz: not supported. The setting is a guess, the resampler stays on, health says so */
+    pll_poll_waits(24576, 88200);
+    pll_rate_is(0, 24576, 1, 0x04, 0x40, 0x17, 192000); CHECK((audio_get_health() & 2) && !(regs[0xF841] & 8));
+    pll_rate_is(0, 22579, 0, 0, 0, 0, 176400); CHECK((audio_get_health() & 2) && !(regs[0xF841] & 8));
+    pll_poll_waits(6144, 176400);
+    pll_rate_is(0, 6144, 1, 0x06, 0x00, 0x67, 48000); CHECK(!audio_get_health());  /* back to the band of the last lock */
+    /* a source that is there with 96 kHz: the lock starts from the 48 kHz setting, and the rate found
+     * while the FIFO is in reset brings its own. Signal loss in between changes nothing about that */
+    pll_lock_is(1, MID_BAND_05, MID_BAND_08);
+    pll_rate_is(1, 12288, 1, 0x05, 0x80, 0x37, 96000);
+    audio_on_hdmi_unlock();
+    pll_lock_is(2, 0x06, 0x00);
+    pll_rate_is(1, 12288, 1, 0x05, 0x80, 0x37, 96000);
+    /* a wedged FIFO above 48 kHz: two recoveries, then no more until the FIFO has run */
+    regs[HDMI_PDEC_AUD_STS] = 0x80; regs[HDMI_AUD_FIFO_STS] = 0x1D; fifo_fill = 0;
+    CHECK(wedged_polls(200) == 2 && (audio_get_health() & 1));
+    CHECK(wedged_polls(200) == 0);
+    fifo_fill = 0x100; CHECK(wedged_polls(1) == 0 && !audio_get_health()); fifo_fill = 0;
+    CHECK(wedged_polls(200) == 2);
+    /* up to 48 kHz: every 3 s, as before */
+    pll_lock_is(2, 0x06, 0x00);
+    pll_rate_is(1, 6144, 0, 0, 0, 0, 48000);
+    CHECK(wedged_polls(200) >= 5);
+    regs[HDMI_PDEC_AUD_STS] = 0; regs[HDMI_AUD_FIFO_STS] = 0; fifo_fill = 0x100;
+    pll_rate_is(0, 6144, 0, 0, 0, 0, 48000);
+    audio_stream_stop();
+    t = t_was;
+    printf("receiver PLL follows the audio rate: ok\n");
+}
+
 int main(void) {
     srand(1);
     audio_init(); CHECK(!(regs[0xF841] & 8));
+    pll_test();
     mode(65000, 1344, 806, 1, 6144, 65000, -30.6, -36);        locks("1024x768, Pi 5", 120, 3e-4);
     mode(148500, 2200, 1125, 1, 6144, 148500, 35, 60);         locks("1080p60", 120, 3e-4);
     mode(148351.648, 2200, 1125, 1, 5824, 140625, -90, 40);    locks("1080p59.94", 120, 3e-4);

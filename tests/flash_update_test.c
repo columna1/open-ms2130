@@ -94,6 +94,7 @@ static uint8_t code[0x1000];        /* the running program */
 #define CODE_BYTE(a) (*code_at(a))
 static const uint8_t *code_at(unsigned a) { CHECK(a < 0x1000 - 0x30); return &code[a]; }
 
+void usb_hid_drain_long(void) {}   /* no USB here */
 #include "../src/spi_flash.c"
 #include "../src/flash_update.c"
 #include "../src/settings.c"

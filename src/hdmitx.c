@@ -81,6 +81,7 @@ static __xdata uint16_t tx_polls;
 __xdata uint8_t hdmitx_dbg_out;
 __xdata uint8_t hdmitx_dbg_starts;
 __xdata uint8_t hdmitx_dbg_resyncs;
+static void blank_apply(uint8_t starting);
 static __xdata uint8_t tx_clk_wait;
 
 static __xdata uint16_t tx_clk;      /* TMDS rate (raw CKM count), colour space, depth and AVI */
@@ -150,9 +151,7 @@ static const __code regop_t run_ops[] = {
     REG_CLR(0xFB35,            0x30),
     REG_MOD(0xFB32,            0x0F, 0x01),
     REG_SET(0xFD01,            0x03), /* release the reset */
-    REG_CLR(0xFB07,            0x02), /* picture on: either bit set = black output */
-    REG_CLR(0xFB07,            0x04),
-    REG_END
+    REG_END                                  /* blank_apply(1u) follows: picture and audio on, or the blank */
 };
 
 /* PHY registers: the first four are the same for every mode, the last three depend on the link
@@ -240,6 +239,7 @@ static void out_tick(void) {
         } else if (hdmitx_dbg_out == OUT_POWERING) {
             run_table(run_ops);
             send_infoframes();
+            blank_apply(1u);                      /* picture on, or still the blank */
             hdmitx_dbg_out = OUT_ON;
             hdmitx_dbg_starts++;
             (void)rx_clk_event();                 /* whatever came before this start */
@@ -352,6 +352,51 @@ static void hdr_off_now(void) {
     tx_held = 1u;
     tx_stale = 0u;
     edid_apply_monitor(hdmitx_edid);
+}
+
+/* Blank: a solid colour on HDMI OUT in place of the picture. Live only: a card always boots with its
+ * output showing. Colours are R, G, B: the output is always RGB here. The fill colour is what the
+ * transmitter sends while its picture mute (0xFB07 bit 1) is set: the enable bit alone changes
+ * nothing, and the mute alone gives black (checked on an MS2131, Dell G2724D).
+ * 0xFB07 bit 2 is taken to be the audio mute of HDMI OUT, which is NOT checked here: it is only
+ * ever set together with bit 1, where the picture is gone anyway. */
+#define TX_FILL_RGB     0xFB10u /* 3 bytes */
+#define TX_FILL_EN      0xFB13u /* bit 0 */
+static __xdata uint8_t tx_blank;            /* 0 = off, 1 black, 2 white, 3 red, 4 green, 5 blue */
+static __xdata uint8_t tx_blank_mute;       /* 1 = no audio either while blanked */
+static const __code uint8_t fill_rgb[5][3] = {
+    { 0x00, 0x00, 0x00 }, { 0xFF, 0xFF, 0xFF }, { 0xFF, 0x00, 0x00 }, { 0x00, 0xFF, 0x00 }, { 0x00, 0x00, 0xFF }
+};
+
+/* starting = 1 from the output start, as its last step: it releases the two mutes of 0xFB07 (either
+ * bit set = black output), or keeps them set for a blank, so that a restart of the output never shows
+ * a live frame in between. An output that is off or still powering up keeps its mutes as they are:
+ * the start comes through here again. */
+static void blank_apply(uint8_t starting) {
+    uint8_t m;
+
+    if (tx_blank) {
+        XREG(TX_FILL_RGB) = fill_rgb[tx_blank - 1u][0];
+        XREG(TX_FILL_RGB + 1u) = fill_rgb[tx_blank - 1u][1];
+        XREG(TX_FILL_RGB + 2u) = fill_rgb[tx_blank - 1u][2];
+        XREG(TX_FILL_EN) |= 0x01;
+    } else {
+        XREG(TX_FILL_EN) &= (uint8_t)~0x01;
+    }
+    if (!starting && hdmitx_dbg_out != OUT_ON) return;
+    m = XREG(0xFB07) & (uint8_t)~0x06;
+    if (tx_blank) m |= tx_blank_mute ? 0x06 : 0x02;
+    XREG(0xFB07) = m;
+}
+
+void hdmitx_set_blank(uint8_t colour, uint8_t mute) {
+    tx_blank = (colour > 5u) ? 1u : colour;
+    tx_blank_mute = (tx_blank && mute) ? 1u : 0u;
+    blank_apply(0u);
+}
+
+uint8_t hdmitx_get_blank(void) {
+    return tx_blank;
 }
 
 void hdmitx_set_hdr(uint8_t on) {

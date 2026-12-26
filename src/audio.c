@@ -11,11 +11,17 @@
 #endif
 
 static __xdata uint8_t  audio_muted;
+#ifndef BOARD_MS2130S
+static __xdata uint8_t  audio_blank_mute;   /* blank with its audio (usb_hid.c): 1 = the USB capture only, 2 = the analogue output too */
+#endif
 static __xdata uint8_t  audio_streaming;
 static __xdata uint32_t audio_last_rate = 48000uL;
 static __xdata uint8_t  audio_vol_db;      /* attenuation in dB, 0..40 */
 static __xdata uint8_t  aud_wedge_ticks;
 static __xdata uint8_t  aud_recover_holdoff;
+#ifndef BOARD_MS2130S
+static __xdata uint8_t  aud_hi_tries;      /* wedge recoveries tried above 48 kHz since the FIFO last ran */
+#endif
 static __xdata uint8_t  aud_health;
 __xdata uint8_t aud_dbg_recovers;          /* RX audio FIFO wedge recoveries */
 
@@ -112,15 +118,115 @@ static uint32_t audio_detect_hdmi_rate(void) {
     return audio_rates[i].rate;
 }
 
-/* Follow the source's sample rate */
-static uint32_t audio_update_rate(void) {
+/* HDMI RX audio FIFO reset & audio wrapper clock */
+static void audio_fifo_hold(void) {
+    dwc_hdmi_mod32(HDMI_AUD_FIFO_CTRL, 0x00000001uL, 0x00000001uL);
+    XREG(0xFC3B) &= (uint8_t)~0x01;
+}
+
+#ifndef BOARD_MS2130S    /* it has audio_s_clock_set() */
+/*
+ * The receiver's PLL at 0xFC00..0xFC10 also clocks its audio FIFO, and what it needs depends on the
+ * sample rate. Measured on an MS2131 with 1080p60 and 2560x1440p60 (148.5 and 241.5 MHz):
+ *   32 / 44.1 / 48 kHz    0xFC05 = 06, 0xFC08 = 00, 0xFC00 = 6x
+ *   88.2 / 96 kHz         0xFC05 = 05, 0xFC08 = 80, 0xFC00 = 3x
+ *   176.4 / 192 kHz       0xFC05 = 04, 0xFC08 = 40, 0xFC00 = 1x   (not tried on hardware, and not
+ *                         supported: nothing says the resampler takes them. Health b1 is set)
+ * With the first row, 88.2 kHz and up wedge the FIFO (0xE27C = 0x1D, see audio_poll_rate()); with
+ * the second, 96 kHz plays at the right pitch and level and the picture stays locked.
+ * Up to 48 kHz the values used to follow the TMDS clock (04/40 below 50 MHz, 05/80 below 100 MHz).
+ * Below 50 MHz that is wrong on both chips: with 04/40, 48 kHz at 480p was disturbed in every
+ * recording on an MS2131 (0.5 to 3 s of 8 s) and distorted and off pitch on an MS2130 (with a
+ * Raspberry Pi 5 as the source; another MS2130 with a laptop was clean), and clean with the first
+ * row written in its place, picture and link error counters unchanged. So the first row is used
+ * there on both. On the MS2131 it is used below 100 MHz as well (05/80 was no better at 720p60);
+ * the MS2130 keeps 05/80 in that band, where its audio measured clean.
+ * 0xFC16 reads 7 with a setting that fits the rate, 3 with the first row at 48 kHz and 1 when wedged.
+ * The steps are the ones of every lock, and take as long (delay_ms_approx(10u): it serves USB, but
+ * the genlock isn't polled meanwhile). A lock writes the setting for up to 48 kHz, where and as it
+ * always did; a higher rate found after it, or later, brings its own (audio_update_rate()).
+ */
+static __xdata uint8_t aud_pll_cls;    /* what the PLL is set for: 0 = up to 48 kHz, 1 = 88.2 / 96, 2 = 176.4 / 192 */
+static __xdata uint8_t aud_pll_band;   /* TMDS band of the last lock (0 < 50 MHz, 1 < 100 MHz, 2 above) */
+static __xdata uint8_t aud_cls_seen;   /* class of the rate at the last poll */
+static const __code uint8_t aud_pll_fc08[3] = { 0x40u, 0x80u, 0x00u };
+static const __code uint8_t aud_pll_fc00[3] = { 0x67u, 0x37u, 0x17u };
+
+static void audio_pll_set(void) {
+    uint8_t k = aud_pll_band;
+
+    if (aud_pll_cls) k = 2u - aud_pll_cls;
+#ifdef BOARD_MS2131
+    else k = 2u;                    /* by the rate alone: see above */
+#else
+    else if (k == 0u) k = 2u;       /* below 50 MHz 04/40 distorts 48 kHz here as well */
+#endif
+    XREG(0xFC01) &= (uint8_t)~0x40; /* Clear PHY powerdown bit 6 */
+    XREG(0xFC00) |= 0x07;           /* Assert PHY PLL reset */
+    XREG(0xF063) &= (uint8_t)~0x04;
+    XREG(0xFC01) &= (uint8_t)~0x02;
+    XREG(0xFC00)  = aud_pll_fc00[aud_pll_cls];
+    XREG(0xFC02)  = 0xD0;
+    XREG(0xFC03)  = 0x20;
+    XREG(0xFC04)  = 0x10;
+    XREG(0xFC05)  = 0x04u + k;
+    XREG(0xFC06)  = 0x01;
+    XREG(0xFC07)  = 0x20;
+    XREG(0xFC08)  = aud_pll_fc08[k];
+    XREG(0xFC0F)  = 0x00;
+    XREG(0xFC00) &= (uint8_t)~0x07; /* Release PHY PLL reset */
+    delay_ms_approx(10u);
+    XREG(0xF063) |= 0x14;
+    XREG(0xFC01) |= 0x02;
+    XREG(0xFC10)  = 0x01;
+}
+
+/* First step of a lock or relock. The audio FIFO is in reset from here until audio_on_hdmi_lock(),
+ * which follows every lock: a source that is at 88.2 kHz or more doesn't run it on this setting */
+void audio_rx_pll_lock(uint8_t band) {
+    audio_fifo_hold();
+    aud_pll_band = band;
+    aud_pll_cls = 0u;
+    audio_pll_set();
+}
+
+/*
+ * Follow the source's sample rate. held: the caller has the FIFO in reset, and it is released here.
+ * A rate of another class gets its PLL setting with the FIFO in reset: written under a FIFO that
+ * is already wedged, the setting alone doesn't get it going again. From the poll (!held) only once
+ * two polls in a row found that class: a CTS left over from another video mode or one bad read is
+ * no rate change, and nothing follows it. The FIFO runs that poll longer on the old setting.
+ */
+static uint32_t audio_update_rate(uint8_t held) {
     uint32_t rate = audio_detect_hdmi_rate();
+    uint8_t  cls  = (uint8_t)(rate >> 16);   /* 0x00BB80, 0x017700, 0x02EE00: 0, 1, 2 */
+
+    if (cls != aud_pll_cls) {
+        if (!held) {
+            if (cls != aud_cls_seen) {
+                aud_cls_seen = cls;
+                return audio_last_rate;
+            }
+            audio_fifo_hold();
+        }
+        aud_pll_cls = cls;
+        aud_hi_tries = 0u;
+        audio_pll_set();
+        held = 1u;
+    }
+    aud_cls_seen = cls;
+    if (held) {
+        delay_ms_approx(2u);
+        dwc_hdmi_mod32(HDMI_AUD_FIFO_CTRL, 0x00000001uL, 0x00000000uL);
+        XREG(0xFC3B) |= 0x01;
+    }
     if (rate != audio_last_rate) {
         audio_last_rate = rate;
         audio_asrc_configure(rate);
     }
     return rate;
 }
+#endif
 
 /*
  * Audio clock servo. The device's 48 kHz audio clock (0xF084..0xF086 divider, N/M with
@@ -911,6 +1017,7 @@ static const __code regop_t audio_init_table[] = {
     REG_WR (0xF0B5, 0x1F),
     REG_WR (0xF0B6, 0xDF),
     REG_CLR(0xF0B1, 0x02),
+    REG_CLR(0xF0B0, 0x04),                  /* a blank's mute from before a restart (the register keeps it) */
     REG_SET(0xF0B0, 0x01),
 
     REG_WR (0xF0A0, 0x09),
@@ -967,31 +1074,40 @@ void audio_init(void) {
     EA = 1;
 }
 
+#ifdef BOARD_MS2130S
+/* With the RX audio FIFO in reset: set the clock for the source's rate, then release the FIFO */
+static void audio_s_rate_clock(void) {
+    static __xdata uint32_t rate;
+    uint8_t mode = audio_s_clock_mode(audio_detect_hdmi_rate());
+    audio_s_clock_set(mode ? mode : 0x81u);
+    aud_dbg_clk = mode;
+    delay_ms_approx(10u);
+    aud_dbg_clk_sts = XREG(0xFC16) & 0x07u;
+    dwc_hdmi_mod32(HDMI_AUD_FIFO_CTRL, 0x00000001uL, 0x00000000uL);
+    XREG(0xFC3B) |= 0x01;
+    rate = audio_detect_hdmi_rate();
+    if (rate != audio_last_rate) {
+        audio_last_rate = rate;
+        audio_asrc_configure(rate);
+    }
+}
+#endif
+
 void audio_on_hdmi_lock(void) {
     /* Mute HDMI RX audio during FIFO reset pulse to prevent clicks/pops on mode switches.
      * Keep the MS2130 ASRC (0xF841), I2S bridge (0xF0B1), and 0xF100 packetizer running
      * continuously so DWC3 Isoch IN EP 5 never starves or loses TRB ring phase. */
     dwc_hdmi_mod32(HDMI_AUD_MUTE_CTRL, HDMI_AUD_MUTE_MASK, HDMI_AUD_MUTE_MASK);
 
-    /* Pulse HDMI RX audio FIFO reset & enable audio wrapper clock */
-    dwc_hdmi_mod32(HDMI_AUD_FIFO_CTRL, 0x00000001uL, 0x00000001uL);
-    XREG(0xFC3B) &= (uint8_t)~0x01;
+    /* Pulse HDMI RX audio FIFO reset & enable audio wrapper clock. Within the pulse: detect the
+     * HDMI ACR sample rate and set the PLL for it if it needs another setting. After it: update
+     * the ASRC, only if the rate actually changed */
+    audio_fifo_hold();
 #ifdef BOARD_MS2130S
-    {
-        uint8_t mode = audio_s_clock_mode(audio_detect_hdmi_rate());
-        audio_s_clock_set(mode ? mode : 0x81u);
-        aud_dbg_clk = mode;
-    }
-    delay_ms_approx(10u);
-    aud_dbg_clk_sts = XREG(0xFC16) & 0x07u;
+    audio_s_rate_clock();
 #else
-    delay_ms_approx(2u);
+    audio_update_rate(1u);
 #endif
-    dwc_hdmi_mod32(HDMI_AUD_FIFO_CTRL, 0x00000001uL, 0x00000000uL);
-    XREG(0xFC3B) |= 0x01;
-
-    /* Detect HDMI ACR sample rate & update ASRC only if the rate actually changed */
-    audio_update_rate();
 
     /* Cleanly tear down EP 5 + 0xF100 so DWC3 re-arms with a fresh TRB ring & uframe
      * on the next XFERNOTREADY (~1 ms later), preventing silent 0-byte Isoch stalls
@@ -1041,7 +1157,7 @@ uint8_t audio_poll_rate(void) {
 #ifdef BOARD_MS2130S
     uint32_t rate;
 #else
-    uint32_t rate = audio_update_rate();
+    uint32_t rate = audio_update_rate(0u);
 #endif
     uint16_t fill;
     uint8_t  sts;
@@ -1063,7 +1179,11 @@ uint8_t audio_poll_rate(void) {
     if (aud_recover_holdoff) aud_recover_holdoff--;
     fill = (uint16_t)(dwc_hdmi_read32(HDMI_AUD_FIFO_FILL) & 0xFFFFuL);
     sts  = XREG(HDMI_AUD_FIFO_STS);
+#ifdef BOARD_MS2130S
     aud_health = (rate > 48000uL) ? 0x02u : 0u;
+#else
+    aud_health = (aud_pll_cls > 1u) ? 0x02u : 0u;
+#endif
 
     /* If HDMI RX audio FIFO latched full/overflowed (e.g. cold boot into 480p),
      * pulse FIFO reset cleanly so audio recovers automatically within ~100 ms. */
@@ -1075,23 +1195,34 @@ uint8_t audio_poll_rate(void) {
 
     /*
      * Wedged RX audio FIFO: sample packets arrive (PDEC_AUD_STS bit 7) but the FIFO stays
-     * empty with its under/overflow flags latched (0xE27C = 0x1D instead of 0x06). An
-     * 88.2..192 kHz stream does this (the MS2130 audio path only handles <= 48 kHz; the
-     * EDIDs don't offer more) and it stays wedged after the source goes back to 48 kHz.
-     * FIFO reset, DMI resets, mute and ASRC toggles don't clear it; re-running the RX PHY
-     * CDR init does (it costs a video glitch), so only try at <= 48 kHz, after ~0.5 s,
-     * at most every ~3 s.
+     * empty with its under/overflow flags latched (0xE27C = 0x1D instead of 0x06). A
+     * rate the PLL setting doesn't fit does this (see audio_pll_set()), and it stays
+     * wedged after the source goes back to 48 kHz. FIFO reset, DMI resets, mute and ASRC
+     * toggles don't clear it; re-running the RX PHY CDR init does (it costs a video
+     * glitch), so only try after ~0.5 s, at most every ~3 s. Above 48 kHz the rate was
+     * running for up to two polls before the setting followed it, so the FIFO may be wedged
+     * by then: twice at most there, until it has run (not tried on hardware).
      */
     if ((XREG(HDMI_PDEC_AUD_STS) & 0x80u) && fill == 0u && (sts & 0x18u)) {
         aud_health |= 0x01u;
+#ifdef BOARD_MS2130S
         if (rate <= 48000uL && !aud_recover_holdoff && ++aud_wedge_ticks >= 5u) {
+#else
+        if ((!aud_pll_cls || aud_hi_tries < 2u) && !aud_recover_holdoff && ++aud_wedge_ticks >= 5u) {
+#endif
             aud_wedge_ticks = 0u;
             aud_recover_holdoff = 30u;
             aud_dbg_recovers++;
+#ifndef BOARD_MS2130S
+            aud_hi_tries++;
+#endif
             return 1u;
         }
     } else {
         aud_wedge_ticks = 0u;
+#ifndef BOARD_MS2130S
+        if (fill) aud_hi_tries = 0u;
+#endif
     }
     return 0u;
 }
@@ -1230,7 +1361,7 @@ static void audio_apply_gain(void) {
     /* attenuation: out = in x (256 - v) / 256, 0xFF = silent */
     XREG(0xD2A3) = audio_muted ? 0xFFu : (uint8_t)~audio_vol_gain[audio_vol_db];
 #else
-    XREG(REG_AUD_GAIN) = audio_muted ? 0u : audio_vol_gain[audio_vol_db];
+    XREG(REG_AUD_GAIN) = (audio_muted || audio_blank_mute == 2u) ? 0u : audio_vol_gain[audio_vol_db];
 #endif
 }
 
@@ -1244,6 +1375,33 @@ void audio_set_mute(uint8_t muted) {
 uint8_t audio_get_mute(void) {
     return audio_muted;
 }
+
+#ifndef BOARD_MS2130S    /* no blank there */
+/*
+ * Silence for a blanked capture, on top of the host's own mute. 0xF0B0 bit 2 zeroes the samples on their
+ * way to USB and leaves the analogue output alone (measured: exact zeros in the capture, the jack unchanged).
+ * mode 2 (HDMI OUT is blanked as well) also takes the gain to 0, which silences the analogue output too.
+ * A stream's first two packets are what the last stream left in the USB SRAM (measured: 84 old samples
+ * in the first 2 ms), so a mute that starts between streams clears them.
+ */
+void audio_set_blank_mute(uint8_t mode) {
+    uint8_t i;
+    audio_blank_mute = mode;
+    if (mode) XREG(0xF0B0) |= 0x04u;
+    else XREG(0xF0B0) &= (uint8_t)~0x04u;
+    audio_apply_gain();
+    if (mode && !audio_streaming) {
+        for (i = 0u; i < 50u; i++) {        /* 49 samples at most in a packet */
+            dwc3_mem_write32((uint16_t)(DWC3_DMA_AUDIO_BUF + ((uint16_t)i << 2)), 0uL);
+            dwc3_mem_write32((uint16_t)(DWC3_DMA_AUDIO_BUF1 + ((uint16_t)i << 2)), 0uL);
+        }
+    }
+}
+
+uint8_t audio_is_silent(void) {
+    return (audio_muted || audio_blank_mute == 2u) ? 1u : 0u;
+}
+#endif
 
 void audio_set_volume(int16_t vol) {
     /* round to whole dB (vol is <= 0 in 1/256 dB) and clamp to 0..40 dB attenuation */

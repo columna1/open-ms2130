@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include <stddef.h>
 #include "edid.h"
+#include "usb_hid.h"
 #include "hdmirx.h"
 #include "settings.h"
 #include "spi_flash.h"
@@ -33,8 +34,12 @@ static uint8_t store_ok(void) {
 }
 
 static uint16_t buf_crc(void) {
-    uint16_t crc = settings_crc16(0xFFFFu, edid_buf, 128u);
-    return settings_crc16(crc, &edid_buf[128], 128u);
+    uint16_t crc = 0xFFFFu;
+    for (uint16_t off = 0; off < EDID_LEN; off += CHUNK) {
+        crc = settings_crc16(crc, &edid_buf[off], CHUNK);
+        usb_hid_drain_long();   /* the whole buffer in one go is too long for a video stream's events */
+    }
+    return crc;
 }
 
 /* CRC of the 256 saved bytes, read back from flash in small chunks */
@@ -43,6 +48,7 @@ static uint16_t flash_crc(void) {
     for (uint16_t off = 0; off < EDID_LEN; off += CHUNK) {
         spi_flash_read(EDID_FLASH_ADDR + off, chunk, CHUNK);
         crc = settings_crc16(crc, chunk, CHUNK);
+        usb_hid_drain_long();
     }
     return crc;
 }

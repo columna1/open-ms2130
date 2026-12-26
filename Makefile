@@ -29,8 +29,17 @@ ifeq ($(BOARD),ms2131)
 SRCS += src/hdmitx.c src/codec.c
 endif
 ifeq ($(BOARD),ms2130s)
-# Its own video driver instead of these
+# Its own video driver instead of these. Its ROM loader is another one, so no restart through it
 SRCS := $(filter-out src/video.c src/video_clock.c src/video_timing.c src/genlock.c,$(SRCS)) src/video_s.c src/flash_update.c
+else
+# Restart through the mask ROM's flash loader (src/reload.h), on both boards: two short pieces of code at
+# fixed addresses, which line up with the ROM's code. The image reaches up to the second one, so it is 0xF6EB
+# bytes of code whatever the firmware's own size; the bytes in between stay 0xFF, which the flash tool does
+# not write.
+# PACK_CHECK: `make verify` fails when the bytes are not there, or when the firmware has grown into them.
+SRCS += src/reload.c src/reload_catch.c
+LDFLAGS += -Wl-bRLDSW=0xF20B -Wl-bRLDCATCH=0xF6E3
+PACK_CHECK = --pin F20B=F000000000000080FE --pin F6E3=90FFFF7401F080FE --code-len F6EB
 endif
 # The flash is nearly full, so each file gets the optimizations that make it smallest, as far as the
 # direct-addressed internal RAM allows: SDCC's spill locations (sloc) for gcse / loop invariants go in DSEG
@@ -59,7 +68,8 @@ OUTLINE_KEEP = aclk_t0_isr evt_waiting evt_next video_genlock_poll gl_time gl_av
             dwc3_uframe dwc3_reg_read dwc3_reg_write dwc3_mem_read32 dwc3_mem_write32 \
             spi_xfer spi_read_end spi_flash_write_page dwc3_mem_read_bytes ep0_put ep0_flush \
             dwc_hdmi_read32 dwc_hdmi_write32 dwc_hdmi_mod32 \
-            hdmirx_get_pixclk_raw video_pkt_progress hdmitx_poll hdmitx_has_monitor
+            hdmirx_get_pixclk_raw video_pkt_progress hdmitx_poll hdmitx_has_monitor \
+            reload_switch reload_go reload_catch
 ifeq ($(BOARD),ms2130s)
 # Every pass or every byte; wd_restart moves the stack, so it can't call anything
 OUTLINE_KEEP += wd_restart hdmirx_s_watch audio_stall_poll uvc_stall_poll flash_trial_poll \
@@ -102,10 +112,10 @@ ifeq ($(BOARD),ms2130s)
 else
 	$(PYTHON) tools/pack_fw.py $< $@
 endif
-	$(PYTHON) tools/pack_fw.py $(VERIFY) $@
+	$(PYTHON) tools/pack_fw.py $(VERIFY) $(PACK_CHECK) $@
 
 verify: $(B)/open_ms2130.bin
-	$(PYTHON) tools/pack_fw.py $(VERIFY) $<
+	$(PYTHON) tools/pack_fw.py $(VERIFY) $(PACK_CHECK) $<
 
 ifeq ($(BOARD),ms2130s)
 # Exercise the linked image without a stock header or physical hardware.
@@ -117,24 +127,56 @@ test-boot: $(B)/open_ms2130.ihx
 $(B)/open_ms2130.bin: FORCE
 endif
 
-# Writes nothing when the card is another board than BOARD
-flash: $(B)/open_ms2130.bin $(B)/open-ms2130-flash
-	$(B)/open-ms2130-flash $(FLASH_ARGS) $<
+# Our own flasher. Linux/macOS: libusb-1.0. Windows: no libusb, it uses the Windows HID driver
+# like open-ms2130-ctl below, and so only the slow HID protocol; `make flash-tool` in MSYS2, or
+# cross-compile with `make flash-tool-win` (WIN_CC as for ctl-win). One static .exe.
+WIN_CC ?= x86_64-w64-mingw32-gcc
+ifeq ($(OS),Windows_NT)
+FLASH_TOOL = $(B)/open-ms2130-flash.exe
+else
+FLASH_TOOL = $(B)/open-ms2130-flash
+endif
+flash-tool: $(FLASH_TOOL)
+flash-tool-win: $(B)/open-ms2130-flash.exe
 
-# Our own flasher (Linux/macOS, libusb-1.0)
-flash-tool: $(B)/open-ms2130-flash
+# Writes nothing when the card is another board than BOARD
+flash: $(B)/open_ms2130.bin $(FLASH_TOOL)
+	$(FLASH_TOOL) $(FLASH_ARGS) $<
+
 $(B)/open-ms2130-flash: tools/open_ms2130_flash.c | $(B)
 	$(CC) -O2 -Wall -Wextra $< -o $@ $$(pkg-config --cflags --libs libusb-1.0)
 
-# Its board checks and both protocols against simulated cards (needs the libusb header, no card)
+$(B)/open-ms2130-flash.exe: tools/open_ms2130_flash.c | $(B)
+	$(WIN_CC) -O2 -Wall -Wextra -static $< -o $@ -lsetupapi -lhid
+
+# Its board checks and both protocols against simulated cards, then once more built as for
+# Windows: through a simulated HID class driver, with the slow protocol alone (needs the
+# libusb header, no card)
 flash-test: tests/flash_tool_test.c tools/open_ms2130_flash.c | $(B)
 	$(CC) -O1 -g -Wall -Wextra -fsanitize=undefined -fsanitize-trap=all tests/flash_tool_test.c -o $(B)/flash_tool_test $$(pkg-config --cflags libusb-1.0)
 	$(B)/flash_tool_test
+	$(CC) -O1 -g -Wall -Wextra -fsanitize=undefined -fsanitize-trap=all -DFLASH_SIM_HIDCLASS tests/flash_tool_test.c -o $(B)/flash_tool_hid_test $$(pkg-config --cflags libusb-1.0)
+	$(B)/flash_tool_hid_test
+
+# The libusb build's choice of a card, against a simulated list of USB devices
+flash-test: flash-select-test
+flash-select-test: tests/flash_select_test.c tools/open_ms2130_flash.c | $(B)
+	$(CC) -O1 -g -Wall -Wextra -fsanitize=undefined -fsanitize-trap=all tests/flash_select_test.c -o $(B)/flash_select_test $$(pkg-config --cflags libusb-1.0)
+	cd $(B) && ./flash_select_test
+
+# The Windows build's choice of a card: its real _WIN32 code against a simulated Windows API
+# (tests/fakewin), for the cases no test machine has, like a card Windows gets no details from.
+# Not on Windows, where the real headers are in the way.
+ifneq ($(OS),Windows_NT)
+flash-test: flash-win-select-test
+endif
+flash-win-select-test: tests/flash_win_select_test.c tools/open_ms2130_flash.c $(wildcard tests/fakewin/*.h) | $(B)
+	$(CC) -O1 -g -Wall -Wextra -fsanitize=undefined -fsanitize-trap=all -Itests/fakewin tests/flash_win_select_test.c -o $(B)/flash_win_select_test
+	$(B)/flash_win_select_test
 
 # Host-side telemetry CLI. Linux/macOS: needs libusb-1.0 development files. Windows: no libusb,
 # it uses the Windows HID driver (hid.dll); `make ctl` in MSYS2, or cross-compile with
 # `make ctl-win` (mingw-w64; or WIN_CC="zig cc -target x86_64-windows-gnu"). One static .exe.
-WIN_CC ?= x86_64-w64-mingw32-gcc
 ifeq ($(OS),Windows_NT)
 ctl: ctl-win
 WIN_CC = $(CC)
@@ -149,6 +191,11 @@ $(B)/open-ms2130-ctl: tools/open_ms2130_ctl.c | $(B)
 $(B)/open-ms2130-ctl.exe: tools/open_ms2130_ctl.c | $(B)
 	$(WIN_CC) -O2 -Wall -Wextra -static $< -o $@ -lsetupapi -lhid
 
+# Its command line against simulated sticks (needs the libusb header, no stick)
+ctl-test: tests/ctl_test.c tools/open_ms2130_ctl.c | $(B)
+	$(CC) -O1 -g -Wall -Wextra -fsanitize=undefined -fsanitize-trap=all tests/ctl_test.c -o $(B)/ctl_test $$(pkg-config --cflags libusb-1.0)
+	$(B)/ctl_test
+
 # The CLI's Windows HID transport against a simulated stick with another program on the
 # interface (built for Windows, run under Wine; natively in MSYS2 with WINE=)
 WINE ?= wine
@@ -158,7 +205,7 @@ ctl-win-test: tests/ctl_win_test.c tools/open_ms2130_ctl.c | $(B)
 
 # Host-side test of the HDMI OUT hot-plug / EDID code with simulated registers
 TEST_CC = $(CC) -O1 -g -Wall -Wextra -fsanitize=undefined -fsanitize-trap=all -D_FORTIFY_SOURCE=2 -D__xdata= -D__code= -D__data= '-D__interrupt(n)=' -D__naked= -DBOARD_MS2131 -Isrc
-test: $(wildcard tests/*_test.c) tests/nosig_check.py tests/test_ms2130s.py tools/nosig_jpeg.py $(wildcard src/*.c) $(wildcard src/*.h) | $(B)
+test: $(wildcard tests/*_test.c) tests/nosig_check.py tests/pack_fw_test.py tools/pack_fw.py tests/test_ms2130s.py tools/nosig_jpeg.py $(wildcard src/*.c) $(wildcard src/*.h) | $(B)
 	$(PYTHON) -m unittest discover -s tests -p 'test_*.py'
 	$(TEST_CC) tests/hdmitx_test.c -o $(B)/hdmitx_test
 	$(TEST_CC) tests/codec_test.c -o $(B)/codec_test
@@ -177,20 +224,29 @@ test: $(wildcard tests/*_test.c) tests/nosig_check.py tests/test_ms2130s.py tool
 	$(B)/video_s_test
 	$(B)/audio_s_test
 	$(B)/audio_clock_test
+	$(TEST_CC) -UBOARD_MS2131 -fno-sanitize=alignment,shift tests/audio_clock_test.c -o $(B)/audio_clock_test_ms2130 -lm
+	$(B)/audio_clock_test_ms2130
 	mkdir -p $(B)/nosig_frames
 	$(B)/nosig_test $(B)/nosig_frames
 	$(PYTHON) tests/nosig_check.py $(B)/nosig_frames
 	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S -Wno-unknown-pragmas -fno-sanitize=alignment tests/nosig_test.c -o $(B)/nosig_s_test
 	$(B)/nosig_s_test $(B)/nosig_frames
 	$(PYTHON) tests/nosig_check.py $(B)/nosig_frames ms2130s
+	$(TEST_CC) -I$(B) -Wno-unknown-pragmas -Wno-unused -Wno-int-to-pointer-cast tests/usb_hid_test.c -o $(B)/usb_hid_test
+	$(B)/usb_hid_test
+	$(TEST_CC) -UBOARD_MS2131 -I$(B) -Wno-unknown-pragmas -Wno-unused -Wno-int-to-pointer-cast tests/usb_hid_test.c -o $(B)/usb_hid_test_ms2130
+	$(B)/usb_hid_test_ms2130
+	$(PYTHON) tests/pack_fw_test.py
+test: tests/usb_hid_test.c src/usb_hid.c $(B)/fw_version.h
 
 # Leave local research, backups and release artifacts alone.
 GENERATED = *.rel *.asm *.lst *.rst *.sym open_ms2130.ihx open_ms2130.lk open_ms2130.map \
             open_ms2130.mem open_ms2130.bin fw_version.h open-ms2130-ctl open-ms2130-ctl.exe \
             ctl_win_test.exe hdmitx_test codec_test audio_clock_test flash_tool_test flash_update_test hdmirx_s_test video_s_test audio_s_test nosig_test nosig_s_test nosig_frames/* \
-            open-ms2130-flash
+            open-ms2130-flash open-ms2130-flash.exe settings_test audio_clock_test_ms2130 usb_hid_test usb_hid_test_ms2130 \
+            flash_tool_hid_test flash_select_test flash_win_select_test ctl_test
 clean:
 	rm -f $(foreach dir,build build-ms2131 build-ms2130s,$(addprefix $(dir)/,$(GENERATED)))
 
-.PHONY: all verify flash flash-tool flash-test ctl ctl-win ctl-win-test test clean FORCE
+.PHONY: all verify flash flash-tool flash-tool-win flash-test flash-select-test flash-win-select-test ctl ctl-win ctl-test ctl-win-test test clean FORCE
 FORCE:

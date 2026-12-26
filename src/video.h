@@ -111,6 +111,18 @@ extern __xdata uint16_t cur_htot, cur_vtot, vid_dbg_mem_w, vid_dbg_load;
 #define video_get_fit()        (vid_dbg_fit)
 #define video_get_first_copy() (par_dbg_on)
 #define video_get_fast_sdram() (sdram_turbo)
+
+/* Test pattern in the USB capture of a locked HDMI input (HDMI OUT keeps the live picture):
+ * 0 = off, 1..VIDEO_PATTERNS = generator code + 1
+ * (0xF6EA: 0 black, 1 blue, 2 green, 3 red, 4 white, 5 grid, 6/7 gradients, 8 colour bars, 9/0xA grey
+ * ramps, 0xB grey bars, 0xC RGBW ramps, 0xD stripes, 0xE..0x10 red/green/blue ramp). Live only. */
+#define VIDEO_PATTERNS 17u
+void    video_set_pattern(uint8_t v);
+uint8_t video_get_pattern(void);
+void    video_pattern_apply(uint8_t locked);
+/* Blank the USB capture: a solid colour in place of a locked input, before any test pattern.
+ * 0 = off, 1 black, 2 white, 3 red, 4 green, 5 blue. Live only. HDMI OUT is hdmitx_set_blank(). */
+void    video_set_blank(uint8_t colour);
 #define video_is_gated()       (vid_dbg_pwr_gated)  /* 1 while the idle power gating has the pipeline off */
 #endif
 

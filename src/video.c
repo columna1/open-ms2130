@@ -122,10 +122,46 @@ static void video_timing_configure(void) {
 
     video_apply_bcsh();
 
-    /* Enable built-in hardware color-bar pattern only when HDMI is not locked */
-    XREG(REG_PAT_SEL) = 0x01; /* pattern 1 (0 = black, 9 = gray ramp) */
-    XREG(REG_PAT_EN) = !hdmirx_is_locked();
+    video_pattern_apply(hdmirx_is_locked());
     video_latch();
+}
+
+/* The chip's pattern generator in the capture path (HDMI OUT is tapped before it and stays live).
+ * Unlocked it is always on (pattern 1), as before. Locked it shows the blank colour if the capture
+ * is blanked, else the chosen test pattern, else it is off. The caller latches. */
+static __xdata uint8_t video_pattern;       /* 0 = off, else pattern code + 1 (not saved) */
+static __xdata uint8_t blank_colour;         /* 0 = off, 1 black, 2 white, 3 red, 4 green, 5 blue (not saved) */
+static const __code uint8_t blank_pattern[5] = { 0x00, 0x04, 0x03, 0x02, 0x01 };
+
+void video_pattern_apply(uint8_t locked) {
+    if (!locked) {
+        XREG(REG_PAT_SEL) = 0x01;
+        XREG(REG_PAT_EN) = 0x01;
+    } else if (blank_colour) {
+        XREG(REG_PAT_SEL) = blank_pattern[blank_colour - 1u];
+        XREG(REG_PAT_EN) = 0x01;
+    } else if (video_pattern) {
+        XREG(REG_PAT_SEL) = (uint8_t)(video_pattern - 1u);
+        XREG(REG_PAT_EN) = 0x01;
+    } else {
+        XREG(REG_PAT_EN) = 0x00;
+    }
+}
+
+void video_set_pattern(uint8_t v) {
+    video_pattern = (v > VIDEO_PATTERNS) ? 0u : v;
+    video_pattern_apply(hdmirx_is_locked());
+    XREG(REG_VID_LATCH) = 0x01;         /* not video_latch(): 0xF620 is what the genlock and the watchdog watch */
+}
+
+void video_set_blank(uint8_t colour) {
+    blank_colour = (colour > 5u) ? 1u : colour;
+    video_pattern_apply(hdmirx_is_locked());
+    XREG(REG_VID_LATCH) = 0x01;         /* not video_latch(): 0xF620 is what the genlock and the watchdog watch */
+}
+
+uint8_t video_get_pattern(void) {
+    return video_pattern;
 }
 
 /* Stop the packetizer and the JPEG encoder and hold the video-to-USB bridge in reset */
