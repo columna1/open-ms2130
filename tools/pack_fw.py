@@ -8,6 +8,7 @@ from pathlib import Path
 
 HEADER_LEN = 0x30
 MAX_CODE_LEN = 0x10000 - HEADER_LEN - 4
+MS2130S_CODE_LEN = 0x18000
 
 
 def parse_ihex(text: str) -> bytes:
@@ -73,6 +74,22 @@ def pack_image(code: bytes) -> bytes:
     return bytes(hdr) + code + trailer
 
 
+def pack_ms2130s(code: bytes, template: bytes) -> bytes:
+    """Use one flat link and make the upper CODE window identical in both banks."""
+    if not 0 < len(code) <= 0xFC00:
+        raise ValueError("MS2130S flat link must fit in 0xFC00 bytes")
+    if not verify_image(template, ms2130s=True):
+        raise ValueError("Invalid MS2130S template")
+    if template[2:4] != b"\x80\x00":
+        raise ValueError("Unknown MS2130S header layout")
+    if any(byte != 0xff for byte in template[0x18034:0x19000]):
+        raise ValueError("Template has data in the final firmware erase sector")
+    header = template[:HEADER_LEN]
+    flat = code.ljust(0x10000, b"\xff")
+    payload = flat + flat[0x8000:]
+    return header + payload + struct.pack(">HH", calc_header_csum(header), calc_code_csum(payload))
+
+
 def parse_pin(text: str) -> tuple:
     """ADDR=BYTES, both hex: the code bytes an image must have at a CODE address."""
     addr, _, want = text.partition("=")
@@ -103,11 +120,13 @@ def verify_layout(data: bytes, pins=(), code_len=None) -> bool:
     return ok
 
 
-def verify_image(data: bytes) -> bool:
+def verify_image(data: bytes, *, ms2130s: bool = False) -> bool:
     if len(data) < HEADER_LEN + 4 or data[0] != 0x3C or data[1] != 0xC3:
         print("ERROR: Invalid magic or truncated image", file=sys.stderr)
         return False
-    code_len = (data[2] << 8) | data[3]
+    # MS2130S stock images have a fixed banked payload. The 16-bit
+    # length in the header alone would locate the trailer 64 KiB early.
+    code_len = MS2130S_CODE_LEN if ms2130s else int.from_bytes(data[2:4], "big")
     expected_len = HEADER_LEN + code_len + 4
     if len(data) < expected_len:
         print(f"ERROR: Truncated image ({len(data)} < {expected_len})", file=sys.stderr)
@@ -127,7 +146,12 @@ def verify_image(data: bytes) -> bool:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Pack/verify MS2130 SPI flash images")
-    ap.add_argument("--verify", action="store_true", help="Verify an existing MS2130 .bin image")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--verify", action="store_true", help="Verify an existing MS2130 .bin image")
+    mode.add_argument("--verify-ms2130s", action="store_true",
+                      help="Check the MS2130S firmware region of a stock image or raw dump")
+    mode.add_argument("--ms2130s-template", type=Path,
+                      help="Pack a flat build using a verified MS2130S stock header")
     ap.add_argument("--pin", type=parse_pin, action="append", default=[], metavar="ADDR=BYTES",
                     help="With --verify: the code must have these bytes at this CODE address (hex)")
     ap.add_argument("--code-len", type=lambda v: int(v, 16), metavar="LEN", help="With --verify: the code length (hex)")
@@ -135,9 +159,9 @@ def main() -> int:
     ap.add_argument("output", type=Path, nargs="?", help="Output MS2130 .bin file")
     args = ap.parse_args()
 
-    if args.verify:
+    if args.verify or args.verify_ms2130s:
         data = args.input.read_bytes()
-        return 0 if verify_image(data) and verify_layout(data, args.pin, args.code_len) else 1
+        return 0 if verify_image(data, ms2130s=args.verify_ms2130s) and verify_layout(data, args.pin, args.code_len) else 1
 
     if not args.output:
         ap.error("output path required unless --verify is set")
@@ -148,7 +172,12 @@ def main() -> int:
     else:
         code = raw
 
-    img = pack_image(code)
+    if args.ms2130s_template:
+        if args.ms2130s_template.resolve() == args.output.resolve():
+            ap.error("Refusing to overwrite the template")
+        img = pack_ms2130s(code, args.ms2130s_template.read_bytes())
+    else:
+        img = pack_image(code)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_bytes(img)
     print(f"Wrote {args.output} ({len(img)} bytes)")

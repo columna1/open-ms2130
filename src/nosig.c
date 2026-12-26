@@ -27,6 +27,24 @@
 #define NOSIG_WIDE_IND_BASE  0xA310u
 #define NOSIG_WIDE_IND_STRIDE 0x0300u
 
+#ifdef BOARD_MS2130S
+/*
+ * MS2130S, NV12 (1 byte per pixel, then half as many rows of chroma) and RGB24 (3 bytes): all in
+ * grey, so that a pixel is one repeated byte, and text and indicator always as centre chunks:
+ *   0x0000 .. 0x640B : background rows (NV12: up to 0x300B, chroma rows from 0x3200)
+ *   0x6410 .. 0xC60F : 7 text chunks, stride 0x0E00;  .. 0xDA0F : 4 indicator chunks, stride 0x0500
+ */
+#define NOSIG_RAW_ROW_STRIDE 0x0E00u
+#define NOSIG_RAW_IND_BASE   0xC610u
+#define NOSIG_RAW_IND_STRIDE 0x0500u
+#define NOSIG_BUF_CHROMA     0x3200u
+static __xdata uint8_t ns_bpp;          /* bytes per pixel in the rows: YUY2 2, NV12 1, RGB24 3 */
+static __xdata uint8_t ns_chroma;       /* 1 = NV12: height / 2 more rows */
+#else
+#define ns_bpp    2u
+#define ns_chroma 0u
+#endif
+
 /* YUYV macro-pixels (2 pixels = 4 bytes LE: Y0 | U<<8 | Y1<<16 | V<<24) */
 #define YUYV_BG      0x7E168216uL /* Deep charcoal-slate (Y=22, U=130, V=126) */
 #define YUYV_TEXT    0x80DC80DCuL /* Crisp off-white     (Y=220, U=128, V=128) */
@@ -112,7 +130,19 @@ static void send_payload(uint16_t buf_addr, uint16_t len, uint8_t eof) {
     dwc3_ep_bulk_in_start(buf_addr, len);
 }
 
+/* n pixels in words */
+static uint16_t px_words(uint16_t n) {
+#ifdef BOARD_MS2130S
+    if (ns_bpp == 1u) return n >> 2;
+    if (ns_bpp == 3u) return (uint16_t)(n * 3u) >> 2;
+#endif
+    return n >> 1;
+}
+
 static void fill_solid_words(uint16_t addr, uint16_t word_cnt, uint32_t yuyv) {
+#ifdef BOARD_MS2130S
+    if (ns_bpp != 2u) yuyv = (yuyv & 0xFFuL) * 0x01010101uL;    /* its luma as grey */
+#endif
     for (uint16_t i = 0; i < word_cnt; i++) {
         dwc3_mem_write32((uint16_t)(addr + (i << 2)), yuyv);
     }
@@ -121,6 +151,10 @@ static void fill_solid_words(uint16_t addr, uint16_t word_cnt, uint32_t yuyv) {
 /* Glyph pixel size for a frame width: even (whole YUYV words), 12 at 1920, 4 at <= 800 */
 static uint8_t nosig_scale(uint16_t width) {
     uint8_t scale = (uint8_t)((width / 160u) & (uint16_t)~1u);
+#ifdef BOARD_MS2130S
+    scale = (scale + 3u) & (uint8_t)~3u;    /* whole words in NV12 and RGB24 too: 4 pixels */
+    if (scale > 16u) return 16u;            /* the buffers' limit, from 2560 up */
+#endif
     return (scale < 4u) ? 4u : scale;
 }
 
@@ -131,18 +165,23 @@ static uint8_t nosig_scale(uint16_t width) {
 #pragma save
 #pragma nogcse /* needs too much internal RAM with it, see Makefile */
 static void nosig_render_sram(uint16_t width) {
-    uint16_t row_words = width >> 1; /* 2 pixels per 32-bit YUYV word */
+    uint16_t row_bytes = width * ns_bpp;
+    uint16_t align     = (ns_bpp == 2u) ? (uint16_t)~1u : (uint16_t)~3u;   /* pixels per whole word */
     uint8_t  scale     = nosig_scale(width);
     uint8_t  nglyph    = msg_len[ns_msg];
     uint16_t text_w    = (uint16_t)((uint16_t)(6u * nglyph - 1u) * scale);
-    uint16_t text_x0   = ((width - text_w) >> 1) & (uint16_t)~1u;
+    uint16_t text_x0   = ((width - text_w) >> 1) & align;
     uint16_t seg_w     = (uint16_t)(4u * scale);
     uint16_t seg_gap   = (uint16_t)(2u * scale);
     uint16_t ind_tot_w = (uint16_t)(4u * seg_w + 3u * seg_gap);
-    uint16_t ind_x0    = ((width - ind_tot_w) >> 1) & (uint16_t)~1u;
+    uint16_t ind_x0    = ((width - ind_tot_w) >> 1) & align;
 
-    ns_wide = (width > 1920u) ? 1u : 0u;
+    ns_wide = (width > 1920u || ns_bpp != 2u) ? 1u : 0u;
+#ifdef BOARD_MS2130S
+    ns_bg_rows = ns_wide ? (uint8_t)((ns_chroma ? 12288u : 25600u) / row_bytes) : 4u;
+#else
     ns_bg_rows = ns_wide ? 5u : 4u;
+#endif
     ns_trx0 = ns_wide ? text_x0 : 0u;
     ns_trw  = ns_wide ? text_w : width;
     ns_irx0 = ns_wide ? ind_x0 : 0u;
@@ -151,14 +190,27 @@ static void nosig_render_sram(uint16_t width) {
     ns_row_stride = ns_wide ? NOSIG_WIDE_ROW_STRIDE : NOSIG_ROW_STRIDE;
     ns_ind_base   = ns_wide ? NOSIG_WIDE_IND_BASE : NOSIG_BUF_IND_BASE;
     ns_ind_stride = ns_wide ? NOSIG_WIDE_IND_STRIDE : NOSIG_ROW_STRIDE;
+#ifdef BOARD_MS2130S
+    if (ns_bpp != 2u) {
+        ns_row_stride = NOSIG_RAW_ROW_STRIDE;
+        ns_ind_base   = NOSIG_RAW_IND_BASE;
+        ns_ind_stride = NOSIG_RAW_IND_STRIDE;
+    }
+#endif
 
     /* 1. Fill BUF_BG4 (4 solid dark-slate rows; 5 when wide) */
     write_uvc_hdr(NOSIG_BUF_BG4);
     for (uint8_t r = 0; r < ns_bg_rows; r++) {
-        uint16_t dst = (uint16_t)(NOSIG_BUF_BG4 + 12u + (uint16_t)r * (width << 1));
-        fill_solid_words(dst, row_words, YUYV_BG);
+        uint16_t dst = (uint16_t)(NOSIG_BUF_BG4 + 12u + (uint16_t)r * row_bytes);
+        fill_solid_words(dst, row_bytes >> 2, YUYV_BG);
+#ifdef BOARD_MS2130S
+        if (ns_chroma) fill_solid_words(dst + NOSIG_BUF_CHROMA, row_bytes >> 2, 0x80uL);
+#endif
         usb_hid_poll();
     }
+#ifdef BOARD_MS2130S
+    if (ns_chroma) write_uvc_hdr(NOSIG_BUF_CHROMA);
+#endif
 
     /* 2. Render 7 bitmap font rows for centered "NO SIGNAL" */
     for (uint8_t fr = 0; fr < 7u; fr++) {
@@ -167,14 +219,14 @@ static void nosig_render_sram(uint16_t width) {
         uint16_t x   = text_x0;
 
         write_uvc_hdr(buf);
-        fill_solid_words(pix, ns_trw >> 1, YUYV_BG);
+        fill_solid_words(pix, px_words(ns_trw), YUYV_BG);
 
         for (uint8_t ci = 0; ci < nglyph; ci++) {
             uint8_t bits = font5x7[msg_glyphs[ns_msg][ci]][fr];
             for (uint8_t col = 0; col < 5u; col++) {
                 if (bits & (uint8_t)(0x10u >> col)) {
-                    uint16_t w_off = (x - ns_trx0) >> 1;
-                    fill_solid_words((uint16_t)(pix + (w_off << 2)), scale >> 1, YUYV_TEXT);
+                    uint16_t w_off = px_words(x - ns_trx0);
+                    fill_solid_words((uint16_t)(pix + (w_off << 2)), px_words(scale), YUYV_TEXT);
                 }
                 x = (uint16_t)(x + scale);
             }
@@ -190,12 +242,12 @@ static void nosig_render_sram(uint16_t width) {
         uint16_t x   = ind_x0;
 
         write_uvc_hdr(buf);
-        fill_solid_words(pix, ns_irw >> 1, YUYV_BG);
+        fill_solid_words(pix, px_words(ns_irw), YUYV_BG);
 
         for (uint8_t s = 0; s < 4u; s++) {
             uint32_t color = (s != p) ? YUYV_DOT_DIM
                            : (ns_msg == NOSIG_MSG_OUT_OF_RANGE) ? YUYV_DOT_OOR : YUYV_DOT_LIT;
-            fill_solid_words((uint16_t)(pix + (((x - ns_irx0) >> 1) << 2)), seg_w >> 1, color);
+            fill_solid_words((uint16_t)(pix + (px_words(x - ns_irx0) << 2)), px_words(seg_w), color);
             x = (uint16_t)(x + seg_w + seg_gap);
         }
         usb_hid_poll();
@@ -206,11 +258,17 @@ static void nosig_render_sram(uint16_t width) {
 }
 #pragma restore
 
+static uint16_t ns_total_rows(void) {
+    return ns_chroma ? ns_height + (ns_height >> 1) : ns_height;
+}
+
 static void nosig_send_next_chunk(void) {
     uint16_t buf_addr;
     uint16_t pkt_len;
     uint16_t rows_this;
     uint16_t cx0 = 0u, cw = 0u;   /* centre chunk of a wide row */
+    uint16_t row_bytes = ns_width * ns_bpp;
+    uint16_t end = ns_height;
     uint8_t  eof = 0u;
 
     if (!ns_active) return;
@@ -228,37 +286,43 @@ static void nosig_send_next_chunk(void) {
     } else {
         buf_addr = NOSIG_BUF_BG4;
         rows_this = ns_bg_rows;
+#ifdef BOARD_MS2130S
+        if (ns_cur_y >= ns_height) {        /* NV12 chroma */
+            buf_addr = NOSIG_BUF_CHROMA;
+            end += ns_height >> 1;
+        }
+#endif
         /* 12 + 4 rows is 15372 B at 1920 wide: over the 15360 B High-Speed payload */
-        if ((uint16_t)(12u + rows_this * (ns_width << 1)) > uvc_max_payload()) rows_this = 2u;
+        if ((uint16_t)(12u + rows_this * row_bytes) > uvc_max_payload()) rows_this = 2u;
         /* Never run into the text / indicator rows or past the frame end */
         {
             uint16_t lim = (ns_cur_y < ns_text_y0) ? ns_text_y0
-                         : (ns_cur_y < ns_ind_y0)  ? ns_ind_y0 : ns_height;
+                         : (ns_cur_y < ns_ind_y0)  ? ns_ind_y0 : end;
             if ((uint16_t)(ns_cur_y + rows_this) > lim) rows_this = (uint16_t)(lim - ns_cur_y);
         }
     }
 
-    pkt_len = (uint16_t)(12u + rows_this * (ns_width << 1));
+    pkt_len = (uint16_t)(12u + rows_this * row_bytes);
     if (ns_wide && cw) {
         /* background left of the chunk, the chunk, background right of it */
         if (ns_piece == 0u) {
             ns_piece = 1u;
-            pkt_len = (uint16_t)(12u + (cx0 << 1));
+            pkt_len = (uint16_t)(12u + cx0 * ns_bpp);
             buf_addr = NOSIG_BUF_BG4;
             rows_this = 0u;
         } else if (ns_piece == 1u) {
             ns_piece = 2u;
-            pkt_len = (uint16_t)(12u + (cw << 1));
+            pkt_len = (uint16_t)(12u + cw * ns_bpp);
             rows_this = 0u;
         } else {
             ns_piece = 0u;
-            pkt_len = (uint16_t)(12u + ((ns_width - cx0 - cw) << 1));
+            pkt_len = (uint16_t)(12u + (ns_width - cx0 - cw) * ns_bpp);
             buf_addr = NOSIG_BUF_BG4;
         }
     }
 
     ns_cur_y = (uint16_t)(ns_cur_y + rows_this);
-    if (ns_cur_y >= ns_height) {
+    if (ns_cur_y >= ns_total_rows()) {
         eof = UVC_EOF; /* on the final payload of a frame */
     }
 
@@ -297,9 +361,22 @@ static void nosig_send_next_chunk(void) {
  * ------------------------------------------------------------------------ */
 #define NSJ_HDR_BUF     0x0000u
 #define NSJ_BG8_BUF     0x0100u
+#ifdef BOARD_MS2130S
+/* Up to 4096 wide: 8 rows take 2076 B, a row at most 309 B */
+#define NSJ_ROW_BASE    0x0A00u
+#define NSJ_ROW_STRIDE  0x0180u
+#define NSJ_ZERO_BUF    0x1C00u
+#define NSJ_ROW_MAX     320u
+typedef uint16_t nsj_len_t;
+typedef uint32_t nsj_zeros_t;       /* 69119 at 4096x2160 */
+#else
 #define NSJ_ROW_BASE    0x0700u
 #define NSJ_ROW_STRIDE  0x0100u
 #define NSJ_ZERO_BUF    0x1300u
+#define NSJ_ROW_MAX     232u        /* <= 213 B at 2560 wide */
+typedef uint8_t nsj_len_t;
+typedef uint16_t nsj_zeros_t;
+#endif
 #define NSJ_ZERO_LEN    4096u
 #define NSJ_RST_END_BUF (NSJ_ZERO_BUF + 12u + NSJ_ZERO_LEN)
 #define NSJ_KIND_BG     0u
@@ -312,35 +389,35 @@ static const __code uint8_t nsj_soi_dqt[8] = { 0xFF, 0xD8,  0xFF, 0xDB, 0x00, 0x
 /* ... SOF0 up to the size ... */
 static const __code uint8_t nsj_sof[5] = { 0xFF, 0xC0, 0x00, 0x11, 8 };
 /* ... its components, DHT (DC: cat0 '0', cat1..7 4-bit 1000..1110, cat8 5-bit 11110; AC: EOB '0'),
- * DRI up to the interval's low byte ... */
-static const __code uint8_t nsj_dht[10 + 48 + 5] = {
+ * DRI up to the interval ... */
+static const __code uint8_t nsj_dht[10 + 48 + 4] = {
     0x03, 0x01, 0x21, 0x00, 0x02, 0x11, 0x00, 0x03, 0x11, 0x00,
     0xFF, 0xC4, 0x00, 0x2E,
     0x00, 1, 0, 0, 7, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 1, 2, 3, 4, 5, 6, 7, 8,
     0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0x00,
-    0xFF, 0xDD, 0x00, 0x04, 0x00
+    0xFF, 0xDD, 0x00, 0x04
 };
 /* ... and SOS */
 static const __code uint8_t nsj_sos[14] = {
     0xFF, 0xDA, 0x00, 0x0C, 0x03, 0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x00, 0x3F, 0x00
 };
-#define NSJ_HDR_LEN (sizeof(nsj_soi_dqt) + 63u + sizeof(nsj_sof) + 4u + sizeof(nsj_dht) + 1u + sizeof(nsj_sos))
+#define NSJ_HDR_LEN (sizeof(nsj_soi_dqt) + 63u + sizeof(nsj_sof) + 4u + sizeof(nsj_dht) + 2u + sizeof(nsj_sos))
 /* In NSJ_HDR_BUF, for the reset frame: the DRI value's low byte, and its first MCU after the headers */
-#define NSJ_DRI_LO  (12u + sizeof(nsj_soi_dqt) + 63u + sizeof(nsj_sof) + 4u + sizeof(nsj_dht))
+#define NSJ_DRI_LO  (12u + sizeof(nsj_soi_dqt) + 63u + sizeof(nsj_sof) + 4u + sizeof(nsj_dht) + 1u)
 #define NSJ_RST_MCU (12u + NSJ_HDR_LEN)
 
-static __xdata uint8_t  nsj_buf[232];          /* one encoded MCU row (<= 213 B at 2560 wide) */
-static __xdata uint8_t  nsj_len;
+static __xdata uint8_t  nsj_buf[NSJ_ROW_MAX];  /* one encoded MCU row */
+static __xdata nsj_len_t nsj_len;
 static __xdata uint8_t  nsj_acc;
 static __xdata uint8_t  nsj_nbits;
-static __xdata uint8_t  nsj_row_len[NSJ_NUM_KINDS];
+static __xdata nsj_len_t nsj_row_len[NSJ_NUM_KINDS];
 static __xdata uint16_t nsj_mcu_rows;
 static __xdata uint16_t nsj_row;               /* next MCU row to send */
 static __xdata uint8_t  nsj_hdr_sent;
 static __xdata uint8_t  nsj_reset;             /* 1 = sending the reset frame (handover pending) */
-static __xdata uint16_t nsj_zeros;             /* zero scan bytes of the reset frame still to send */
+static __xdata nsj_zeros_t nsj_zeros;             /* zero scan bytes of the reset frame still to send */
 static __xdata uint8_t  nsj_wait;              /* frame done, waiting for pacing */
 static __xdata uint16_t nsj_frame_uf;          /* target frame period in 125 us uframes */
 static __xdata uint16_t nsj_start_uf;          /* uframe when the current frame started */
@@ -379,7 +456,7 @@ static void sw_end(void) {
     if (sw_lane) sw_flush();
 }
 
-static void sw_bytes(const uint8_t *p, uint8_t n) {
+static void sw_bytes(const uint8_t *p, nsj_len_t n) {
     while (n--) sw_byte(*p++);
 }
 
@@ -534,7 +611,7 @@ static void nsj_render_sram(void) {
     sw_byte((uint8_t)(ns_height >> 8)); sw_byte((uint8_t)ns_height);
     sw_byte((uint8_t)(ns_width >> 8));  sw_byte((uint8_t)ns_width);
     sw_bytes(nsj_dht, sizeof(nsj_dht));
-    sw_byte((uint8_t)(ns_width >> 4));
+    sw_byte((uint8_t)(ns_width >> 12)); sw_byte((uint8_t)(ns_width >> 4));
     sw_bytes(nsj_sos, sizeof(nsj_sos));
     sw_end();
     nsj_render_reset();
@@ -575,7 +652,7 @@ static void nsj_send_next(void) {
     } else if (nsj_reset) {
         /* Reset frame: the zero bytes in chunks, then the end */
         buf_addr = NSJ_ZERO_BUF;
-        pkt_len = (nsj_zeros > NSJ_ZERO_LEN) ? NSJ_ZERO_LEN : nsj_zeros;
+        pkt_len = (nsj_zeros > NSJ_ZERO_LEN) ? NSJ_ZERO_LEN : (uint16_t)nsj_zeros;
         nsj_zeros -= pkt_len;
         if (!pkt_len) {
             buf_addr = NSJ_RST_END_BUF;
@@ -629,7 +706,8 @@ void nosig_invalidate_sram(void) {
     ns_rendered_w = 0u;
 }
 
-void nosig_stream_start(uint16_t width, uint16_t height, uint8_t is_mjpeg, uint32_t frame_interval_100ns) {
+void nosig_stream_start(uint16_t width, uint16_t height, uint8_t fmt, uint32_t frame_interval_100ns) {
+    uint8_t is_mjpeg = (fmt == VID_FMT_MJPEG) ? 1u : 0u;
     video_pkt_flush_end(); /* the CPU is about to own DWC3 SRAM */
     video_idle_power_down(); /* NO SIGNAL is CPU-drawn: the video pipeline is idle */
     ns_width = width;
@@ -661,6 +739,14 @@ void nosig_stream_start(uint16_t width, uint16_t height, uint8_t is_mjpeg, uint3
         return;
     }
 
+#ifdef BOARD_MS2130S
+    {
+        uint8_t bpp = (fmt == VID_FMT_NV12) ? 1u : (fmt == VID_FMT_RGB24) ? 3u : 2u;
+        if (bpp != ns_bpp) ns_rendered_w = 0u;
+        ns_bpp = bpp;
+        ns_chroma = (bpp == 1u) ? 1u : 0u;
+    }
+#endif
     /* Text (7 glyph rows) + 2-row gap + indicator (1 row), centred: 468/552/576/588 at 1080p */
     ns_scale   = nosig_scale(width);
     ns_text_y0 = (uint16_t)(((height - 10u * ns_scale) >> 1) - ns_scale);
@@ -729,7 +815,10 @@ static uint8_t frame_done(void) {
         nsj_reset = 1u;
         ns_rendered_w = 0u;
         sram_patch_byte(NSJ_HDR_BUF + NSJ_DRI_LO, 0u);
-        nsj_zeros = (uint16_t)((ns_width >> 4) * nsj_mcu_rows - 1u);
+#ifdef BOARD_MS2130S
+        sram_patch_byte(NSJ_HDR_BUF + NSJ_DRI_LO - 1u, 0u);
+#endif
+        nsj_zeros = (nsj_zeros_t)(ns_width >> 4) * nsj_mcu_rows - 1u;
         return 0u;
     }
     nsj_reset = 0u;
@@ -754,7 +843,7 @@ uint8_t nosig_on_xfer_complete(void) {
         return 0u;
     }
 
-    if (ns_cur_y >= ns_height) {
+    if (ns_cur_y >= ns_total_rows()) {
         ns_cur_y = 0u;
         if (frame_done()) return 1u;
     }

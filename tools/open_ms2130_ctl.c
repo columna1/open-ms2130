@@ -41,6 +41,7 @@
 
 #define VID 0x345f
 #define PID 0x2130
+#define PID_MS2130S 0x2132 /* make BOARD=ms2130s; the stock MS2130S firmware uses this ID too */
 #define PID_MS2131 0x2131  /* make BOARD=ms2131; the stock MS2131 firmware uses this ID too */
 #define HID_IF 4
 #define HID_GET_REPORT 0x01
@@ -55,6 +56,7 @@
 #define BUILD_RELOAD 0x04        /* status page 4 d4: this firmware can do it */
 #define VID_ROM 0x534d           /* the mask ROM's own USB device, which a card with an invalid image starts as */
 #define PID_ROM 0x2130
+#define PID_ROM_S 0x0001         /* that of an MS2130S: 345f:0001 */
 #define CFG_LOW_LATENCY 0x01
 #define CFG_PILLARBOX 0x02
 #define CFG_FORCE_USB2 0x03 /* live = this boot's link mode (read-only); saved = next boot */
@@ -119,6 +121,10 @@ static const char *edid_src_name(uint8_t src);
 
 static char dev_serial[64]; /* iSerial of the opened stick: how `restart --reload` knows it again */
 static uint16_t dev_pid;    /* its product ID: which board to name when it comes back as the ROM loader */
+
+static int is_rom_of_dev(uint16_t v, uint16_t p) {
+    return dev_pid == PID_MS2130S ? v == VID && p == PID_ROM_S : v == VID_ROM && p == PID_ROM;
+}
 
 static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static uint32_t le24(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16); }
@@ -413,14 +419,14 @@ static int open_device(const char *serial, int index, int list_only, int exclusi
         HIDD_ATTRIBUTES a;
         a.Size = sizeof(a);
         if (h == INVALID_HANDLE_VALUE || !HidD_GetAttributes(h, &a) || a.VendorID != VID
-            || (a.ProductID != PID && a.ProductID != PID_MS2131)) {
+            || (a.ProductID != PID && a.ProductID != PID_MS2131 && a.ProductID != PID_MS2130S)) {
             if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
             free(d);
             continue;
         }
         wchar_t w[128];
         char sn[64] = "";
-        if (a.ProductID == PID_MS2131) {   /* skip MS2131 cards still on the stock firmware */
+        if (a.ProductID != PID) {   /* skip MS2131 and MS2130S cards still on the stock firmware */
             /* An unreadable card could be a second open-ms2130 stick. */
             if (!HidD_GetManufacturerString(h, w, sizeof(w)) || !w[0]) {
                 CloseHandle(h);
@@ -490,7 +496,7 @@ static int scan_cards(const char *serial, int *roms) {
         if (h != INVALID_HANDLE_VALUE && HidD_GetAttributes(h, &a)) {
             wchar_t w[128];
             char sn[64] = "";
-            if (a.VendorID == VID_ROM && a.ProductID == PID_ROM) {
+            if (is_rom_of_dev(a.VendorID, a.ProductID)) {
                 (*roms)++;
             } else if (a.VendorID == VID && a.ProductID == dev_pid && is_if4(d->DevicePath)
                        && (a.ProductID != PID_MS2131
@@ -566,7 +572,7 @@ static int open_device(const char *serial, int index, int list_only, int exclusi
         libusb_device_handle *h;
         char sn[64] = "";
         if (libusb_get_device_descriptor(list[i], &dd) != 0 || dd.idVendor != VID
-            || (dd.idProduct != PID && dd.idProduct != PID_MS2131))
+            || (dd.idProduct != PID && dd.idProduct != PID_MS2131 && dd.idProduct != PID_MS2130S))
             continue;
         if (libusb_open(list[i], &h) != 0) {
             /* Counted as attached, so that it makes "several"; else its message comes below */
@@ -579,14 +585,14 @@ static int open_device(const char *serial, int index, int list_only, int exclusi
             }
             continue;
         }
-        if (dd.idProduct == PID_MS2131) {   /* skip MS2131 cards still on the stock firmware */
+        if (dd.idProduct != PID) {   /* skip MS2131 and MS2130S cards still on the stock firmware */
             char mf[32] = "";
             int len = dd.iManufacturer
                 ? libusb_get_string_descriptor_ascii(h, dd.iManufacturer, (unsigned char *)mf, sizeof(mf)) : 0;
             if (len <= 0 || !mf[0]) {
                 libusb_close(h);
                 if (!only) continue;
-                fprintf(stderr, "Cannot identify MS2131 manufacturer. Choose a stick with -s or -i.\n");
+                fprintf(stderr, "Cannot read a card's manufacturer. Choose a stick with -s or -i.\n");
                 if (ret == 0) libusb_close(devh);
                 libusb_free_device_list(list, 1);
                 return -1;
@@ -654,7 +660,7 @@ static int scan_cards(const char *serial, int *roms) {
         libusb_device_handle *h;
         char sn[64] = "", mf[32] = "";
         if (libusb_get_device_descriptor(list[i], &dd) != 0) continue;
-        if (dd.idVendor == VID_ROM && dd.idProduct == PID_ROM) {
+        if (is_rom_of_dev(dd.idVendor, dd.idProduct)) {
             (*roms)++;
             continue;
         }
@@ -876,7 +882,12 @@ static int setting_cmd(uint8_t key, const char *on_word, const char *off_word, c
         else if (!val && (strcmp(argv[i], on_word) == 0 || strcmp(argv[i], off_word) == 0)) val = argv[i];
         else return 2;
     }
-    if ((r = config_op(key, val != NULL, (uint8_t)(val && strcmp(val, on_word) == 0), &v)) != 0) return r;
+    if ((r = config_op(key, val != NULL, (uint8_t)(val && strcmp(val, on_word) == 0), &v)) == 1) {
+        fprintf(stderr, "This card's firmware does not have this setting (other board or older firmware)\n");
+        return 3;
+    } else if (r != 0) {
+        return r;
+    }
     if (save) {
         if ((r = config_op((uint8_t)(key | CFG_SAVED), 1, v, &sv)) != 0) return r;
     } else if ((r = config_op((uint8_t)(key | CFG_SAVED), 0, 0, &sv)) == 1) {
@@ -911,7 +922,7 @@ static int usb2_cmd(int argc, char **argv, int argi) {
     if ((r = config_op((uint8_t)(CFG_FORCE_USB2 | CFG_SAVED), set >= 0, (uint8_t)(set > 0), &sv)) != 0) return r;
     printf("this boot: %s\n", live ? "USB 2.0 High-Speed forced" : "USB 3.0 SuperSpeed capable");
     printf("saved    : %s\n", saved_name(sv, "on (force USB 2.0 High-Speed)", "off (SuperSpeed capable)"));
-    if (set >= 0 && set != live) printf("Replug the stick to apply.\n");
+    if (set >= 0 && set != live) printf("To apply: open-ms2130-ctl restart, or replug the stick.\n");
     return 0;
 }
 
@@ -929,7 +940,9 @@ static int restart_cmd(void) {
     int r;
     if ((r = read_page(0, d)) != 0) return r; /* also no reset after a reply that isn't ours */
     (void)hid_xfer(cmd, resp, 500); /* the card leaves USB: the answer never comes */
-    sleep_ms(500);
+    /* An MS2130S finishes the request first and leaves up to 0.8 s later. Ask only once: with a request
+     * in progress when it leaves, the PC takes 5 s to notice */
+    sleep_ms(1000);
     if ((r = read_page(0, d)) >= 0) {
         fprintf(stderr, "The card still answers: it did not restart\n");
         return 3;
@@ -956,6 +969,7 @@ static int read_status(status_t *s);
 #define RELOAD_STEP_MS 100
 #define RELOAD_LEAVE_STEPS 30   /* each up to CTRL_TIMEOUT_MS longer while the card is silent */
 #define RELOAD_BACK_STEPS 100   /* 10 s */
+#define RELOAD_READY_TRIES 20   /* 10 s */
 
 static int reload_cmd(void) {
     uint8_t cmd[8] = { OP_RELOAD, 1, 'L', 'D' }, resp[8], d[6];
@@ -978,8 +992,13 @@ static int reload_cmd(void) {
         fprintf(stderr, "Cannot locate the selected card before reload. Nothing was restarted.\n");
         return 3;
     }
-    if ((r = hid_xfer(cmd, resp, 1000)) < 0) return r;
-    if (resp[0] != OP_RELOAD || resp[1] != 1) return 1;
+    /* An MS2130S refuses with 5 until it has written its flash header back, about 5 s after a start */
+    for (i = 0; i < RELOAD_READY_TRIES; i++) {
+        if ((r = hid_xfer(cmd, resp, 1000)) < 0) return r;
+        if (resp[0] != OP_RELOAD || resp[1] != 1) return 1;
+        if (dev_pid != PID_MS2130S || resp[2] != 5) break;
+        sleep_ms(500);
+    }
     if (resp[2] != 0) {
         fprintf(stderr, "%s\n",
                 resp[2] == 3 ? "Refused: the flash holds no firmware image (no header). Nothing was restarted.\n"
@@ -987,11 +1006,15 @@ static int reload_cmd(void) {
                 : resp[2] == 4 ? "Refused: the image in the flash cannot be started this way (it lacks the code at\n"
                                  "0xF6E3 that a reload needs, like releases before this feature).\n"
                                  "Unplug and replug the card to start it."
+                : resp[2] == 5 && dev_pid == PID_MS2130S ?
+                                 "Refused: the firmware has not finished writing its flash header back after its\n"
+                                 "start. Nothing was restarted. Leave the card plugged in and try again."
                 : resp[2] == 5 ? "Refused: the chip is not in the state for a reload (0xFF10 is not 2).\n"
                                  "Unplug and replug the card."
                 : "Refused by the firmware. Unplug and replug the card to start a new image.");
         return 3;
     }
+    if (dev_pid == PID_MS2130S) sleep_ms(1000);     /* as in restart_cmd() */
     for (i = 0, r = 0; i < RELOAD_LEAVE_STEPS && !hid_gone(r); i++) {
         sleep_ms(RELOAD_STEP_MS);
         r = read_page(0, d);
@@ -1014,8 +1037,9 @@ static int reload_cmd(void) {
             fprintf(stderr, "The card came back as the ROM loader (%04x:%04x): its loader did not accept the image\n"
                             "in the flash (wrong checksum?). Write an image now with\n"
                             "  open-ms2130-flash -b %s IMAGE\n"
-                            "No replug is needed for that.\n", VID_ROM, PID_ROM,
-                    dev_pid == PID_MS2131 ? "ms2131" : "ms2130");
+                            "No replug is needed for that.\n",
+                    dev_pid == PID_MS2130S ? VID : VID_ROM, dev_pid == PID_MS2130S ? PID_ROM_S : PID_ROM,
+                    dev_pid == PID_MS2130S ? "ms2130s" : dev_pid == PID_MS2131 ? "ms2131" : "ms2130");
             return 3;
         }
         sleep_ms(RELOAD_STEP_MS);
@@ -1052,7 +1076,7 @@ static int settings_cmd(int argc, char **argv, int argi) {
         return 3;
     }
     if ((r = read_page(12, d)) != 0) return r;
-    printf("Store      : %s, %u/256 records used, flash 2^%u bytes, at 0x010000\n",
+    printf("Store      : %s, %u/256 records used, flash 2^%u bytes\n",
            d[0] < 3 ? st[d[0]] : "?", le16(d + 1), d[5]);
     printf("latency    : %s\n", saved_name(d[3], "low (single-buffer, can tear)", "tearfree (double-buffer)"));
     printf("pillarbox  : %s\n", saved_name(d[4], "on (pillarbox/letterbox)", "off (stretch)"));
@@ -1232,15 +1256,20 @@ static const char *cs_desc(const status_t *s) {
 static void frame_dims(const status_t *s, unsigned *w, unsigned *h) {
     /* protocol >= 9: stock's 11 sizes (>= 12: then 640x360, 384x216, 320x240; >= 14: 2560x1440);
      * before: 1080p, 720p, 1024x768, 640x480 */
-    static const unsigned short sz9[15][2] = {
+    static const unsigned short sz9[17][2] = {
         {1920, 1080}, {1600, 1200}, {1360, 768}, {1280, 1024}, {1280, 960}, {1280, 720},
         {1024, 768}, {800, 600}, {720, 576}, {720, 480}, {640, 480},
-        {640, 360}, {384, 216}, {320, 240}, {2560, 1440}};
+        {640, 360}, {384, 216}, {320, 240}, {2560, 1440}, {3840, 2160}, {4096, 2160}};
     static const unsigned short sz8[4][2] = {{1920, 1080}, {1280, 720}, {1024, 768}, {640, 480}};
     unsigned i = s->frame_idx ? s->frame_idx - 1u : 0u;
-    unsigned n = s->proto >= 14 ? 15u : s->proto >= 12 ? 14u : 11u;
+    unsigned n = s->proto >= 14 ? 17u : s->proto >= 12 ? 14u : 11u;
     if (s->proto >= 9) { if (i >= n) i = 0; *w = sz9[i][0]; *h = sz9[i][1]; }
     else               { if (i >= 4) i = 0;  *w = sz8[i][0]; *h = sz8[i][1]; }
+}
+
+static const char *fmt_name(const status_t *s) {
+    static const char *const n[] = { "YUY2", "MJPEG", "NV12", "RGB24" };    /* the last two: MS2130S */
+    return n[(uint8_t)(s->fmt_idx - 1) & 3];
 }
 
 static double in_fps(const status_t *s) { return s->frame_ticks ? 24e6 / s->frame_ticks : 0.0; }
@@ -1271,12 +1300,22 @@ static bw_t bandwidth(const status_t *s) {
     /* SuperSpeed: 5 Gbps after 8b/10b = 500 MB/s raw; High-Speed bulk max = 13 x 512 B per 125 us */
     b.link_mbps = (s->flags & 0x20) ? 500.0 : 53.248;
     if (s->proto < 2 || !s->hw_live || !s->htot || !s->vtot) return b;
-    b.out_fps = 480e6 / (s->pclk_div + 1) / ((double)s->htot * s->vtot);
+    if (s->pclk_div) {
+        b.out_fps = 480e6 / (s->pclk_div + 1) / ((double)s->htot * s->vtot);
+    } else {
+        /* MS2130S: the pixel clock has its own PLL and no divider to report. The output follows
+         * the input, or every nth frame of it, when that is within 1 % of the committed rate. */
+        double fps = s->interval_100ns ? 1e7 / s->interval_100ns : 0.0, in = in_fps(s);
+        if (s->fmt_idx == 1 && ow == 3840 && fps > 25) fps = 25;    /* all that USB carries */
+        double n = fps > 0 ? (double)(long)(in / fps + 0.5) : 0;
+        b.out_fps = (n >= 1 && in / n > fps * 0.99 && in / n < fps * 1.01) ? in / n : fps;
+    }
+    if (s->fmt_idx == 2 && !s->pclk_div) return b;   /* the MS2130S doesn't measure JPEG sizes */
     if (s->fmt_idx == 2) {
         b.frame = s->jpeg_avg;
         b.peak = s->jpeg_peak;
     } else {
-        b.frame = b.peak = (double)ow * oh * 2;
+        b.frame = b.peak = (double)ow * oh * (s->fmt_idx == 3 ? 1.5 : s->fmt_idx == 4 ? 3 : 2);
     }
     b.mbps = with_headers(b.frame) * b.out_fps / 1e6;
     b.peak_mbps = with_headers(b.peak) * b.out_fps / 1e6;
@@ -1344,7 +1383,7 @@ static void print_status(const status_t *s) {
                (s->flags & 0x04) ? "stable" : "not stable");
     }
     printf("UVC output : %s %ux%u @ %.2f fps, %s%s\n",
-           s->fmt_idx == 2 ? "MJPEG" : "YUY2", ow, oh,
+           fmt_name(s), ow, oh,
            s->interval_100ns ? 1e7 / s->interval_100ns : 0.0,
            (s->flags & 0x08) ? ((s->flags & 0x10) ? ((s->fit_flags & 2) ? "streaming OUT OF RANGE screen"
                                                                          : "streaming NO SIGNAL screen")
@@ -1379,9 +1418,11 @@ static void print_status(const status_t *s) {
         printf("Bandwidth  : NO SIGNAL screen (CPU-paced, negligible)\n");
     } else if (s->proto < 2) {
         printf("Bandwidth  : needs firmware with status protocol >= 2\n");
+    } else if (s->hw_live && s->fmt_idx == 2 && !s->pclk_div) {
+        printf("Bandwidth  : not measured for MJPEG on this board\n");
     }
     printf("FRC mode   : %s\n", latency_name(s));
-    if (s->proto >= 16) {
+    if (s->proto >= 16 && (s->sdram_clock & 3u) != 3u) {      /* 3 = MS2130S, no choice of clocks */
         static const char *const mhz[4] = { "180", "210", "282", "?" };
         printf("SDRAM      : %s MHz, %s\n", mhz[s->sdram_clock & 3u],
                (s->sdram_clock & 0x80u) ? "282 MHz test at boot passed"
@@ -1437,7 +1478,7 @@ static void print_json(const status_t *s) {
            (s->flags & 0x40) ? "true" : "false", s->audio_alt, s->audio_mute ? "true" : "false",
            s->volume / 256.0, s->aud_gain, (s->aud_health & 2) ? "true" : "false",
            (s->aud_health & 1) ? "true" : "false", s->aud_recovers, s->aud_fifo_sts,
-           s->fmt_idx == 2 ? "MJPEG" : "YUY2", ow, oh,
+           fmt_name(s), ow, oh,
            s->interval_100ns ? 1e7 / s->interval_100ns : 0.0,
            (s->flags & 0x08) ? "true" : "false", (s->flags & 0x10) ? "true" : "false",
            (s->flags & 0x80) ? "true" : "false", (s->flags & 0x20) ? "true" : "false");
@@ -1502,6 +1543,7 @@ typedef struct {
 static const timing_t T_1440P30 = { 120750, 2560, 160, 48, 32, 1440, 41, 3, 5, 1, 0 }; /* CVT-RB, built-in DTD #5 */
 static const timing_t T_1080P60 = { 148500, 1920, 280, 88, 44, 1080, 45, 4, 5, 1, 1 };
 static const timing_t T_720P60  = {  74250, 1280, 370, 110, 40, 720, 30, 5, 5, 1, 1 };
+static const timing_t T_1080P120 = { 297000, 1920, 280, 88, 44, 1080, 45, 4, 5, 1, 1 };
 static const timing_t T_720P120 = { 148500, 1280, 370, 110, 40, 720, 30, 5, 5, 1, 1 };
 static const timing_t T_1024X768 = { 65000, 1024, 320, 24, 136, 768, 38, 3, 6, 0, 0 };
 static const timing_t T_800X600  = { 40000,  800, 256, 40, 128, 600, 28, 1, 4, 1, 1 };
@@ -1536,6 +1578,11 @@ static const preset_t presets[] = {
       "OMS 1440p30", 7, 600, 340, 0x20, 0x00, { STD_UNUSED },
       { &T_1440P30, NULL }, 24, 60, 30, 45, 13,
       { 1 }, 1, 0, 33, 0 },
+    { "1080p120", "1080p120 and 1080p60, 1080p60 preferred (consoles with a 120 Hz option); captured at up to "
+                  "60 fps, softer at 120 Hz",
+      "OMS 1080p120", 8, 600, 340, 0x21, 0x08, { STD_UNUSED },
+      { &T_1080P60, &T_1080P120 }, 24, 121, 30, 136, 30,
+      { 16, 63, 4, 1 }, 4, 1, 60, 0 },
     { "720p120", "720p120 preferred (high-frame-rate capture), 720p60 fallback, nothing larger",
       "OMS 720p120", 4, 600, 340, 0x20, 0x00, { STD_UNUSED },
       { &T_720P120, &T_720P60 }, 48, 121, 30, 95, 15,

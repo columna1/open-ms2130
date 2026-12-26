@@ -5,10 +5,16 @@
 #include <stdint.h>
 
 /*
- * Persistent user settings in the 4 KB SPI flash sector at SETTINGS_FLASH_ADDR (just past
- * the largest possible 64 KB firmware image). See settings.c for the record format.
+ * Reserve whole 64 KiB erase blocks for firmware. Put settings and EDID
+ * in the first two 4 KiB sectors after those blocks.
  */
+#ifdef BOARD_MS2130S
+#define SETTINGS_FLASH_ADDR   0x020000uL
+#define SETTINGS_MIN_CAPACITY 0x12u
+#else
 #define SETTINGS_FLASH_ADDR   0x010000uL
+#define SETTINGS_MIN_CAPACITY 0x11u
+#endif
 #define SETTINGS_UNSET        0xFFu   /* field not saved: firmware uses its compiled-in default */
 
 /* Field indexes (payload byte offsets). Never renumber: they are the on-flash layout. */

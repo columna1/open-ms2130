@@ -67,9 +67,10 @@ def parse(build):
 
 
 def memory_summary(board, build, report, stack, available):
-    image = (Path(build) / 'open_ms2130.bin').stat().st_size
+    image = Path(build) / 'open_ms2130.bin'
+    size = f'{image.stat().st_size:,} bytes packed' if image.exists() else 'not packed'   # MS2130S in CI
     lines = [
-        f'### {board} · {image:,} bytes packed',
+        f'### {board} · {size}',
         '',
         '| Memory | Used (B) | Capacity (B) | Free (B) | Usage |',
         '|:--|--:|--:|--:|--:|',

@@ -18,6 +18,7 @@
 #define SENT_MAX 0x40000                /* above the longest flashread; the stick leaves USB there */
 static int sim_n = 1, sim_lists, sim_list_errors, n_sent;   /* errors: the next lists that fail */
 static int sim_duplicate_serial;
+static int sim_ms2130s;                 /* stick 1 is an MS2130S */
 static int sim_ms2131;                  /* one-based device number, 0 for none */
 static const char *sim_maker;            /* NULL simulates a failed manufacturer read */
 static unsigned sim_locked;             /* bit n: stick n cannot be opened */
@@ -103,10 +104,15 @@ static ssize_t sim_list(libusb_context *c, libusb_device ***l) {
 static int sim_desc(libusb_device *d, struct libusb_device_descriptor *dd) {
     memset(dd, 0, sizeof *dd);
     if ((intptr_t)d == 100 || ((intptr_t)d == sim_away && sim_back == BACK_ROM)) {
-        dd->idVendor = 0x534D; dd->idProduct = 0x2130;      /* the ROM loader */
+        dd->idVendor = sim_ms2130s ? 0x345F : 0x534D;       /* the ROM loader */
+        dd->idProduct = sim_ms2130s ? 0x0001 : 0x2130;
         return 0;
     }
     dd->idVendor = 0x345F; dd->idProduct = 0x2130; dd->iSerialNumber = 3;
+    if (sim_ms2130s && (intptr_t)d == 1) {
+        dd->idProduct = 0x2132;
+        dd->iManufacturer = 1;
+    }
     if ((intptr_t)d == sim_ms2131) {
         dd->idProduct = 0x2131;
         dd->iManufacturer = 1;
@@ -505,7 +511,22 @@ static void test_reload(void) {
         CHECK(messages("restart --reload", "Refused by the firmware", &code) == 1 && code == 1 && !sim_away);
         sim_reload_result = 0;
     }
-    sim_ms2131 = 0; sim_maker = NULL;
+    sim_ms2131 = 0;
+
+    /* an MS2130S: its ROM loader has another ID, and refusal 5 means that it has only just started */
+    {
+        int code;
+        sim_ms2130s = 1;
+        sim_back = BACK_FW; sim_silent = 0;
+        CHECK(run("restart --reload") == 0 && count(0, 0xA4, 1) == 1 && count(-1, 0xB6, -1) == 0);
+        sim_back = BACK_ROM;
+        CHECK(messages("restart --reload", "345f:0001", &code) == 1 && code == 1);
+        CHECK(messages("restart --reload", "-b ms2130s IMAGE", &code) == 1 && code == 1);
+        sim_reload_result = 5;
+        CHECK(messages("restart --reload", "try again", &code) == 1 && code == 1 && !sim_away && count(0, 0xA4, 1) == 20);
+        sim_reload_result = 0; sim_ms2130s = 0;
+    }
+    sim_maker = NULL;
     sim_proto = 17; sim_build = 0; sim_back = BACK_FW;
     sim_armed = sim_away = 0;
 }

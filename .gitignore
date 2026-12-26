@@ -1,5 +1,6 @@
 build/
 build-ms2131/
+build-ms2130s/
 *.ihx
 *.lk
 *.lst

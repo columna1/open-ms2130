@@ -130,15 +130,15 @@ static void video_timing_configure(void) {
  * Unlocked it is always on (pattern 1), as before. Locked it shows the blank colour if the capture
  * is blanked, else the chosen test pattern, else it is off. The caller latches. */
 static __xdata uint8_t video_pattern;       /* 0 = off, else pattern code + 1 (not saved) */
-static __xdata uint8_t video_blank;         /* 0 = off, 1 black, 2 white, 3 red, 4 green, 5 blue (not saved) */
+static __xdata uint8_t blank_colour;         /* 0 = off, 1 black, 2 white, 3 red, 4 green, 5 blue (not saved) */
 static const __code uint8_t blank_pattern[5] = { 0x00, 0x04, 0x03, 0x02, 0x01 };
 
 void video_pattern_apply(uint8_t locked) {
     if (!locked) {
         XREG(REG_PAT_SEL) = 0x01;
         XREG(REG_PAT_EN) = 0x01;
-    } else if (video_blank) {
-        XREG(REG_PAT_SEL) = blank_pattern[video_blank - 1u];
+    } else if (blank_colour) {
+        XREG(REG_PAT_SEL) = blank_pattern[blank_colour - 1u];
         XREG(REG_PAT_EN) = 0x01;
     } else if (video_pattern) {
         XREG(REG_PAT_SEL) = (uint8_t)(video_pattern - 1u);
@@ -155,7 +155,7 @@ void video_set_pattern(uint8_t v) {
 }
 
 void video_set_blank(uint8_t colour) {
-    video_blank = (colour > 5u) ? 1u : colour;
+    blank_colour = (colour > 5u) ? 1u : colour;
     video_pattern_apply(hdmirx_is_locked());
     XREG(REG_VID_LATCH) = 0x01;         /* not video_latch(): 0xF620 is what the genlock and the watchdog watch */
 }

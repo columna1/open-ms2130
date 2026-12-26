@@ -44,6 +44,7 @@
 /* DWC3 DCTL / DSTS / Event Buffer constants */
 #define DWC3_DCTL_CSFTRST           (1uL << 30)
 #define DWC3_DCTL_RUN_STOP          (1uL << 31)
+#define DWC3_DSTS_DEVCTRLHLT        (1uL << 22)
 #define DWC3_DSTS_SUPERSPEED        4u
 
 #define DWC3_DEVT_USBRST            1u
@@ -76,11 +77,37 @@
 
 /* MS2130 DWC3 DMA SRAM map (64 KB) */
 #define DWC3_DMA_VID_BUF0   0x0000u  /* 30 KB Video Bulk IN ping-pong buffer 0 */
+#ifdef BOARD_MS2130S
+#define DWC3_DMA_VID_BUF1   0x7400u  /* 29 KB halves, up to 0xE7FF (as stock) */
+#else
 #define DWC3_DMA_VID_BUF1   0x7800u  /* 30 KB Video Bulk IN ping-pong buffer 1 */
+#endif
+#ifdef BOARD_MS2130S
+#define DWC3_DMA_AUDIO_BUF  0xE800u  /* 2 KB, after the video halves (as stock) */
+#define DWC3_DMA_AUDIO_BUF1 0xEC00u
+#define DWC3_DMA_AUDIO_SIZE 0x0800u
+#else
 #define DWC3_DMA_AUDIO_BUF  0xF000u  /* 1 KB Audio Isoch IN ping-pong buffer (0xF000 & 0xF200) */
 #define DWC3_DMA_AUDIO_BUF1 0xF200u  /* Second 512 B Audio Isoch IN half */
-#define DWC3_DMA_EP0_DATA2  0xF400u  /* 1 KB EP0 IN overflow (0xF400..0xF7FF): chained 2nd data TRB */
+#define DWC3_DMA_AUDIO_SIZE 0x0400u
+#endif
+/* EP0 IN overflow, up to 0xF7FF: chained 2nd data TRB */
+#ifdef BOARD_MS2130S
+#define DWC3_DMA_EP0_DATA2  0xF000u  /* 2 KB: four formats take 2239 B in all */
+#else
+#define DWC3_DMA_EP0_DATA2  0xF400u  /* 1 KB */
+#endif
+#define DWC3_DMA_EP0_LEN2   (0xF800u - DWC3_DMA_EP0_DATA2)
 #define DWC3_DMA_EP0_TRB    0xF800u  /* EP0 TRB (+ 0xF810 for a chained second data TRB) */
+#ifdef BOARD_MS2130S
+/* The S core can write a completed SETUP TRB back late, over a status TRB already prepared at the
+   same address. SETUP, IN and OUT therefore never share one (docs/MS2130S.md). */
+#define DWC3_DMA_EP0_IN_TRB    0xF810u
+#define DWC3_DMA_EP0_OUT_TRB   0xF820u
+#define DWC3_DMA_EP0_CHAIN_TRB 0xF890u  /* two TRBs, after the audio ring */
+#else
+#define DWC3_DMA_EP0_CHAIN_TRB DWC3_DMA_EP0_TRB
+#endif
 #define DWC3_DMA_BULK_TRB   0xF830u  /* 48-byte Bulk IN EP 0x83 circular 3-TRB ring */
 #define DWC3_DMA_AUDIO_TRB  0xF860u  /* 48-byte Isoch IN EP 0x82 circular 3-TRB ring */
 #define DWC3_DMA_EVT_BUF    0xFA00u  /* 256-byte Event Buffer 0 (64 x 4B) */
@@ -131,8 +158,18 @@ void     dwc3_ep0_start_trb(uint8_t ep, uint16_t buf_addr, uint16_t len, uint32_
 /* EP0 IN data stage longer than one buffer: TRB0 = 1 KB at DWC3_DMA_EP0_DATA (CHN), TRB1 = len1 at DWC3_DMA_EP0_DATA2 */
 void dwc3_ep0_start_data_in_chained(uint16_t len1);
 void     dwc3_ep0_stall(void);
+#ifdef BOARD_MS2130S
+/* One 256-byte page between XDATA and DWC3 SRAM, without the 32-bit shifting */
+void     dwc3_mem_read_page(uint16_t addr, __xdata uint8_t *dst);
+void     dwc3_mem_write_page(uint16_t addr, const __xdata uint8_t *src);
+#endif
 void     dwc3_set_address(uint8_t addr);
 void     dwc3_core_init(void);
+#ifdef BOARD_MS2130S
+void     dwc3_stop(void);
+void     dwc3_disconnect(void); /* leave the bus before a new start; takes 200 ms */
+extern __xdata uint8_t usb_dbg_halted; /* after a restart: 1 = the controller stopped by itself, 0 = reset */
+#endif
 
 extern __xdata uint8_t dwc3_forced_hs; /* High-Speed forced at boot */
 

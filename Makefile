@@ -7,11 +7,18 @@ FLASH_ARGS ?=
 
 # make BOARD=ms2131: build for the MS2131 (own directory, so both can be built side by side)
 BOARD ?= ms2130
+VERIFY = --verify
 ifeq ($(BOARD),ms2131)
 B = build-ms2131
 BOARD_FLAGS = -DBOARD_MS2131
-else
+else ifeq ($(BOARD),ms2130s)
+B = build-ms2130s
+BOARD_FLAGS = -DBOARD_MS2130S
+VERIFY = --verify-ms2130s
+else ifeq ($(BOARD),ms2130)
 B = build
+else
+$(error Unsupported BOARD=$(BOARD). Choose ms2130, ms2131 or ms2130s)
 endif
 
 CFLAGS = -mmcs51 --model-large --opt-code-size --std-c99 -Isrc -I$(B) $(BOARD_FLAGS)
@@ -21,6 +28,10 @@ SRCS = src/main.c src/hw.c src/spi_flash.c src/dwc3.c src/uvc.c src/video.c src/
 ifeq ($(BOARD),ms2131)
 SRCS += src/hdmitx.c src/codec.c
 endif
+ifeq ($(BOARD),ms2130s)
+# Its own video driver instead of these. It enters its ROM loader with a reset (src/restart.c), so no reload.c
+SRCS := $(filter-out src/video.c src/video_clock.c src/video_timing.c src/genlock.c,$(SRCS)) src/video_s.c src/flash_update.c src/restart.c
+else
 # Restart through the mask ROM's flash loader (src/reload.h), on both boards: two short pieces of code at
 # fixed addresses, which line up with the ROM's code. The image reaches up to the second one, so it is 0xF6EB
 # bytes of code whatever the firmware's own size; the bytes in between stay 0xFF, which the flash tool does
@@ -29,6 +40,7 @@ endif
 SRCS += src/reload.c src/reload_catch.c
 LDFLAGS += -Wl-bRLDSW=0xF20B -Wl-bRLDCATCH=0xF6E3
 PACK_CHECK = --pin F20B=F000000000000080FE --pin F6E3=90FFFF7401F080FE --code-len F6EB
+endif
 # The flash is nearly full, so each file gets the optimizations that make it smallest, as far as the
 # direct-addressed internal RAM allows: SDCC's spill locations (sloc) for gcse / loop invariants go in DSEG
 # (0x08..0x7F, ~110 B left after bits/overlay), which the linker must fit. Picked by trying all 16 combinations
@@ -37,6 +49,7 @@ PACK_CHECK = --pin F20B=F000000000000080FE --pin F6E3=90FFFF7401F080FE --code-le
 # Check: the link (DSEG must fit) and tools/stack_depth.py vs. the stack space in build/open_ms2130.mem.
 NOOPT_dwc3      = --noinvariant --nogcse
 NOOPT_edid      = --noinvariant --nogcse
+NOOPT_flash_update = --noinvariant --nogcse
 NOOPT_nosig     = --noinvariant
 NOOPT_spi_flash = --noinvariant
 NOOPT_uvc       = --noinvariant --noinduction
@@ -57,6 +70,11 @@ OUTLINE_KEEP = aclk_t0_isr evt_waiting evt_next video_genlock_poll gl_time gl_av
             dwc_hdmi_read32 dwc_hdmi_write32 dwc_hdmi_mod32 \
             hdmirx_get_pixclk_raw video_pkt_progress hdmitx_poll hdmitx_has_monitor \
             reload_switch reload_go reload_catch
+ifeq ($(BOARD),ms2130s)
+# Every pass or every byte; wd_restart and restart_go move the stack, so they can't call anything
+OUTLINE_KEEP += wd_restart restart_go restart_go_rom hdmirx_s_watch audio_stall_poll uvc_stall_poll flash_trial_poll \
+            spi_queue_wait spi_flash_read_page_fast spi_flash_write_page_fast dwc3_mem_read_page dwc3_mem_write_page
+endif
 RELS = $(patsubst src/%.c,$(B)/%.rel,$(SRCS))
 
 all: $(B)/open_ms2130.bin
@@ -88,11 +106,26 @@ $(B)/open_ms2130.ihx: $(RELS)
 	$(SDCC) $(LDFLAGS) $(RELS) -o $@
 
 $(B)/open_ms2130.bin: $(B)/open_ms2130.ihx tools/pack_fw.py
+ifeq ($(BOARD),ms2130s)
+	@test -n "$(MS2130S_TEMPLATE)" || { echo "Set MS2130S_TEMPLATE to a verified stock backup"; exit 1; }
+	$(PYTHON) tools/pack_fw.py --ms2130s-template "$(MS2130S_TEMPLATE)" $< $@
+else
 	$(PYTHON) tools/pack_fw.py $< $@
-	$(PYTHON) tools/pack_fw.py --verify $(PACK_CHECK) $@
+endif
+	$(PYTHON) tools/pack_fw.py $(VERIFY) $(PACK_CHECK) $@
 
 verify: $(B)/open_ms2130.bin
-	$(PYTHON) tools/pack_fw.py --verify $(PACK_CHECK) $<
+	$(PYTHON) tools/pack_fw.py $(VERIFY) $(PACK_CHECK) $<
+
+ifeq ($(BOARD),ms2130s)
+# Exercise the linked image without a stock header or physical hardware.
+.PHONY: test-boot
+test-boot: $(B)/open_ms2130.ihx
+	$(PYTHON) tests/ms2130s_boot.py $(B)
+
+# Never reuse a header from an earlier build with a different template.
+$(B)/open_ms2130.bin: FORCE
+endif
 
 # Our own flasher. Linux/macOS: libusb-1.0. Windows: no libusb, it uses the Windows HID driver
 # like open-ms2130-ctl below, and so only the slow HID protocol; `make flash-tool` in MSYS2, or
@@ -172,21 +205,35 @@ ctl-win-test: tests/ctl_win_test.c tools/open_ms2130_ctl.c | $(B)
 
 # Host-side test of the HDMI OUT hot-plug / EDID code with simulated registers
 TEST_CC = $(CC) -O1 -g -Wall -Wextra -fsanitize=undefined -fsanitize-trap=all -D_FORTIFY_SOURCE=2 -D__xdata= -D__code= -D__data= '-D__interrupt(n)=' -D__naked= -DBOARD_MS2131 -Isrc
-test: tests/hdmitx_test.c tests/codec_test.c tests/settings_test.c tests/audio_clock_test.c tests/nosig_test.c tests/nosig_check.py tests/pack_fw_test.py tools/pack_fw.py tools/nosig_jpeg.py src/hdmitx.c src/codec.c src/audio.c src/hw.c src/settings.c src/nosig.c $(wildcard src/*.h) | $(B)
+test: $(wildcard tests/*_test.c) tests/nosig_check.py tests/pack_fw_test.py tools/pack_fw.py tests/test_ms2130s.py tools/nosig_jpeg.py $(wildcard src/*.c) $(wildcard src/*.h) | $(B)
+	$(PYTHON) -m unittest discover -s tests -p 'test_*.py'
 	$(TEST_CC) tests/hdmitx_test.c -o $(B)/hdmitx_test
 	$(TEST_CC) tests/codec_test.c -o $(B)/codec_test
 	$(TEST_CC) tests/settings_test.c -o $(B)/settings_test
+	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S tests/flash_update_test.c -o $(B)/flash_update_test
+	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S tests/restart_test.c -o $(B)/restart_test
+	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S -Wno-int-to-pointer-cast -Wno-unknown-pragmas -fno-sanitize=alignment tests/hdmirx_s_test.c -o $(B)/hdmirx_s_test
+	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S -Wno-int-to-pointer-cast -Wno-unknown-pragmas tests/video_s_test.c -o $(B)/video_s_test
+	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S -Wno-int-to-pointer-cast -Wno-unknown-pragmas -fno-sanitize=alignment,shift tests/audio_s_test.c -o $(B)/audio_s_test
 	$(TEST_CC) -Wno-unknown-pragmas -fno-sanitize=alignment tests/nosig_test.c -o $(B)/nosig_test
 	$(TEST_CC) -fno-sanitize=alignment,shift tests/audio_clock_test.c -o $(B)/audio_clock_test -lm
 	$(B)/hdmitx_test
 	$(B)/codec_test
 	$(B)/settings_test
+	$(B)/flash_update_test
+	$(B)/restart_test
+	$(B)/hdmirx_s_test
+	$(B)/video_s_test
+	$(B)/audio_s_test
 	$(B)/audio_clock_test
 	$(TEST_CC) -UBOARD_MS2131 -fno-sanitize=alignment,shift tests/audio_clock_test.c -o $(B)/audio_clock_test_ms2130 -lm
 	$(B)/audio_clock_test_ms2130
 	mkdir -p $(B)/nosig_frames
 	$(B)/nosig_test $(B)/nosig_frames
 	$(PYTHON) tests/nosig_check.py $(B)/nosig_frames
+	$(TEST_CC) -UBOARD_MS2131 -DBOARD_MS2130S -Wno-unknown-pragmas -fno-sanitize=alignment tests/nosig_test.c -o $(B)/nosig_s_test
+	$(B)/nosig_s_test $(B)/nosig_frames
+	$(PYTHON) tests/nosig_check.py $(B)/nosig_frames ms2130s
 	$(TEST_CC) -I$(B) -Wno-unknown-pragmas -Wno-unused -Wno-int-to-pointer-cast tests/usb_hid_test.c -o $(B)/usb_hid_test
 	$(B)/usb_hid_test
 	$(TEST_CC) -UBOARD_MS2131 -I$(B) -Wno-unknown-pragmas -Wno-unused -Wno-int-to-pointer-cast tests/usb_hid_test.c -o $(B)/usb_hid_test_ms2130
@@ -194,8 +241,14 @@ test: tests/hdmitx_test.c tests/codec_test.c tests/settings_test.c tests/audio_c
 	$(PYTHON) tests/pack_fw_test.py
 test: tests/usb_hid_test.c src/usb_hid.c $(B)/fw_version.h
 
+# Leave local research, backups and release artifacts alone.
+GENERATED = *.rel *.asm *.lst *.rst *.sym open_ms2130.ihx open_ms2130.lk open_ms2130.map \
+            open_ms2130.mem open_ms2130.bin fw_version.h open-ms2130-ctl open-ms2130-ctl.exe \
+            ctl_win_test.exe hdmitx_test codec_test audio_clock_test flash_tool_test flash_update_test restart_test hdmirx_s_test video_s_test audio_s_test nosig_test nosig_s_test nosig_frames/* \
+            open-ms2130-flash open-ms2130-flash.exe settings_test audio_clock_test_ms2130 usb_hid_test usb_hid_test_ms2130 \
+            flash_tool_hid_test flash_select_test flash_win_select_test ctl_test
 clean:
-	rm -rf build build-ms2131
+	rm -f $(foreach dir,build build-ms2131 build-ms2130s,$(addprefix $(dir)/,$(GENERATED)))
 
 .PHONY: all verify flash flash-tool flash-tool-win flash-test flash-select-test flash-win-select-test ctl ctl-win ctl-test ctl-win-test test clean FORCE
 FORCE:

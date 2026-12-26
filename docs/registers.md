@@ -14,7 +14,7 @@ Hardware-verified on live MacroSilicon **MS2130** silicon (`open-ms2130` firmwar
 | `0x32 + code_len` | 2 B | Code checksum: `sum(fw[0x30..0x30+code_len-1]) & 0xFFFF` (BE) |
 
 ### Persistent Settings Sector (`0x010000`–`0x010FFF`, open-ms2130)
-The largest possible image ends at `0x10000` (`0x30 + 0xFFCC + 4`), so the 4 KB sector at `0x010000` is never part of an image. It is used only when the JEDEC capacity byte is ≥ `0x11` (≥ 128 KB; the tested Zbit part is `0x14` = 1 MB); on a 64 KB part the address would wrap onto the image. It holds an append-only log of 16-byte records (`src/settings.c`):
+(MS2130S: at `0x020000`, the saved EDID in the sector after it.) The largest possible image ends at `0x10000` (`0x30 + 0xFFCC + 4`), so the 4 KB sector at `0x010000` is never part of an image. It is used only when the JEDEC capacity byte is ≥ `0x11` (≥ 128 KB; the tested Zbit part is `0x14` = 1 MB); on a 64 KB part the address would wrap onto the image. It holds an append-only log of 16-byte records (`src/settings.c`):
 
 | Offset | Size | Field |
 | :--- | :--- | :--- |
@@ -40,7 +40,7 @@ The header is programmed after the data, so a torn save leaves no valid header a
 * `P2.2` (SFR bit `0xA2`): SPI `CS#` (0 = active, 1 = idle).
 * `SFR 0xC8` (`SPICON`): bit 7 (`0xCF` = `SPIF`) set when transfer completes; **write 1 to clear (`SETB 0xCF`)**.
 * `SFR 0xC9` (`SPIDAT`): SPI shift/FIFO data register (write starts shift, read returns RX byte).
-* `SFR 0xCA` (`SPICFG`): bits 7:6 enable 4-byte burst mode; clear (`&= 0x3F`) for single-byte mode.
+* `SFR 0xCA` (`SPICFG`): bits 7:6 enable 4-byte burst mode; clear (`&= 0x3F`) for single-byte mode. In burst mode four `SPIDAT` writes start one 32-bit transfer, `SPIF` rises once (clear with `SPICON = 0xC0`), and four `SPIDAT` reads return the answer. Switch inside the transaction, after opcode and address, and toggle `SPI_CTRL2` (`0xC7`) bit 6 low then `|= 0xD0` at each switch, as stock does. Used by the MS2130S build.
 
 ## System PLLs (`0xD110`–`0xD156`, `0xF00E`, `0xF026`–`0xF028`)
 * `0xF026` (`PLL_PWR0`), `0xF027` (`PLL_PWR1`), `0xF028` (`PLL_RST`): bit 0 = PLL1 (USB3), bit 1 = PLL2 (SDRAM/Video), bit 2 = PLL3/VPLL.
@@ -238,7 +238,7 @@ All `0xE000`–`0xEFFF` registers are 32-bit little-endian (writes commit on byt
   * PHY `0x02` `PHY_CMU_CONFIG` = `0x2260` = `(0x08 << 10) | (1 << 9) | cfg_clk × 4` with a 24 MHz configuration clock. Changing bits 6:5 (`0x2220`) only rescales the clock measurement (CKM read ×0.8); it is not a deep-colour setting
   * PHY `0x0D` bit 1: needed for a restart (PDDQ pulse, `0xE2C0` bit 1) at a low TMDS clock. At 27 MHz (480p, Intel source) the clock measurement came back after 112 of 112 restarts with it and 14 of 112 without; until a later restart or a new clock `0xE09C` then reads 0 ([issue #48](https://github.com/columna1/open-ms2130/issues/48)). Stock sets it; reset value 0, survives PDDQ, not the PHY reset (`0xE2C0` bit 0)
   * PHY `0x03` `PHY_SYSTEM_CONFIG` = `0x0100`; bits 6:5 = colour depth (`0` 8, `1` 10, `2` 12, `3` 16-bit). Must match `HDMI_STS`: with it at 8-bit, a 10/12-bit input decodes as green noise; set, the controller unpacks the pixels. The e405 driver also sets bit 11 (fast switching); open-ms2130 doesn't
-* `0xE380`: `HDMI_PDEC_GCP_AVMUTE` — byte 1 changed `0x01` → `0x02` at 12-bit deep colour (byte 0 `0x61` in both)
+* `0xE380`: `HDMI_PDEC_GCP_AVMUTE` — bit 1 = AVMUTE set, bit 0 = cleared, `0` = no packet since the signal started (an Xbox Series X sets it 0.1 to 0.5 s before a mode change); byte 1 changed `0x01` → `0x02` at 12-bit deep colour (byte 0 `0x61` in both)
 * `0xE3A0` (`HDMI_PDEC_AVI_HB`) & `0xE3A4` (`HDMI_PDEC_AVI_PB`): Live CEA-861 AVI InfoFrame header & PB1..PB4 (`(PB >> 5) & 3` = color space `Y1:Y0`: `0`=RGB, `1`=YCbCr422, `2`=YCbCr444, `3`=YCbCr420; `(PB >> 18) & 3` = RGB quantization range; `(PB >> 24) & 0x7F` = VIC; `(PB >> 14) & 3` = colorimetry C, `(PB >> 20) & 7` = extended colorimetry EC: BT.2020 RGB from a Pi 5 = C 3 / EC 6, read but not acted on)
 * `0xE400`: bit 31 must remain `0` for live video output
 * `0xE800`: `HDMI_DMI_DISABLE_IF` — low bits `0..4` are active-high **disable** bits (`VID_DISABLE` etc.)! Must be `0x00005F00` (not `0x401F`!); pulse bit 15 (`0x0000DF00 -> 0x00005F00`) after PHY CDR settles (~20 ms)
@@ -277,12 +277,13 @@ Both report framings are accepted. libusb clients send and read the 8 data bytes
 
 | Cmd | Direction | Meaning |
 | :--- | :--- | :--- |
-| `0xB5` | Set+Get | Read XDATA: `B5 <hi> <lo>` → response byte 3 |
+| `0xB5` | Set+Get | Read XDATA: `B5 <hi> <lo>` → response byte 3. The MS2130S build answers with four consecutive bytes (3..6) like stock, and loads the HDMI core's 32-bit latch from the right register first, so one command reads a whole `0xE000`–`0xEFFF` register consistently |
 | `0xB6` | Set | Write XDATA: `B6 <hi> <lo> <val>` |
 | `0xC5` | Set+Get | Read 8051 SFR: `C5 <sfr>` → response byte 2 |
 | `0xC6` | Set | Write 8051 SFR: `C6 <sfr> <val>` |
 | `0xF7` | Set/Get | SPI flash read: `F7 01 <a2> <a1> <a0> <len_hi> <len_lo>`, then `F7 00 00 00 00 <off_hi> <off_lo> 00` |
 | `0xF8` | Set | SPI flash write: `F8 01 <a2> <a1> <a0> <len_hi> <len_lo>`, then `F8 00 <6 bytes>` chunks |
+| — | Vendor | Whole-page flash access for `open-ms2130-flash`, as vendor requests to interface 4 (`bmRequestType` `0x41`/`0xC1`, `wValue` = address / 256). `1` OUT, no data: start an update; `wValue` = the product ID the image is made for, any other board stalls. `2` OUT, 256 bytes: write a page. `3` IN, 256–1024 bytes: read whole pages. `4` IN, 8 bytes: `4F 46 01 <updating> 0 0 0 0`. *MS2130S:* pages only in order, anything else stalls and ends the update; status is `4F 46 01 <state> <next_lo> <next_hi> 0 0`, state `0` idle, `1` active, `2` done, `3` failed |
 | `0xFE` | Set | SPI flash erase before `ms213x_flash -w`. open-ms2130 block-erases (`0xD8`) only `0x000000..0x00FFFF` (the largest possible image) when the flash is ≥ 128 KB, so the settings and saved-EDID sectors at `0x10000`/`0x11000` survive; smaller parts get a chip erase (`0xC7`). Stock firmware and the mask ROM loader always chip-erase |
 | `0xD5` | Set+Get | *open-ms2130 debug, read-only:* DWC3 core register `D5 <hi> <lo>` → response `[D5, hi, lo, b0, b1, b2, b3]` (32-bit LE) |
 | `0xD9` | Set+Get | *open-ms2130 debug, read-only:* DWC3 SRAM word `D9 <hi> <lo>` (e.g. TRB rings `0xF830`/`0xF860`, event buffer `0xFA00`) → same layout as `0xD5` |
@@ -293,7 +294,7 @@ Both report framings are accepted. libusb clients send and read the 8 data bytes
 
 | `0xA3` | Set+Get | *open-ms2130 live EDID (protocol ≥ 6):* every answer starts `[A3, sub]`. `A3 00` info → `d2` live source (`0` built-in, `1` uploaded since boot, `2` saved one loaded at boot), `d3` saved EDID present (`0xFF` = no flash store), `d4` HPD pulse in progress, `d5` last result, `d6` applies since boot. `A3 01 <off> <b0..b4>` stages up to 5 bytes at `off` in a 256-byte XDATA buffer. `A3 04 <off>` reads 5 staged bytes, `A3 02 <off>` reads 5 bytes of the live EDID RAM (`[A3, sub, off, b0..b4]`). `A3 03 <flags>` applies the staged EDID (`flags` b0 = built-in instead, b1 = also save as the boot EDID, or with b0 clear the saved one): it checks the header and extension count (≤ 1), recomputes both checksums, rewrites `0xF900`, and pulses HPD low for ~600 ms without blocking → `d2` result (`0` ok, `1` no flash store, `2` flash write failed, `4` not a valid EDID), `d3` live source, `d4` saved. Saving erases a 4 KB sector, so allow a few hundred ms |
 
-| `0xA4` | Set+Get | *open-ms2130 restart through the ROM's flash loader (protocol ≥ 19, MS2130 and MS2131 builds):* `A4 <go> 'L' 'D'` → `[A4, go, result]`. `go` = 0 only checks, `go` = 1 with `result` 0 starts it: the firmware leaves once the host has read this answer, the ROM loads the image in the flash again, and the card re-enumerates with the new firmware about half a second later (or as `534d:2130` when the ROM does not accept the image). Any other SET_REPORT before the answer is read calls it off. `result`: `0` ok, `1` not in this build (reserved: MS2130 and MS2131 builds have the op and never answer it), `2` not `'L' 'D'` or `go` > 1, `3` the flash does not start with `3C C3`, `4` the image in the flash has no hand-over catch (its code is shorter than `0xF6EB`, or CODE `0xF6E3`–`0xF6EA` is not `90 FF FF 74 01 F0 80 FE`): reloading it would hang the card, `5` `0xFF10` is not 2. Hosts test status page 4 `d4` b2 before they send it. See [DEVELOPMENT.md](DEVELOPMENT.md#restart-through-the-roms-flash-loader) |
+| `0xA4` | Set+Get | *open-ms2130 restart through the ROM's flash loader (protocol ≥ 19; on the MS2130S through a reset, see [MS2130S.md](MS2130S.md#start-a-new-image-without-a-replug)):* `A4 <go> 'L' 'D'` → `[A4, go, result]`. `go` = 0 only checks, `go` = 1 with `result` 0 starts it: the firmware leaves once the host has read this answer, the ROM loads the image in the flash again, and the card re-enumerates with the new firmware about half a second later (or as `534d:2130` when the ROM does not accept the image). Any other SET_REPORT before the answer is read calls it off. `result`: `0` ok, `1` not in this build (reserved: MS2130 and MS2131 builds have the op and never answer it), `2` not `'L' 'D'` or `go` > 1, `3` the flash does not start with `3C C3`, `4` the image in the flash has no hand-over catch (its code is shorter than `0xF6EB`, or CODE `0xF6E3`–`0xF6EA` is not `90 FF FF 74 01 F0 80 FE`): reloading it would hang the card, `5` `0xFF10` is not 2 (MS2130S: the flash header is not written back yet after a start, ask again). Hosts test status page 4 `d4` b2 before they send it. See [DEVELOPMENT.md](DEVELOPMENT.md#restart-through-the-roms-flash-loader) |
 
 `0xA1` status pages (read by `tools/open_ms2130_ctl.c`, protocol version 10):
 
@@ -315,3 +316,40 @@ Both report framings are accepted. libusb clients send and read the 8 data bytes
 | `8` out timing | `d0` live `0xF006` divider, `d1..2` htot, `d3..4` vtot, `d5` b0 = hardware path live; output fps = 480 MHz / (div + 1) / (htot × vtot) — *protocol ≥ 2* |
 | `9` mjpeg peak | `d0..2` largest sampled frame size in the last ~1 s window — *protocol ≥ 2*. `d3` SDRAM clock now (b1..0: `0` 180, `1` 210, `2` 282 MHz, `3` unknown: PLL2 didn't lock), b6 = this boot tested the chip for 282 MHz, b7 = it passed — *protocol ≥ 16* |
 | `5`/`6`/`10` uid | SPI flash 128-bit Unique ID bytes `0..5` / `6..11` / `12..15` (`d0..3`); also the USB iSerial as 32 hex chars. Before protocol 3 the UID was 64-bit and page 6 carried only bytes `6..7` |
+
+## MS2130S audio path (`src/audio.c`)
+
+The receiver FIFO (`0xE240`, `0xE25C`, `0xE27C`, `0xE364`) and N/CTS (`0xE394`, `0xE390`) are as on the MS2130. Measured on the card in [MS2130S.md](MS2130S.md) unless marked *stock*.
+
+* `0xFC00–0xFC10`: receiver audio clock PLL; set for the source rate from N and CTS (`audio_s_clock_set()`, stock `0x8DCB` / `0x996C`). `0xFC16`: status, low bits 7 or 3 = running.
+* `0xF700–0xF70B`: audio packetizer, laid out like `0xF100` on the MS2130. It writes nothing until the endpoint has a transfer.
+* `0xF0B0–0xF0BB`, `0xF084–0xF086`, `0xF025–0xF027`: audio path setup (*stock* `0xB8E8`).
+* `0xF080` bit 7: must be set, otherwise the samples clip at full scale.
+* `0xD28E` bit 1: clear = silence.
+* `0xD2A2` / `0xD2A3`: level for both channels. `0xD2A2` = 9 passes full level (*stock*), 8 uses `0xD2A3`: out = in × (256 − v) / 256, `FF` = silent. `0xD2A4/A5` and `0xD2A6/A7` are two more stages that do the same.
+
+## MS2130S video path (`src/video_s.c`)
+
+Measured on the card in [MS2130S.md](MS2130S.md) unless marked *stock* (taken from the stock firmware's order, effect not isolated).
+
+* SFR `0xFA` bit 0: what a reset of the 8051 starts, `1` = code RAM, `0` = the mask ROM (loads the flash). SFR `0xFE = 1`: reset the 8051. `0xFA = 0`, `0xFE = 1` starts the image in the flash without a replug. SFR `0xFC = 1`: stock writes it after setting up clock channel 0, probably the CPU clock.
+* `0xD100 + n * 0x40`: clock generator channel n (1 USB, 2 SDRAM, 3 output pixel clock and receiver reference); gates in `0xF00E` bit n. VCO = 24 MHz × (`+8` integer + `+9..+11` 20-bit fraction), output = VCO / (2 << `+5`). `+0x10 = 1` applies a new ratio, also on a running clock. `+0x16` bits 2:0 read 3 or 7 while running.
+* `0xF007`: bit 7 = output follows the input frame by frame (needs an output clock 1 to 2 % fast; with less it runs free or drops frames, depending on the size), bits 1:0 = output enables.
+* `0xF130`: bits 1:0 = input encoding (*stock*: 0 RGB, 2 4:2:2, 1 4:4:4, 3 4:2:0; 4:2:0 not tested), bit 4 = BT.709 instead of BT.601 for RGB input. `0xF131` bit 4 = scale full-range RGB to limited-range YCbCr. It rounds down (0.8 codes on average over all greys, white 233 to 234); `0xFC91` = `0x81` makes that 0.3 and white 235. `0xF135` bit 0 has nearly the same effect. Clearing `0xF131` bit 3 stopped the stream.
+* `0xF5xx`: SDRAM and frame buffer, laid out as on the MS2130. `0xF5B5 = 0` also stopped the periodic drops with a slow output clock (not used).
+* `0xF610..0xF617`: input and stored width/height; `0xF622..0xF629`: stored and output width/height. The scalers take sizes instead of ratios (`0xF632`/`0xF633` bit 7).
+  * `0xF607` bits 0 (horizontal) and 1 (vertical), set at reset: the input scaler steps by in / (stored - 1) instead of in / stored. Reductions then end one column and one line early (dark last line). 1:1 needs them set.
+  * `0xF604` bits 5:2 = horizontal filter as in the MS2130's `0xF601`. Bits 1:0 = `0` or `2`: not scaled. The 4-tap filter takes pixels outside the picture as 0, so the outer 2 to 3 columns are too bright.
+  * `0xF634`/`0xF635` bits 2:0 (vertical / horizontal): taken off the stored size for the step of the output scaler. With `0` the last line or column of an enlargement is blended with nothing (half brightness).
+  * `0xF640..0xF646` = picture window, `0xF648..0xF64E` = frame window. A picture window wider than the frame is cropped.
+* `0xF06C`: bit 0 = input straight to the encoder or output, no scaler; bit 1 clear with `0xF007` bit 5 set = input at half width; bit 2 clear with `0xF007` bit 6 set = output with two pixels per clock (window and `0xF638` halved).
+* `0xF065` bit 0 and `0xF660` bit 0 = scaler locked to the input's lines, for the JPEG buffer; `0xF664` (16-bit) = offset between input and output in lines.
+* `0xF636` bits 5:3 / `0xF637` bits 2:0 = buffer format: `0`/`0` NV12 (with `0xF636` bit 6), `1`/`4` RGB24, `2`/`1` YUY2. RGB24 output: `0xF06D` bit 5 clear, `0xF06E` = `2`, `0xF136` bits 3:2 = `2`.
+* `0xFE80..0xFEBF`: chroma buffer for NV12, same layout as `0xF580`. `0xF5BF` = `7` ties it to the luma buffer. Writing it while streaming upsets the order of the frames until the next start.
+* `0xF860..0xF89F`: buffer for finished JPEGs, same layout; `0xF861` bit 3 and `0xF86B` bit 5 set = repeats frames, clear = drops them. `0xF141` = output period, `0xF145` = `62500`, `0xF149` = the difference, all in 150 MHz ticks (32-bit). `0xF14F` = `0` / `3` with the two modes. `0xF04C` bit 2 selects this path.
+* `0xF008` bit 2 = encoder clock of 300 MHz or more (*stock*). `0xD240..0xD25E` = table for 4:2:0 input, with `0xF007` bit 4 and `0xF006` bit 2 (*stock*, not tested).
+* `0xF638..0xF64F`, `0xF65A..0xF65D`: output timing, see `timing_configure()`.
+* `0xF620`: bit 0 = timing latch, clears at an output VSYNC.
+* `0xF70C`, `0xF720..0xF73B`: packetizer, same layout as `0xF10C`, `0xF120..0xF13B`. Halves of `0x7400` bytes.
+* `0xFE00..0xFE67`: MJPEG encoder, write-only (reads return an unrelated constant). See `jpeg_configure()`. `0xFE20`: reset (`2`), run (`1`), bits 7:6 = engines (`0` = eight). Engine records of 8 bytes at `0xFE04`, `0xFE30`, `0xFE38` .. `0xFE60`: height (BE), `1`, `0xE6` (with restart markers), `0`, `0`, MCU count - 1 (BE). `0xFE26`/`0xFE27`: quantization table index and data. `0xFE21..0xFE24`: width and height for the JPEG header (LE). `0xF04C` bit 1 selects MJPEG.
+* `0xFC80` bit 0 = sharpening. `0xFC90..0xFC93` = brightness (signed), contrast, saturation, hue (signed). `0xFCB9` bit 0 = pattern generator in place of the picture, `0xFCBA` bits 4:0 = its pattern, with the codes of `0xF6EA` (0 = black).

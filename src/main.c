@@ -1,6 +1,11 @@
 /* SPDX-License-Identifier: MIT */
 #include "ms2130_regs.h"
 #include "spi_flash.h"
+#ifdef BOARD_MS2130S
+#include "flash_update.h"
+#include "restart.h"
+#include "dwc3.h"
+#endif
 #include "usb_hid.h"
 #include "video.h"
 #include "audio.h"
@@ -97,6 +102,32 @@ void main(void) {
     /* Must run first: initialize XISEG (see xinit_fixup) */
     xinit_fixup();
 
+#ifdef BOARD_MS2130S
+    /* Until USB has worked for a while, the next power-up enters the ROM loader (flash_update.c).
+     * USB first, then video, audio and HDMI input. */
+    *(volatile __xdata uint8_t *)REG_AUD_PKT_CTRL = AUD_PKT_STOP;   /* still running after a restart */
+    *(volatile __xdata uint8_t *)REG_VID_PKT_CTRL = VID_PKT_STOP;
+    spi_flash_init();
+    if (restart_init() != RESTART_COLD) {
+        /* As after a replug: the source sees the card go, and so does the host (200 ms) */
+        hdmirx_set_hpd(0u);
+        dwc3_disconnect();
+    }
+    flash_trial_clear_header(restart_dbg_why);
+    settings_init();
+    usb_hid_init();
+    video_init();
+    audio_init();
+    settings_apply();
+    hdmirx_init(edid_init());
+    for (;;) {
+        usb_hid_poll();
+        hdmirx_poll();
+        uvc_poll();
+        nosig_poll();
+        flash_trial_poll();
+    }
+#else
     /* Early GPIO defaults */
     P2_0 = 1;
     P3_0 = 0;
@@ -141,4 +172,5 @@ void main(void) {
         nosig_poll();
         video_genlock_poll();
     }
+#endif
 }

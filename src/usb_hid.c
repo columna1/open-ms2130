@@ -3,8 +3,13 @@
 #include "dwc3.h"
 #include "ms2130_regs.h"
 #include "spi_flash.h"
+#include "flash_update.h"
 #include "uvc.h"
 #include "audio.h"
+#ifdef BOARD_MS2130S
+#include "watchdog.h"
+#include "restart.h"
+#endif
 #include "hdmirx.h"
 #include "nosig.h"
 #include "video.h"
@@ -20,7 +25,7 @@
 /*
  * USB 2.0/3.0 EP0 control engine, DWC3 event dispatcher, and HID flash/register server.
  *
- * Enumerates as VID 0x345F PID 0x2130 with:
+ * Enumerates as VID 0x345F with a board-specific PID and:
  *   IF 0..1: UVC 1.10 Video Control + Video Streaming (YUY2 1080p60 / 720p120, Bulk EP 0x83)
  *   IF 2..3: UAC 1.0 Audio Control + Audio Streaming (48 kHz 16-bit stereo, Isoch EP 0x82)
  *   IF 4:    HID vendor interface (ms213x_flash / register access)
@@ -90,7 +95,9 @@
 
 /* --- USB Descriptors (stored in 8051 CODE flash) --- */
 
-#ifdef BOARD_MS2131
+#if defined(BOARD_MS2130S)
+#define USB_PID_LO 0x32
+#elif defined(BOARD_MS2131)
 #define USB_PID_LO 0x31
 #else
 #define USB_PID_LO 0x30
@@ -102,7 +109,7 @@ static const __code uint8_t desc_dev_usb2[18] = {
     0xEF, 0x02, 0x01, /* Miscellaneous / IAD */
     64,             /* bMaxPacketSize0 = 64 */
     0x5F, 0x34,     /* idVendor  = 0x345F */
-    USB_PID_LO, 0x21, /* idProduct = 0x2130 (0x2131 on the MS2131) */
+    USB_PID_LO, 0x21, /* board-specific idProduct */
     0x00, 0x21,     /* bcdDevice */
     1, 2, 3,        /* iManufacturer, iProduct, iSerialNumber */
     1               /* bNumConfigurations */
@@ -114,7 +121,7 @@ static const __code uint8_t desc_dev_usb3[18] = {
     0xEF, 0x02, 0x01, /* Miscellaneous / IAD */
     9,              /* bMaxPacketSize0 = 2^9 = 512 */
     0x5F, 0x34,     /* idVendor  = 0x345F */
-    USB_PID_LO, 0x21, /* idProduct = 0x2130 (0x2131 on the MS2131) */
+    USB_PID_LO, 0x21, /* board-specific idProduct */
     0x00, 0x31,     /* bcdDevice */
     1, 2, 3,
     1
@@ -149,7 +156,9 @@ static const __code uint8_t sample_rate_48k[3] = { 0x80, 0xBB, 0x00 }; /* 48000 
 static const __code uint8_t desc_str0[4] = { 4, 0x03, 0x09, 0x04 };
 /* The other strings are ASCII, ep0_send_str() makes UTF-16 of them */
 static const __code char str_manufacturer[] = "open-ms2130";
-#ifdef BOARD_MS2131
+#ifdef BOARD_MS2130S
+static const __code char str_product[] = "MS2130S Capture";
+#elif defined(BOARD_MS2131)
 static const __code char str_product[] = "MS2131 Capture"; /* many programs show it after the manufacturer's */
 #else
 #define str_product str_manufacturer
@@ -212,6 +221,9 @@ uint8_t usb_hid_is_superspeed(void) {
 }
 static __xdata uint8_t usb_config_val;
 static __xdata uint8_t audio_alt;
+#ifdef BOARD_MS2130S
+static __xdata uint8_t ep5_wants_start;    /* usb_hid_drain() took an XFERNOTREADY of the audio endpoint */
+#endif
 static __xdata uint8_t ep7_start_pending;
 static __xdata uint8_t ep5_start_pending;
 static __xdata uint16_t ep5_pending_uframe;
@@ -266,7 +278,9 @@ static void put_le24(__xdata uint8_t *p, uint32_t v) {
  *              b7 aspect pillarbox), d1..2 input width, d3..4 input height, d5 AVI colorspace
  *   1 timing : d0..3 input frame period (24 MHz ticks, 0 = unknown), d4..5 raw CKM TMDS rate
  *   2 audio  : d0..3 detected HDMI sample rate (Hz), d4 UAC mute, d5 UAC alt setting
- *   3 output : d0 UVC format index (1 YUY2, 2 MJPEG), d1 frame index, d2..5 interval (100 ns)
+ *   3 output : d0 UVC format index (1 YUY2, 2 MJPEG, MS2130S also 3 NV12, 4 RGB24), d1 frame size
+ *              (1..15 = the MS2130's MJPEG bFrameIndex, 16 = 3840x2160, 17 = 4096x2160), d2..5
+ *              interval (100 ns)
  *   4 info   : d0 protocol version, d1 page count, d2 flash UID valid,
  *              d3 settings (b0 low-latency single-buffer FRC), d4 build (b0 git dirty, b1 git ID valid,
  *              protocol >= 19: b2 HID_OP_RELOAD works in this build),
@@ -333,7 +347,7 @@ static void hid_fill_status(uint8_t page) {
             break;
         case 3u:
             d[0] = uvc_state.format_index;
-            d[1] = uvc_state.frame_index;
+            d[1] = uvc_get_size_id();
             LE32(&d[2]) = uvc_state.frame_interval;
             break;
         case 4u:
@@ -511,10 +525,12 @@ static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
     hid_resp_buf[4] = SETTINGS_OK;
 
     switch (key) {
+#ifndef BOARD_MS2130S   /* its video driver doesn't have it: answer "unknown", as below */
         case HID_CFG_LOW_LATENCY:
             if (set) video_set_low_latency(val);
             hid_resp_buf[2] = video_get_low_latency();
             return;
+#endif
         case HID_CFG_PILLARBOX:
             if (set) uvc_set_pillarbox(val);
             hid_resp_buf[2] = uvc_get_pillarbox();
@@ -523,6 +539,7 @@ static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
             if (set) hdmirx_set_hpd_policy(val);
             hid_resp_buf[2] = hdmirx_get_hpd_policy();
             return;
+#ifndef BOARD_MS2130S
         case HID_CFG_FIT:
             if (set) video_set_fit(val);
             hid_resp_buf[2] = video_get_fit();
@@ -535,6 +552,7 @@ static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
             if (set) video_set_fast_sdram(val);
             hid_resp_buf[2] = video_get_fast_sdram();
             return;
+#endif
         case HID_CFG_PATTERN:
             if (set) video_set_pattern(val);
             hid_resp_buf[2] = video_get_pattern();
@@ -551,16 +569,20 @@ static void hid_handle_config(uint8_t key, uint8_t set, uint8_t val) {
             return;
         case HID_CFG_SAVED | HID_CFG_OUT_LEVEL: field = SETTING_OUT_LEVEL; break;
 #endif
+#ifndef BOARD_MS2130S
         case HID_CFG_SAVED | HID_CFG_LOW_LATENCY: field = SETTING_LOW_LATENCY; break;
+#endif
         case HID_CFG_FORCE_USB2:
             hid_resp_buf[2] = dwc3_forced_hs;
             return;
         case HID_CFG_SAVED | HID_CFG_PILLARBOX:   field = SETTING_PILLARBOX;   break;
         case HID_CFG_SAVED | HID_CFG_FORCE_USB2:  field = SETTING_FORCE_USB2;  break;
         case HID_CFG_SAVED | HID_CFG_HPD_ON_STREAM: field = SETTING_HPD_ON_STREAM; break;
+#ifndef BOARD_MS2130S
         case HID_CFG_SAVED | HID_CFG_FIT:           field = SETTING_FIT;           break;
         case HID_CFG_SAVED | HID_CFG_FIRST_COPY:    field = SETTING_FIRST_COPY;    break;
         case HID_CFG_SAVED | HID_CFG_FAST_SDRAM:    field = SETTING_FAST_SDRAM;    break;
+#endif
 #ifdef BOARD_MS2131
         case HID_CFG_HDR:
             if (set) hdmitx_set_hdr(val);
@@ -655,11 +677,12 @@ static void hid_handle_edid(void) {
  * card is still reachable over USB.
  */
 #define RELOAD_OK            0u
-#define RELOAD_ERR_BOARD     1u /* not in this build: reserved for a build without reload.c, never sent from here */
+#define RELOAD_ERR_BOARD     1u /* not in this build (earlier MS2130S builds) */
 #define RELOAD_ERR_KEY       2u /* not 'L' 'D', or go is not 0 or 1 */
 #define RELOAD_ERR_NO_IMAGE  3u /* the flash does not start with an image header */
 #define RELOAD_ERR_NO_CATCH  4u /* the image in the flash has no hand-over catch */
-#define RELOAD_ERR_STATE     5u /* 0xFF10 is not 2: the chip would not switch to its ROM (see ROADMAP.md) */
+#define RELOAD_ERR_STATE     5u /* 0xFF10 is not 2: the chip would not switch to its ROM (see ROADMAP.md).
+                                * MS2130S: the firmware is still writing its header back after a start */
 
 #define FLASH_HEADER_LEN 0x30u
 #define REG_ROM_SWITCH_OK 0xFF10u
@@ -670,6 +693,7 @@ static void hid_handle_edid(void) {
 enum { RELOAD_IDLE = 0, RELOAD_ARMED, RELOAD_ANSWERED };
 static __xdata uint8_t reload_state;
 
+#ifndef BOARD_MS2130S
 static uint8_t reload_check(void) {
     uint8_t i;
     if (XREG(REG_ROM_SWITCH_OK) != 0x02u) return RELOAD_ERR_STATE;
@@ -685,6 +709,17 @@ static uint8_t reload_check(void) {
     }
     return RELOAD_OK;
 }
+#else
+/* The ROM checks the rest. No image needs special code here: the ROM is entered by a reset (restart.c).
+ * In the first seconds of a run the header is still cleared (trial boot): not now, but soon. */
+static uint8_t reload_check(void) {
+    if (trial_dbg_state >= TRIAL_WAIT && trial_dbg_state <= TRIAL_WRITE) return RELOAD_ERR_STATE;
+    flash_write_len = 0u; /* flash_page_buf is used here */
+    spi_flash_read(0uL, flash_page_buf, 2u);
+    if (spi_flash_error || flash_page_buf[0] != 0x3Cu || flash_page_buf[1] != 0xC3u) return RELOAD_ERR_NO_IMAGE;
+    return RELOAD_OK;
+}
+#endif
 
 /* The host has taken an answer (GET_REPORT): a reload that was agreed to may run */
 static void reload_answer_read(void) {
@@ -716,6 +751,9 @@ static uint32_t hid_flash_addr(void) {
 
 /* Erase the firmware image area */
 static void flash_erase_image(void) {
+#ifdef BOARD_MS2130S
+    flash_update_begin();
+#else
     /* An MS2131 keeps the card's own serial number in this area, after the code: one
        digit (0..9) per byte at FLASH_SERIAL_ADDR. Put it back after the erase. Anything
        else found there (blank flash, code) is left erased. */
@@ -730,6 +768,7 @@ static void flash_erase_image(void) {
     if (settings_state() != SETTINGS_ST_DISABLED) spi_flash_block_erase(0x000000uL);
     else spi_flash_chip_erase();
     if (keep) spi_flash_write_page(FLASH_SERIAL_ADDR, flash_page_buf, FLASH_SERIAL_LEN);
+#endif
     flash_write_len = 0u; /* flash_page_buf was used here */
 }
 
@@ -761,10 +800,24 @@ static void hid_handle_set_report(void) {
 
         case HID_OP_READ_XDATA: /* Read XDATA: B5 hi lo -> resp[3] */
             hid_resp_head();
+#ifdef BOARD_MS2130S
+            /* Four bytes, like stock. HDMI core registers share one 32-bit read latch that
+             * byte 0 loads, so load it from the register asked for first. */
+            if ((hid_cmd[1] & 0xF0u) == 0xE0u) (void)XREG(addr16 & 0xFFFCu);
+            for (i = 0u; i < 4u; i++) hid_resp_buf[3u + i] = XREG(addr16 + i);
+            hid_resp_buf[7] = 0u;
+#else
             hid_resp_buf[3] = XREG(addr16);
+#endif
             break;
 
         case HID_OP_WRITE_XDATA: /* Write XDATA: B6 hi lo val */
+#ifdef BOARD_MS2130S
+            if (addr16 == 0xFFFFu) {    /* the MS2130's 8051 reset, which this chip doesn't have */
+                restart_request(hid_cmd[3]);
+                break;
+            }
+#endif
             XREG(addr16) = hid_cmd[3];
             break;
 
@@ -821,7 +874,11 @@ static void hid_handle_set_report(void) {
                     flash_page_buf[flash_write_pos++] = hid_cmd[2 + i];
                 }
                 if (flash_write_len > 0 && flash_write_pos >= flash_write_len) {
+#ifdef BOARD_MS2130S
+                    flash_update_page(flash_write_addr, flash_page_buf, flash_write_len, 0u);
+#else
                     spi_flash_write_page(flash_write_addr, flash_page_buf, flash_write_len);
+#endif
                     flash_write_len = 0;
                 }
             }
@@ -847,6 +904,26 @@ static void ep0_arm_setup(void) {
     }
 }
 
+#ifdef BOARD_MS2130S
+/*
+ * While video and sound stream over USB 3.0, a control transfer at the wrong moment made the controller miss
+ * audio packets (2 ms lost per gap, ~10 times a second at 1000 requests a second). It depends on the
+ * microframe in which the data stage starts: from microframe 0 of the 8 per audio packet there was no loss,
+ * from 3 or 4 it was 40 to 60 gaps a second. So wait for microframe 0, 1 ms at most.
+ */
+__xdata uint8_t usb_dbg_ep0_late;    /* data stages started without their microframe */
+
+static void ep0_wait_slot(void) {
+    static __xdata uint8_t n;
+    if (!usb_is_ss || !audio_is_streaming() || !uvc_is_streaming()) return;
+    for (n = 60u; n; n--)
+        if (((uint8_t)dwc3_uframe() & 7u) == 0u) return;
+    usb_dbg_ep0_late++;
+}
+#else
+#define ep0_wait_slot()
+#endif
+
 /*
  * EP0 IN data stage: bytes go into DWC3 DMA RAM in 4-byte LE words, the first 1 KB to
  * DWC3_DMA_EP0_DATA, the rest (UVC config descriptors) to DWC3_DMA_EP0_DATA2 (chained TRB).
@@ -858,7 +935,7 @@ static __xdata uint8_t  ep0_word[4];
 static void ep0_begin(void) {
     ep0_pos = 0u;
     ep0_lim = LE16(&setup_pkt[6]);           /* wLength */
-    if (ep0_lim > 2u * DWC3_DMA_EP0_MAXLEN) ep0_lim = 2u * DWC3_DMA_EP0_MAXLEN;
+    if (ep0_lim > DWC3_DMA_EP0_MAXLEN + DWC3_DMA_EP0_LEN2) ep0_lim = DWC3_DMA_EP0_MAXLEN + DWC3_DMA_EP0_LEN2;
 }
 
 static void ep0_flush(uint16_t i) {
@@ -898,6 +975,7 @@ static void ep0_end(void) {
     if (len > DWC3_DMA_EP0_MAXLEN) {
         dwc3_ep0_start_data_in_chained((uint16_t)(len - DWC3_DMA_EP0_MAXLEN));
     } else {
+        ep0_wait_slot();
         dwc3_ep0_start_trb(1, DWC3_DMA_EP0_DATA, len, DWC3_TRBCTL_CONTROL_DATA);
     }
 }
@@ -932,6 +1010,7 @@ static void ep0_send_str(const char *str) {
 static void ep0_receive(uint8_t out) {
     ep0_pending_out = out;
     ep0_state = EP0_DATA_OUT;
+    ep0_wait_slot();
     /* Whole packets: a flash page is a short 512-byte packet, or four of 64 */
     dwc3_ep0_start_trb(0, DWC3_DMA_EP0_DATA, usb_is_ss ? 512u : (out == OUT_FLASH_PAGE) ? 256u : 64u,
                        DWC3_TRBCTL_CONTROL_DATA);
@@ -996,11 +1075,15 @@ static uint8_t ep0_std_request(void) {
             if (value == 1u) {
                 dwc3_ep_start_cfg();
                 dwc3_ep_bulk_in_cfg(usb_is_ss ? 1024u : 512u, usb_is_ss ? 15u : 0u);
-                dwc3_ep_isoch_in_cfg(196u, 4u);
+                dwc3_ep_isoch_in_cfg(UAC_EP_LEN, 4u);
                 dwc3_ep_intr_in_cfg(64u, 16u);
             }
             break;
         case USB_REQ_CLEAR_FEATURE:
+#ifdef BOARD_MS2130S
+            if ((setup_pkt[0] & USB_RT_RECIP_MASK) == USB_RT_RECIP_EP && ep != USB_EP_HID_IN
+                && ep != USB_EP_VIDEO_IN && ep != USB_EP_AUDIO_IN) return 0u;
+#endif
             if (ep == USB_EP_VIDEO_IN) {
                 uvc_stream_stop();
                 dwc3_ep_bulk_in_clear_halt();
@@ -1017,8 +1100,14 @@ static uint8_t ep0_std_request(void) {
             }
             break;
         case USB_REQ_SET_INTERFACE:
+#ifdef BOARD_MS2130S
+            if (wIndex > USB_IF_HID || LE16(&setup_pkt[2]) > (wIndex == USB_IF_UAC_AS ? 1u : 0u)) return 0u;
+#endif
             if (wIndex == USB_IF_UAC_AS) {
                 audio_alt = value;
+#ifdef BOARD_MS2130S
+                ep5_wants_start = 0u;
+#endif
                 if (value == 0u) {
                     ep5_start_pending = 0u;
                     audio_stream_stop();
@@ -1047,6 +1136,13 @@ static uint8_t ep0_class_request(void) {
     uint8_t unit  = setup_pkt[5];
     uint8_t n;
 
+#ifdef BOARD_MS2130S
+    if (iface >= USB_IF_HID && (unit != 0u || (iface != USB_IF_HID && iface != USB_EP_AUDIO_IN))) return 0u;
+    /* ms213x_flash asks an S device for 64 bytes and gets the 9 there are */
+    if (iface == USB_IF_HID && (bReq == HID_REQ_GET_REPORT || bReq == HID_REQ_SET_REPORT)
+        && (LE16(&setup_pkt[2]) != 0x0301u || LE16(&setup_pkt[6]) < 8u
+            || (bReq == HID_REQ_SET_REPORT && LE16(&setup_pkt[6]) > 9u))) return 0u;
+#endif
     switch (iface) {
         case USB_IF_HID:
             if (bReq == HID_REQ_GET_REPORT && in) {
@@ -1154,9 +1250,9 @@ static uint8_t ep0_class_request(void) {
  * pages, not 6 or 8 bytes per report. wValue is the page number (address / 256).
  *   BEGIN  OUT, no data    erase the image; wValue = the product ID the image is made for, stalls
  *                          when that is another board
- *   WRITE  OUT, 256 bytes  one page of the image area, after BEGIN
+ *   WRITE  OUT, 256 bytes  one page of the image area, after BEGIN. MS2130S: only the next page
  *   READ   IN, 256..1024   whole pages
- *   STATUS IN, 8 bytes     'O' 'F' version updating 0 0 0 0
+ *   STATUS IN, 8 bytes     'O' 'F' version updating 0 0 0 0. MS2130S: FLASH_UPDATE_* and the next page
  */
 #define FLASH_REQ_BEGIN   1u
 #define FLASH_REQ_WRITE   2u
@@ -1164,6 +1260,50 @@ static uint8_t ep0_class_request(void) {
 #define FLASH_REQ_STATUS  4u
 #define FLASH_REQ_VERSION 1u
 
+#ifdef BOARD_MS2130S
+/* Returns 0 to stall */
+static uint8_t ep0_vendor_request(void) {
+    uint8_t  in   = setup_pkt[0] & USB_RT_DIR_IN;
+    uint8_t  bReq = setup_pkt[1];
+    uint16_t page = LE16(&setup_pkt[2]);
+    uint16_t wLen = LE16(&setup_pkt[6]);
+    static __xdata uint16_t off;
+
+    if ((setup_pkt[0] & USB_RT_RECIP_MASK) != USB_RT_RECIP_IF || LE16(&setup_pkt[4]) != USB_IF_HID) return 0u;
+
+    if (bReq == FLASH_REQ_BEGIN && !in && wLen == 0u && page == (0x2100u | USB_PID_LO)) {
+        flash_write_len = 0u;
+        flash_update_begin();
+        ep0_state = EP0_STATUS2_IN_WAIT;
+        return 1u;
+    }
+    if (bReq == FLASH_REQ_WRITE && !in && wLen == SPI_PAGE_SIZE) {
+        if (flash_update_state != FLASH_UPDATE_ACTIVE || page != flash_update_next) return 0u;
+        ep0_receive(OUT_FLASH_PAGE);
+        return 1u;
+    }
+    if (bReq == FLASH_REQ_READ && in && wLen != 0u && wLen <= DWC3_DMA_EP0_MAXLEN && (uint8_t)wLen == 0u) {
+        for (off = 0u; off < wLen; off += SPI_PAGE_SIZE, page++) {
+            spi_flash_read_page_fast((uint32_t)page << 8, flash_page_buf);
+            if (spi_flash_error) return 0u;
+            dwc3_mem_write_page(DWC3_DMA_EP0_DATA + off, flash_page_buf);
+        }
+        ep0_state = EP0_DATA_IN;
+        ep0_wait_slot();
+        dwc3_ep0_start_trb(1, DWC3_DMA_EP0_DATA, wLen, DWC3_TRBCTL_CONTROL_DATA);
+        return 1u;
+    }
+    if (bReq == FLASH_REQ_STATUS && in) {
+        ep0_begin();
+        ep0_put16('O' | 'F' << 8);
+        ep0_put16(FLASH_REQ_VERSION | (uint16_t)flash_update_state << 8);
+        ep0_put32(flash_update_next);
+        ep0_end();
+        return 1u;
+    }
+    return 0u;
+}
+#else
 /* Returns 0 to stall */
 static uint8_t ep0_vendor_request(void) {
     uint8_t in  = setup_pkt[0] & USB_RT_DIR_IN;
@@ -1205,6 +1345,7 @@ static uint8_t ep0_vendor_request(void) {
     }
     return 0u;
 }
+#endif
 
 static void ep0_handle_setup(void) {
     uint8_t type = setup_pkt[0] & USB_RT_TYPE_MASK;
@@ -1224,6 +1365,14 @@ static void ep0_handle_data_out(void) {
     uint8_t n = 2u;                          /* mute, volume, Processing Unit */
 
     if (out == OUT_NONE) return;
+#ifdef BOARD_MS2130S
+    if (out == OUT_FLASH_PAGE) {
+        /* a reset in between ends the update, which refuses the page */
+        dwc3_mem_read_page(DWC3_DMA_EP0_DATA, flash_page_buf);
+        flash_update_page((uint32_t)flash_update_next << 8, flash_page_buf, SPI_PAGE_SIZE, 1u);
+        return;
+    }
+#else
     if (out == OUT_FLASH_PAGE) {
         dwc3_mem_read_bytes(DWC3_DMA_EP0_DATA, flash_page_buf, 128u);
         dwc3_mem_read_bytes(DWC3_DMA_EP0_DATA + 128u, flash_page_buf + 128u, 128u);
@@ -1231,6 +1380,7 @@ static void ep0_handle_data_out(void) {
         flash_write_len = 0u;
         return;
     }
+#endif
     if (out == OUT_HID_SET) {
         buf = hid_cmd;
         n = hid_set_len;
@@ -1240,6 +1390,10 @@ static void ep0_handle_data_out(void) {
     dwc3_mem_read_bytes(DWC3_DMA_EP0_DATA, buf, n);
     switch (out) {
         case OUT_HID_SET:
+#ifdef BOARD_MS2130S
+            /* Ignore invalid IDs instead of treating them as flash opcodes */
+            if (hid_set_len > 8u && hid_cmd[0] != HID_REPORT_ID) break;
+#endif
             /* drop a leading report ID (no op code is 0x01) */
             if (hid_set_len > 8u && hid_cmd[0] == HID_REPORT_ID) {
                 for (out = 0u; out < 8u; out++) hid_cmd[out] = hid_cmd[(uint8_t)(out + 1u)];
@@ -1268,6 +1422,11 @@ static void usb_bus_reset(void) {
     ep7_start_pending = 0u;
     ep5_start_pending = 0u;
     audio_alt = 0u;
+#ifdef BOARD_MS2130S
+    /* A page transfer must not span two host sessions. */
+    flash_write_len = 0u;
+    flash_update_abort();
+#endif
     uvc_stream_stop();
     audio_stream_stop();
     dwc3_ep_bulk_in_reset_state();
@@ -1387,16 +1546,20 @@ static void handle_dwc3_event(uint32_t ev) {
 }
 #endif
 
+#ifndef BOARD_MS2130S
 /* Events usb_hid_drain_long() set aside, oldest first. usb_hid_poll() handles them before newer ones */
 #define EVT_KEPT_MAX 4u
 static __xdata uint32_t evt_kept[EVT_KEPT_MAX];
 static __xdata uint8_t evt_kept_n, evt_kept_pos;
+#endif
 
 static __xdata uint8_t in_usb_poll;
 
 void usb_hid_init(void) {
     evt_pos = 0;
+#ifndef BOARD_MS2130S
     evt_kept_n = evt_kept_pos = 0u;
+#endif
     in_usb_poll = 0u;
     ep0_state = EP0_SETUP;
     ep0_setup_armed = 1; /* dwc3_core_init() arms initial SETUP TRB */
@@ -1416,6 +1579,133 @@ uint8_t usb_hid_audio_alt(void) {
     return audio_alt;
 }
 
+#ifdef BOARD_MS2130S
+uint8_t usb_hid_is_configured(void) {
+    return usb_config_val == 1u;
+}
+
+/*
+ * The controller's event buffer holds 64 events. A video start keeps the main loop busy for
+ * more than 100 ms, and meanwhile two endpoints can add events about once a millisecond: audio
+ * without a transfer, and video whose transfer waits for its first payload. Blocking waits
+ * therefore call usb_hid_drain(), which moves the events to a queue and drops those two kinds
+ * (it notes the first for usb_hid_drain_start_audio(), nothing uses the second). Before that the card once stopped
+ * answering control requests at a video start with audio running.
+ */
+#define EVQ_LEN 32u
+static __xdata uint32_t evq[EVQ_LEN];
+static __xdata uint8_t  evq_head, evq_n;
+static __xdata uint32_t evq_ev;
+static __xdata uint16_t evq_cnt;
+__xdata uint8_t  usb_dbg_evt_max;     /* most events found waiting (64 = full) */
+__xdata uint8_t  usb_dbg_evq_lost;    /* events dropped because the queue was full */
+static __xdata uint16_t ep5_wait_uframe;
+static __xdata uint8_t  ep5_rearm_calls;
+__xdata uint8_t  usb_dbg_aud_early;   /* audio streams started from inside a video start */
+__xdata uint8_t  usb_dbg_aud_nrdy;    /* XFERNOTREADYs drained while audio was not running */
+__xdata uint8_t  usb_dbg_aud_rearm;   /* CLEARSTALLs issued from inside a video start to get one */
+
+static uint8_t evt_read(void) {
+    evq_cnt = (uint16_t)dwc3_reg_read(DWC3_GEVNTCOUNT0) & 0xFFFCu;
+    if ((uint8_t)(evq_cnt >> 2) > usb_dbg_evt_max) usb_dbg_evt_max = (uint8_t)(evq_cnt >> 2);
+    if (evq_cnt < 4u) return 0u;
+    evq_ev = dwc3_mem_read32((uint16_t)(DWC3_DMA_EVT_BUF + evt_pos));
+    evt_pos = (uint8_t)((evt_pos + 4u) & 0xFCu);
+    dwc3_reg_write(DWC3_GEVNTCOUNT0, 4uL);
+    /* Full: events were lost, perhaps a SETUP, and control transfers would stay dead. Let the
+     * watchdog restart the firmware; its record then shows this loop. */
+    if ((evq_cnt >= DWC3_DMA_EVT_SIZE - 4u || ((uint16_t)evq_ev & 0x0F01u) == 0x0B01u) && EA) {
+        for (;;) { }
+    }
+    return 1u;
+}
+
+void usb_hid_drain(void) {
+    uint8_t n;
+    for (n = 0u; n < 64u && evt_read(); n++) {
+        if (((uint16_t)evq_ev & 0x03FFu)
+            == ((DWC3_EP_ISOCH_IN_PHYS << 1) | (DWC3_DEPEVT_XFERNOTREADY << 6))) {
+            ep5_wait_uframe = (uint16_t)(evq_ev >> 16);
+            ep5_wants_start = 1u;
+            if (!audio_is_streaming()) usb_dbg_aud_nrdy++;
+            continue;
+        }
+        if (((uint16_t)evq_ev & 0x83FFu)    /* bit 15: a transfer is active */
+            == (0x8000u | (DWC3_EP_BULK_IN_PHYS << 1) | (DWC3_DEPEVT_XFERNOTREADY << 6))) continue;
+        if (evq_n == EVQ_LEN) {
+            usb_dbg_evq_lost++;
+            continue;
+        }
+        evq[(uint8_t)(evq_head + evq_n) & (EVQ_LEN - 1u)] = evq_ev;
+        evq_n++;
+    }
+}
+
+/* For flash work under a request handler. The queue above keeps what means something. Only while video
+ * streams: flash reads also run before the USB core is set up, when its event count means nothing. */
+void usb_hid_drain_long(void) {
+    if (uvc_is_streaming()) usb_hid_drain();
+}
+
+/*
+ * For the waits of a video start (~0.5 s). Audio opened together with the video would only start after it,
+ * and Linux gives up on a recording after 0.55 s without sound. The XFERNOTREADY that would start it can be
+ * missing: the controller did not raise another in 21 such starts until CLEARSTALL asked for one. Nothing on the way here may be in the middle
+ * of an endpoint command or use the audio functions.
+ */
+void usb_hid_drain_start_audio(void) {
+    usb_hid_drain();
+    if (audio_alt != 1u || audio_is_streaming()) {
+        ep5_wants_start = 0u;
+        ep5_rearm_calls = 0u;
+        return;
+    }
+    if (dwc3_ep_isoch_in_is_ending()) return;
+    if (ep5_wants_start) {      /* perhaps taken by an earlier usb_hid_drain() */
+        ep5_wants_start = 0u;
+        ep5_rearm_calls = 0u;
+        audio_stream_start(ep5_wait_uframe);
+        if (audio_is_streaming()) usb_dbg_aud_early++;
+    } else if (++ep5_rearm_calls >= 32u) {
+        /* No event: ask for a new one, as audio_watchdog_poll() does, which can't run now */
+        ep5_rearm_calls = 0u;
+        usb_dbg_aud_rearm++;
+        dwc3_ep_cmd0(DWC3_EP_ISOCH_IN_PHYS, DWC3_DEPCMD_CLEARSTALL);
+    }
+}
+
+void usb_hid_poll(void) {
+    uint8_t n;
+    wd_feed();
+    if (in_usb_poll) {
+        usb_hid_drain();
+        return;
+    }
+    in_usb_poll = 1u;
+    for (n = 0u; n < 64u; n++) {
+        if (evq_n) {
+            evq_ev = evq[evq_head];
+            evq_head = (evq_head + 1u) & (EVQ_LEN - 1u);
+            evq_n--;
+        } else if (!evt_read()) {
+            break;
+        }
+        handle_dwc3_event(evq_ev);
+    }
+    /* HID_OP_RELOAD: the host has read the answer. The streams end first (restart_tick) */
+    if (reload_state == RELOAD_ANSWERED) {
+        reload_state = RELOAD_IDLE;
+        restart_reload();
+    }
+    /* "restart" or a reload, between two requests, so that none is cut off */
+    if (restart_due && ep0_state == EP0_SETUP) {
+        dwc3_stop();
+        if (restart_due == RESTART_DUE_ROM) restart_go_rom();
+        restart_go();
+    }
+    in_usb_poll = 0u;
+}
+#else
 /* Most events found waiting (write 0 over HID to restart). The buffer holds 64. When it overflows, USB is
  * dead until a replug, so 64 minus this is the margin of the longest time without a poll or drain */
 __xdata uint8_t usb_dbg_evt_max;
@@ -1503,3 +1793,4 @@ void usb_hid_poll(void) {
     if (reload_state == RELOAD_ANSWERED && ep0_state == EP0_SETUP) reload_go();
     in_usb_poll = 0u;
 }
+#endif

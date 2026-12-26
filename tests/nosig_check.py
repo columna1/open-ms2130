@@ -2,7 +2,7 @@
 """Compares the frames tests/nosig_test.c got from src/nosig.c with tools/nosig_jpeg.py:
 per frame size and message, screen, screen, reset frame, screen, screen.
 
-Usage: nosig_check.py DIR
+Usage: nosig_check.py DIR [ms2130s]
 """
 import sys
 from pathlib import Path
@@ -12,6 +12,8 @@ import nosig_jpeg as m  # noqa: E402
 
 SIZES = [(1920, 1080), (1600, 1200), (1360, 768), (1280, 1024), (1280, 960), (1280, 720), (1024, 768),
          (800, 600), (720, 576), (720, 480), (640, 480), (640, 360), (384, 216), (320, 240), (2560, 1440)]
+if sys.argv[2:] == ['ms2130s']:
+    SIZES += [(3840, 2160), (4096, 2160)]
 
 bad = 0
 for w, h in SIZES:

@@ -1,0 +1,324 @@
+/* SPDX-License-Identifier: MIT */
+/* Host test for src/flash_update.c and the S waits in src/spi_flash.c, on a simulated SPI NOR */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(c) do { if (!(c)) { printf("FAILED %s:%d: %s\n", __func__, __LINE__, #c); exit(1); } } while (0)
+#define MS2130_REGS_H /* SFR declarations only SDCC understands */
+#define LE16(p) (*(uint16_t *)(void *)(p))
+#define LE32(p) (*(uint32_t *)(void *)(p))
+
+#define FLASH_SIZE 0x80000u
+#define IMAGE_LEN  0x18034u
+static uint8_t flash[FLASH_SIZE];
+static uint8_t cs = 1, dat, spif, sent, wren, cmd[5 + 256];
+static unsigned pos, busy, erases[FLASH_SIZE / 4096], writes;
+/* dead: SPIF never sets. ff: everything answers 0xFF. stuck: always busy. Each once writes >= fail_at */
+static enum { OK, DEAD, FF, STUCK } fault;
+static unsigned fail_at;
+static unsigned long xfers;
+
+static int failing(int kind) { return fault == (unsigned)kind && writes >= fail_at; }
+static uint32_t cmd_addr(void) { return ((uint32_t)cmd[1] << 16 | cmd[2] << 8 | cmd[3]) % FLASH_SIZE; }
+static uint8_t *cs_pin(void) { /* called for each assignment: ends a transaction in progress */
+    if (!cs && pos && !failing(FF) && !failing(DEAD)) {
+        if (cmd[0] == 0x06) wren = 1;
+        if (cmd[0] == 0x20 && pos == 4) {
+            CHECK(wren); wren = 0; writes++; busy = 50;
+            memset(&flash[cmd_addr() & ~0xFFFu], 0xFF, 4096);
+            erases[cmd_addr() >> 12]++;
+        }
+        if (cmd[0] == 0x02) {
+            CHECK(wren); CHECK((cmd_addr() & 0xFF) + pos - 4 <= 256); wren = 0; writes++; busy = 5;
+            for (unsigned i = 4; i < pos; i++) flash[cmd_addr() + i - 4] &= cmd[i];
+        }
+    }
+    pos = 0;
+    return &cs;
+}
+static uint8_t SPI_CTRL2, SPICFG, SPICON;
+static uint8_t queue[4];
+static unsigned queued, answers;
+static int fast;
+/* Queue mode: four writes, then for a read command four reads. The hook sees no difference
+ * between them, so it goes by the command. */
+static uint8_t *data_reg(void) {
+    if (SPICFG & 0xC0) {
+        CHECK((SPICFG & 0xC0) == 0xC0 && (SPI_CTRL2 & 0xD0) == 0xD0 && pos >= 4);
+        if (answers) return &queue[4 - answers--];
+        CHECK(queued < 4);
+        return &queue[queued++];
+    }
+    CHECK(!queued && !answers);
+    sent = 1;
+    return &dat;
+}
+static void shift(void);
+static uint8_t *spif_bit(void) {
+    if (queued) {
+        CHECK(queued == 4);
+        CHECK(SPICON == 0xC0);     /* the last completion was cleared */
+        for (int i = 0; i < 4; i++) { dat = queue[i]; sent = 1; shift(); queue[i] = dat; }
+        queued = 0;
+        answers = cmd[0] == 0x03 ? 4 : 0;
+        SPICON = 0x40;
+    }
+    shift();
+    return &spif;
+}
+static void shift(void) {
+    if (sent) {
+        uint8_t in = dat;
+        sent = 0; xfers++;
+        CHECK(!cs);
+        dat = 0xFF;
+        if (pos < sizeof cmd) cmd[pos] = in;
+        if (cmd[0] == 0x05 && pos == 1) dat = (failing(STUCK) || busy) ? 3 : 0;
+        if (cmd[0] == 0x05 && pos == 1 && busy) busy--;
+        if (cmd[0] == 0x9F && pos >= 1 && pos <= 3) dat = "\x5E\x60\x13"[pos - 1];
+        if (cmd[0] == 0x03 && pos >= 4) dat = flash[(cmd_addr() + pos - 4) % FLASH_SIZE];
+        if (cmd[0] == 0x03 || cmd[0] == 0x02 || cmd[0] == 0x20) CHECK(!busy || fault);
+        if (failing(FF)) dat = 0xFF;
+        pos++;
+        spif = !failing(DEAD);
+    }
+}
+static uint8_t P2, P3, REG_SPI_MUX;
+#define SPI_CS (*cs_pin())
+#define SPIDAT (*data_reg())
+#define SPIF   (*spif_bit())
+
+static uint8_t code[0x1000];        /* the running program */
+#define CODE_BYTE(a) (*code_at(a))
+static const uint8_t *code_at(unsigned a) { CHECK(a < 0x1000 - 0x30); return &code[a]; }
+
+static unsigned drains;
+void usb_hid_drain_long(void) { drains++; }
+#include "../src/spi_flash.c"
+#include "../src/flash_update.c"
+#include "../src/settings.c"
+static uint8_t hpd;
+void hdmirx_set_hpd_policy(uint8_t p) { hpd = p; }
+static int pillarbox = -1;
+void uvc_set_pillarbox(uint8_t enabled) { pillarbox = enabled; }
+
+static uint8_t image[(IMAGE_LEN + 255) & ~255u];
+static void reset(void) {
+    memset(erases, 0, sizeof erases);
+    writes = 0; fault = OK; fail_at = 0; busy = 0; wren = 0; xfers = 0;
+    queued = answers = 0; SPICFG = 0; SPICON = 0xC0; SPI_CTRL2 = 0xD0; pos = 0; cs = 1;
+}
+static void put_page(unsigned page) {
+    uint8_t buf[256];
+    memcpy(buf, &image[page * 256], 256);
+    flash_update_page(page * 256u, buf, 256, fast);
+}
+static void update(unsigned from, unsigned to) { for (unsigned p = from; p < to; p++) put_page(p); }
+static int bootable(void) { return flash[0] == 0x3C && flash[1] == 0xC3; }
+
+static void test_trial(void) {
+    static const struct { int fault; unsigned at; } bad[] = { {DEAD, 0}, {DEAD, 1}, {FF, 0}, {FF, 1}, {STUCK, 0} };
+    reset(); memcpy(flash, image, IMAGE_LEN); trial_dbg_cleared = 0;
+    flash_trial_clear_header(0);
+    CHECK(trial_dbg_cleared && !flash[0] && !flash[1] && writes == 1);
+    CHECK(!memcmp(flash + 2, image + 2, IMAGE_LEN - 2));
+    for (unsigned i = 0; i < sizeof bad / sizeof *bad; i++) {
+        reset(); memcpy(flash, image, IMAGE_LEN); trial_dbg_cleared = 0;
+        fault = bad[i].fault; fail_at = bad[i].at;
+        flash_trial_clear_header(0);          /* must return */
+        CHECK(trial_dbg_cleared == (bad[i].fault == STUCK));
+        CHECK(xfers < 3000000);
+    }
+    reset(); memset(flash, 0, 16); trial_dbg_cleared = 0;
+    flash_trial_clear_header(0);              /* never saw a magic: claim and write nothing */
+    CHECK(!trial_dbg_cleared && !writes);
+}
+
+/* A restart without a power cycle: the program in RAM may not be the image in flash any more */
+static void test_trial_restart(void) {
+    reset(); memcpy(flash, image, IMAGE_LEN); trial_dbg_cleared = 0; trial_dbg_state = TRIAL_OFF;
+    flash_trial_clear_header(1);
+    CHECK(!writes && flash[0] == 0x3C && flash[1] == 0xC3 && trial_dbg_state == TRIAL_OFF);
+    flash_trial_clear_header(0);             /* power-up, then a restart before the 3 s are over */
+    CHECK(trial_dbg_state == TRIAL_WAIT && writes == 1);
+    trial_dbg_state = TRIAL_OFF;
+    flash_trial_clear_header(1);
+    CHECK(trial_dbg_state == TRIAL_WAIT && writes == 1);   /* goes on waiting to put it back */
+    memset(flash, 0xFF, 16); trial_dbg_state = TRIAL_OFF;  /* no image: nothing to put back */
+    flash_trial_clear_header(1);
+    CHECK(trial_dbg_state == TRIAL_OFF && writes == 1);
+}
+
+/* A valid magic always stands on a whole image, whenever the power goes */
+static int steps(int n) {
+    int i = 0;
+    for (; i < n && trial_dbg_state != TRIAL_DONE && trial_dbg_state != TRIAL_FAILED; i++) {
+        unsigned w = writes;
+        flash_trial_poll();
+        CHECK(writes - w <= 2);              /* one page per main loop pass, the magic with the last */
+        CHECK(!bootable() || !memcmp(flash, image, IMAGE_LEN));
+    }
+    return i;
+}
+static void boot(void) {
+    reset(); memcpy(flash, image, IMAGE_LEN); flash_update_abort();
+    trial_dbg_cleared = 0; trial_dbg_state = TRIAL_OFF; trial_ticks = 0; spi_erasing = 0;
+    flash_trial_clear_header(0);
+    CHECK(trial_dbg_state == TRIAL_WAIT && !bootable());
+}
+static void configured(void) { for (int i = 0; i < 30; i++) flash_trial_tick(1); CHECK(trial_dbg_state == TRIAL_CHECK); }
+
+static void test_restore(void) {
+    unsigned total, ops;
+    boot(); steps(100); CHECK(writes == 1);              /* no host, no write */
+    for (int i = 0; i < 100; i++) flash_trial_tick(i % 30 != 29); /* never 3 s in one go */
+    steps(100); CHECK(writes == 1 && trial_dbg_state == TRIAL_WAIT);
+    flash_trial_tick(0); configured();
+    flash_trial_tick(0);                                 /* once begun it carries on */
+    total = steps(1000); ops = writes;
+    CHECK(trial_dbg_state == TRIAL_DONE && bootable() && !memcmp(flash, image, IMAGE_LEN));
+    CHECK(erases[0] == 1 && ops == 1 + 1 + 16 + 1);
+    for (unsigned s = 1; s < FLASH_SIZE / 4096; s++) CHECK(!erases[s]);
+    flash_trial_tick(1); flash_trial_poll(); CHECK(writes == ops);
+
+    /* flash holds something else than the running program: nothing is erased */
+    static const unsigned at[] = { 0x08, 0x30, 0x123, 0xFFF, 0x18030, 0x18031 };
+    for (unsigned i = 0; i < sizeof at / sizeof *at; i++) {
+        boot(); flash[at[i]] ^= 1; configured(); steps(1000);
+        CHECK(trial_dbg_state == TRIAL_FAILED && writes == 1 && !bootable());
+    }
+    /* another flash operation during the erase waits for it */
+    boot(); configured();
+    while (trial_dbg_state != TRIAL_ERASE) flash_trial_poll();
+    CHECK(busy);
+    uint8_t b[4]; spi_flash_read(0x5000, b, 4);
+    CHECK(!busy && !memcmp(b, image + 0x5000, 4));
+    steps(1000); CHECK(trial_dbg_state == TRIAL_DONE && !memcmp(flash, image, IMAGE_LEN));
+    /* an update at any point wins */
+    for (unsigned n = 0; n <= total; n++) {
+        boot(); configured(); steps(n);
+        flash_update_begin(); steps(5); update(0, 0x100); steps(5); CHECK(!bootable());
+        update(0x100, 0x181); steps(100);
+        CHECK(flash_update_state == FLASH_UPDATE_DONE && !memcmp(flash, image, IMAGE_LEN));
+    }
+    /* the flash fails somewhere */
+    for (unsigned k = DEAD; k <= STUCK; k++) for (unsigned w = 1; w < ops; w++) {
+        boot(); configured(); fault = k; fail_at = w; steps(300);
+        CHECK(!bootable() && trial_dbg_state != TRIAL_DONE);
+    }
+}
+
+static void test_update(void) {
+    memset(flash, 0x55, sizeof flash);
+    reset(); flash_update_begin(); update(0, 0x180);
+    CHECK(!bootable() && flash[0] == 0xFF);
+    CHECK(flash_update_state == FLASH_UPDATE_ACTIVE && flash_update_next == 0x180);
+    put_page(0x180);
+    CHECK(flash_update_state == FLASH_UPDATE_DONE && flash_update_next == 0xFFFF);
+    CHECK(!memcmp(flash, image, IMAGE_LEN));
+    for (unsigned p = 0; p < 0x181; p++) {
+        uint8_t b[256];
+        spi_flash_read_page_fast(p * 256u, b);
+        CHECK(!spi_flash_error && !memcmp(b, flash + p * 256, 256) && cs == 1 && !(SPICFG & 0xC0));
+    }
+    for (unsigned s = 0; s < FLASH_SIZE / 4096; s++) CHECK(erases[s] == (s < 0x19));
+    CHECK(flash[0x19000] == 0x55);
+    put_page(0);                             /* finished: the image area is closed again */
+    CHECK(writes == 0x19 + 0x181 + 1);
+}
+
+static void test_refused(void) {
+    uint8_t buf[256];
+    reset(); flash_update_begin(); put_page(0); put_page(0x180); CHECK(!bootable());
+    update(1, 0x181); CHECK(!bootable());    /* no way back in without a new erase */
+    flash_update_begin(); update(0, 7); update(8, 0x181); CHECK(!bootable());
+    flash_update_begin(); update(0, 8); update(7, 0x181); CHECK(!bootable());
+    flash_update_begin(); update(1, 0x181); CHECK(!bootable());
+    flash_update_begin(); update(0, 0x180);
+    memcpy(buf, image + 0x18000, 256); flash_update_page(0x18000, buf, 4, fast); CHECK(!bootable());
+    put_page(0x180); CHECK(!bootable());
+    flash_update_begin(); update(0, 0x100); flash_update_abort(); update(0x100, 0x181); CHECK(!bootable());
+    for (unsigned i = 0; i < 4; i++) {       /* magic, header, code, trailer */
+        static const unsigned at[] = { 1, 8, 0x12345, 0x18033 };
+        image[at[i]] ^= 1;
+        flash_update_begin(); update(0, 0x181);
+        CHECK(flash[0] == 0xFF && flash[1] == 0xFF);
+        image[at[i]] ^= 1;
+    }
+    flash_update_begin(); update(0, 0x181); CHECK(bootable());
+}
+
+static void test_faults(void) {
+    static const unsigned at[] = { 0, 1, 2, 18, 0x100, 0x19 + 0x180 };
+    for (unsigned k = DEAD; k <= STUCK; k++) for (unsigned i = 0; i < sizeof at / sizeof *at; i++) {
+        memset(flash, 0x55, sizeof flash);
+        reset(); fault = k; fail_at = at[i];
+        flash_update_begin(); update(0, 0x181);
+        CHECK(!bootable() && flash_update_state == FLASH_UPDATE_FAILED);
+        reset(); flash_update_begin(); update(0, 0x181);   /* the flash answers again: retry works */
+        CHECK(!memcmp(flash, image, IMAGE_LEN));
+    }
+}
+
+/* Saved settings: kept over a restart, never outside their sector, also during the header rewrite */
+static void test_settings(void) {
+    boot(); memset(flash + IMAGE_LEN, 0xFF, FLASH_SIZE - IMAGE_LEN);
+    settings_init(); settings_apply();
+    CHECK(settings_state() == SETTINGS_ST_EMPTY && hpd == HDMI_HPD_ALWAYS);
+    CHECK(settings_set(SETTING_HPD_ON_STREAM, 1) == SETTINGS_OK && settings_set(SETTING_FORCE_USB2, 0) == SETTINGS_OK);
+    settings_init(); settings_apply();
+    CHECK(settings_state() == SETTINGS_ST_LOADED && settings_slots_used() == 2 && hpd == HDMI_HPD_ON_STREAM);
+    CHECK(settings_get(SETTING_HPD_ON_STREAM) == 1 && settings_get(SETTING_FORCE_USB2) == 0);
+    for (int i = 0; i < 600; i++) CHECK(settings_set(SETTING_FORCE_USB2, (uint8_t)(i & 1)) == SETTINGS_OK);   /* wraps */
+    CHECK(erases[0x20] >= 2); settings_init();
+    CHECK(settings_get(SETTING_FORCE_USB2) == 1 && settings_get(SETTING_HPD_ON_STREAM) == 1);
+    /* A save at any point of the header rewrite disturbs neither */
+    for (int at = 0; at < 60; at++) {
+        boot(); configured(); settings_init();
+        for (int i = 0; i < 200 && trial_dbg_state != TRIAL_DONE; i++) {
+            if (i == at) CHECK(settings_set(SETTING_FORCE_USB2, (uint8_t)(at & 1)) == SETTINGS_OK);
+            flash_trial_poll();
+            CHECK(!bootable() || !memcmp(flash, image, IMAGE_LEN));
+        }
+        CHECK(trial_dbg_state == TRIAL_DONE && bootable() && !memcmp(flash, image, IMAGE_LEN));
+        settings_init(); CHECK(settings_get(SETTING_FORCE_USB2) == (at & 1));
+    }
+    /* An update leaves them alone, and a dead flash is reported */
+    flash_update_begin(); update(0, 0x181); CHECK(flash_update_state == FLASH_UPDATE_DONE);
+    settings_init(); CHECK(settings_get(SETTING_HPD_ON_STREAM) == 1);
+    CHECK(settings_reset() == SETTINGS_OK); settings_init(); CHECK(settings_get(SETTING_HPD_ON_STREAM) == SETTINGS_UNSET);
+    for (unsigned a = 0x18034; a < FLASH_SIZE; a++) CHECK(a >> 12 == 0x20 || flash[a] == 0xFF || a < 0x19000);
+    fault = DEAD; fail_at = 0;
+    CHECK(settings_set(SETTING_FORCE_USB2, 1) == SETTINGS_ERR_WRITE); CHECK(xfers < 30000000);
+    settings_init(); CHECK(settings_state() == SETTINGS_ST_DISABLED && settings_set(SETTING_FORCE_USB2, 1) == SETTINGS_ERR_DISABLED);
+}
+
+int main(void) {
+    /* The wait for an erase has to let USB events through all the time */
+    drains = 0;
+    spi_flash_sector_erase(0x21000uL);
+    CHECK(!busy && !spi_flash_error && drains >= 50);
+    memset(erases, 0, sizeof erases);
+    writes = 0;
+
+    unsigned h = 0, c = 0;
+    memset(image, 0xFF, sizeof image);
+    for (unsigned i = 0; i < IMAGE_LEN - 4; i++) image[i] = (uint8_t)(i * 7 + (i >> 8));
+    image[0] = 0x3C; image[1] = 0xC3;
+    for (unsigned i = 2; i < 0x30; i++) if (i < 0xC || i > 0xF) h += image[i];
+    for (unsigned i = 0x30; i < IMAGE_LEN - 4; i++) c += image[i];
+    image[0x18030] = h >> 8; image[0x18031] = h; image[0x18032] = c >> 8; image[0x18033] = c;
+    memcpy(code, image + 0x30, sizeof code);
+    test_trial(); test_trial_restart();
+    test_restore();
+    for (fast = 0; fast < 2; fast++) {
+        test_update();
+        test_refused();
+        test_faults();
+        test_settings();
+    }
+    puts("flash_update_test passed");
+    return 0;
+}

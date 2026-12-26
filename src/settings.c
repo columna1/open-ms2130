@@ -24,11 +24,8 @@
  * firmware that adds fields still reads older records, and "reset" is just an all-unset
  * record (no erase needed).
  *
- * The sector sits at 0x10000, right above the largest image the 64 KB 8051 code space
- * allows (header + 0xFFCC + checksums = 0x10000). It is only used on flash parts of at
- * least 128 KB (JEDEC capacity byte >= 0x11): on a 64 KB part the address would wrap onto
- * the firmware image. HID op 0xFE (ms213x_flash -w) erases only the image block, so
- * settings survive reflashing; the mask ROM recovery loader still chip-erases.
+ * Reject parts too small for both data sectors to avoid wrapping onto code.
+ * See settings.h for the per-board image reservation and JEDEC capacity.
  */
 
 #define REC_LEN        16u
@@ -75,13 +72,17 @@ static void read_slot(uint16_t slot) {
 }
 
 void settings_apply(void) {
+#ifndef BOARD_MS2130S   /* its video driver doesn't have it */
     if (cur[SETTING_LOW_LATENCY] != SETTINGS_UNSET) video_set_low_latency(cur[SETTING_LOW_LATENCY]);
+#endif
     if (cur[SETTING_PILLARBOX] != SETTINGS_UNSET) uvc_set_pillarbox(cur[SETTING_PILLARBOX]);
     /* Always set: the policy variable isn't otherwise initialised (unset = HPD always high) */
     hdmirx_set_hpd_policy(cur[SETTING_HPD_ON_STREAM] == 1u ? HDMI_HPD_ON_STREAM : HDMI_HPD_ALWAYS);
+#ifndef BOARD_MS2130S
     if (cur[SETTING_FIT] != SETTINGS_UNSET) video_set_fit(cur[SETTING_FIT]);
     if (cur[SETTING_FIRST_COPY] != SETTINGS_UNSET) video_set_first_copy(cur[SETTING_FIRST_COPY]);
     /* SETTING_FAST_SDRAM: video_init() has read it, the boot test needs it */
+#endif
 #ifdef BOARD_MS2131
     if (cur[SETTING_HDR] != SETTINGS_UNSET) hdmitx_set_hdr(cur[SETTING_HDR]);
     if (cur[SETTING_OUT_LEVEL] != SETTINGS_UNSET) codec_set_out_level(cur[SETTING_OUT_LEVEL]);
@@ -100,9 +101,9 @@ void settings_init(void) {
     settings_dbg_state = SETTINGS_ST_DISABLED;
 
     spi_flash_read_jedec(settings_dbg_jedec);
-    /* Need >= 128 KB (2^17); reject absent/odd answers (00/FF manufacturer, capacity > 2^31) */
+    /* Reject absent/odd answers (00/FF manufacturer, capacity > 2^31) */
     if (settings_dbg_jedec[0] == 0x00u || settings_dbg_jedec[0] == 0xFFu
-        || settings_dbg_jedec[2] < 0x11u || settings_dbg_jedec[2] > 0x1Fu) {
+        || settings_dbg_jedec[2] < SETTINGS_MIN_CAPACITY || settings_dbg_jedec[2] > 0x1Fu) {
         return;
     }
 

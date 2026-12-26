@@ -30,6 +30,11 @@ __sfr  __at(0xC7) SPI_CTRL2;
 __sfr  __at(0xC8) SPICON;   /* Bit 7 (0xCF) = SPIF (write 1 to clear) */
 __sbit __at(0xCF) SPIF;
 __sfr  __at(0xC9) SPIDAT;   /* Hardware SPI shift/FIFO data register */
+#ifdef BOARD_MS2130S
+/* Found on one MS2130S (docs/MS2130S.md). They read 01 and 00 while the firmware runs. */
+__sfr  __at(0xFA) BOOT_FROM_RAM; /* bit 0: a reset starts 1 = the program in code RAM, 0 = the mask ROM */
+__sfr  __at(0xFE) CPU_RESET;     /* 1 = reset the 8051; SRAM and the peripherals keep their state */
+#endif
 __sfr  __at(0xCA) SPICFG;   /* Bits 7:6 = 4-byte burst mode (0 = 1-byte mode) */
 
 /* Synopsys DWC3 Register Bridge SFRs */
@@ -126,6 +131,12 @@ __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
 #define HDMI_PDEC_ACR_N         0xE394u  /* 20-bit ACR N */
 #define HDMI_PDEC_AVI_HB        0xE3A0u  /* AVI InfoFrame header (ver/len/csum) */
 #define HDMI_PDEC_AVI_PB        0xE3A4u  /* AVI InfoFrame PB1..PB4 (Y/C/Q/VIC) */
+#define HDMI_ERROR_PROTECT      0xE084u
+#define HDMI_MD_STS             0xE180u  /* mode detector: ready when (value & 0x1107) == 0x1107 */
+#define HDMI_PHY_FS_HCNT        0xE2E4u
+#define HDMI_ISTS               0xEFE0u  /* bits 30:28 = PHY I2C result (1 = done), cleared through ICLR */
+#define HDMI_ICLR               0xEFE8u
+#define HDMI_CORE_SW_RST        0xEFF0u
 #define HDMI_MISC_CTRL          0xE400u  /* bit 31 must remain 0 for live video */
 
 /* CEA-861 AVI InfoFrame Y1:Y0 color spaces (bits 6:5 of PB1) */
@@ -149,28 +160,33 @@ __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
 #define HDMI_ERR_CH12           0xE828u  /* channel 1 in bits 15:0, channel 2 in bits 31:16 */
 
 /* MS2130 Hardware Audio & Video Packetizers (0xF100..0xF12A) */
-#define REG_AUD_PKT_CTRL        0xF100u  /* 0x00 = stop, 0x05 = run Isoch IN */
-#define REG_AUD_PKT_BASE_L      0xF102u
-#define REG_AUD_PKT_BASE_H      0xF103u
-#define REG_AUD_PKT_SIZE_L      0xF104u
-#define REG_AUD_PKT_SIZE_H      0xF105u
-#define REG_AUD_PKT_LEN_L       0xF106u
-#define REG_AUD_PKT_LEN_H       0xF107u
-#define REG_AUD_PKT_TRB_L       0xF108u
-#define REG_AUD_PKT_TRB_H       0xF109u
-#define REG_PKT_EVT_BASE_L      0xF10Cu
-#define REG_PKT_EVT_BASE_H      0xF10Du
+#ifdef BOARD_MS2130S
+#define PKT_REG_BASE            0xF700u  /* same layout, moved */
+#else
+#define PKT_REG_BASE            0xF100u
+#endif
+#define REG_AUD_PKT_CTRL        (PKT_REG_BASE + 0x00u)  /* 0x00 = stop, 0x05 = run Isoch IN */
+#define REG_AUD_PKT_BASE_L      (PKT_REG_BASE + 0x02u)
+#define REG_AUD_PKT_BASE_H      (PKT_REG_BASE + 0x03u)
+#define REG_AUD_PKT_SIZE_L      (PKT_REG_BASE + 0x04u)
+#define REG_AUD_PKT_SIZE_H      (PKT_REG_BASE + 0x05u)
+#define REG_AUD_PKT_LEN_L       (PKT_REG_BASE + 0x06u)
+#define REG_AUD_PKT_LEN_H       (PKT_REG_BASE + 0x07u)
+#define REG_AUD_PKT_TRB_L       (PKT_REG_BASE + 0x08u)
+#define REG_AUD_PKT_TRB_H       (PKT_REG_BASE + 0x09u)
+#define REG_PKT_EVT_BASE_L      (PKT_REG_BASE + 0x0Cu)
+#define REG_PKT_EVT_BASE_H      (PKT_REG_BASE + 0x0Du)
 
-#define REG_VID_PKT_CTRL        0xF120u  /* 0x80 = stop, 0x89 = run Bulk IN */
-#define REG_VID_PKT_BASE_L      0xF122u
-#define REG_VID_PKT_BASE_H      0xF123u
-#define REG_VID_PKT_TOTAL_L     0xF124u
-#define REG_VID_PKT_TOTAL_H     0xF125u
-#define REG_VID_PKT_HALF_L      0xF126u
-#define REG_VID_PKT_HALF_H      0xF127u
-#define REG_VID_PKT_TRB_L       0xF128u
-#define REG_VID_PKT_TRB_H       0xF129u
-#define REG_VID_PKT_MODE        0xF12Au
+#define REG_VID_PKT_CTRL        (PKT_REG_BASE + 0x20u)  /* 0x80 = stop, 0x89 = run Bulk IN */
+#define REG_VID_PKT_BASE_L      (PKT_REG_BASE + 0x22u)
+#define REG_VID_PKT_BASE_H      (PKT_REG_BASE + 0x23u)
+#define REG_VID_PKT_TOTAL_L     (PKT_REG_BASE + 0x24u)
+#define REG_VID_PKT_TOTAL_H     (PKT_REG_BASE + 0x25u)
+#define REG_VID_PKT_HALF_L      (PKT_REG_BASE + 0x26u)
+#define REG_VID_PKT_HALF_H      (PKT_REG_BASE + 0x27u)
+#define REG_VID_PKT_TRB_L       (PKT_REG_BASE + 0x28u)
+#define REG_VID_PKT_TRB_H       (PKT_REG_BASE + 0x29u)
+#define REG_VID_PKT_MODE        (PKT_REG_BASE + 0x2Au)
 
 #define AUD_PKT_STOP            0x00u
 #define AUD_PKT_RUN             0x05u
@@ -229,9 +245,11 @@ __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
  * function in every module that includes it (56 B each time). The 16 and 32-bit ones are for
  * little-endian registers; SDCC reads and writes them from the low byte up.
  */
+#ifndef XREG   /* the host tests bring their own */
 #define XREG(addr)   (*(volatile __xdata uint8_t *)(addr))
 #define XREG16(addr) (*(volatile __xdata uint16_t *)(addr))
 #define XREG32(addr) (*(volatile __xdata uint32_t *)(addr))
+#endif
 
 /* Little-endian values in XDATA buffers (USB requests, descriptors, flash records). The mcs51 port
  * is little-endian and needs no alignment, so no byte-by-byte conversion is needed */

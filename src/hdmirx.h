@@ -33,6 +33,7 @@ void hdmirx_read_edid(uint8_t off, __xdata uint8_t *dst, uint8_t n);
  * (~1 s of NO SIGNAL) at each stream start and no input telemetry while idle. */
 #define HDMI_HPD_ALWAYS     0u
 #define HDMI_HPD_ON_STREAM  1u
+void    hdmirx_set_hpd(uint8_t high);
 void    hdmirx_set_hpd_policy(uint8_t policy); /* non-zero = HDMI_HPD_ON_STREAM; applied by hdmirx_poll() */
 uint8_t hdmirx_get_hpd_policy(void);
 uint8_t hdmirx_get_hpd_level(void);            /* 1 = HPD driven high now */

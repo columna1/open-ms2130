@@ -77,6 +77,16 @@ jobs:
           make -j2 BOARD=ms2131 verify
           python3 tools/stack_depth.py build-ms2131 --summary MS2131
 
+      # No image: its header comes from the user's own stock backup. The linked program doesn't need it.
+      - name: Build MS2130S
+        run: |
+          make -j2 BOARD=ms2130s build-ms2130s/open_ms2130.ihx
+          python3 tools/stack_depth.py build-ms2130s --summary MS2130S
+
+      - name: Boot MS2130S in the simulator
+        if: matrix.role == 'release'
+        run: make BOARD=ms2130s test-boot
+
       # Downloads on the run's summary page, kept only when every step above passed.
       - name: Collect the firmware
         if: matrix.role == 'release'

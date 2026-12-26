@@ -6,6 +6,9 @@
 #include "dwc3.h"
 #include "usb_hid.h"
 #include "ms2130_regs.h"
+#ifdef BOARD_MS2130S
+#include "watchdog.h"
+#endif
 
 static __xdata uint8_t  audio_muted;
 static __xdata uint8_t  audio_blank_mute;   /* blank with its audio (usb_hid.c): 1 = the USB capture only, 2 = the analogue output too */
@@ -14,7 +17,9 @@ static __xdata uint32_t audio_last_rate = 48000uL;
 static __xdata uint8_t  audio_vol_db;      /* attenuation in dB, 0..40 */
 static __xdata uint8_t  aud_wedge_ticks;
 static __xdata uint8_t  aud_recover_holdoff;
+#ifndef BOARD_MS2130S
 static __xdata uint8_t  aud_hi_tries;      /* wedge recoveries tried above 48 kHz since the FIFO last ran */
+#endif
 static __xdata uint8_t  aud_health;
 __xdata uint8_t aud_dbg_recovers;          /* RX audio FIFO wedge recoveries */
 
@@ -28,6 +33,12 @@ static const __code uint8_t audio_vol_gain[41] = {
 
 
 #define ASRC_OUT_RATE 192000uL
+
+#ifdef BOARD_MS2130S
+/* The S has no resampler at 0xF841 (stock never sets one up), and its receiver audio clock
+ * comes from the 0xFC00 PLL, which the MS2130 uses for the TMDS clock. */
+#define audio_asrc_configure(rate) ((void)(rate))
+#else
 static __xdata uint8_t asrc_bypassed;
 
 /*
@@ -58,6 +69,7 @@ static void audio_asrc_bypass(uint8_t on) {
     if (on) XREG(REG_ASRC_CTRL) |= 0x08u;
     else    XREG(REG_ASRC_CTRL) &= (uint8_t)~0x08u;
 }
+#endif
 
 /* Standard rates, each used below its limit (Hz). No smaller units: this runs in the 10 Hz poll, and one
  * more 32-bit division made it long enough for the 2560x1440 genlock to miss output VSYNCs */
@@ -104,6 +116,13 @@ static uint32_t audio_detect_hdmi_rate(void) {
     return audio_rates[i].rate;
 }
 
+/* HDMI RX audio FIFO reset & audio wrapper clock */
+static void audio_fifo_hold(void) {
+    dwc_hdmi_mod32(HDMI_AUD_FIFO_CTRL, 0x00000001uL, 0x00000001uL);
+    XREG(0xFC3B) &= (uint8_t)~0x01;
+}
+
+#ifndef BOARD_MS2130S    /* it has audio_s_clock_set() */
 /*
  * The receiver's PLL at 0xFC00..0xFC10 also clocks its audio FIFO, and what it needs depends on the
  * sample rate. Measured on an MS2131 with 1080p60 and 2560x1440p60 (148.5 and 241.5 MHz):
@@ -130,12 +149,6 @@ static __xdata uint8_t aud_pll_band;   /* TMDS band of the last lock (0 < 50 MHz
 static __xdata uint8_t aud_cls_seen;   /* class of the rate at the last poll */
 static const __code uint8_t aud_pll_fc08[3] = { 0x40u, 0x80u, 0x00u };
 static const __code uint8_t aud_pll_fc00[3] = { 0x67u, 0x37u, 0x17u };
-
-/* HDMI RX audio FIFO reset & audio wrapper clock */
-static void audio_fifo_hold(void) {
-    dwc_hdmi_mod32(HDMI_AUD_FIFO_CTRL, 0x00000001uL, 0x00000001uL);
-    XREG(0xFC3B) &= (uint8_t)~0x01;
-}
 
 static void audio_pll_set(void) {
     uint8_t k = aud_pll_band;
@@ -211,6 +224,7 @@ static uint32_t audio_update_rate(uint8_t held) {
     }
     return rate;
 }
+#endif
 
 /*
  * Audio clock servo. The device's 48 kHz audio clock (0xF084..0xF086 divider, N/M with
@@ -231,10 +245,55 @@ static uint32_t audio_update_rate(uint8_t held) {
  */
 __xdata uint32_t t0_ticks;  /* Timer0 interrupts; only the ISR writes it */
 
+#ifdef BOARD_MS2130S
+volatile __xdata uint8_t wd_ticks[2];
+
+void wd_init(void) {
+    if (wd_rec[0] != 0xA5u || wd_rec[1] != 0x5Au) {   /* power-up: SRAM is random */
+        for (uint8_t i = 0u; i < 36u; i++) wd_rec[i] = 0u;
+        wd_rec[0] = 0xA5u;
+        wd_rec[1] = 0x5Au;
+    }
+    wd_ticks[0] = 0u;
+    wd_ticks[1] = 0u;
+}
+
+/* Jumped to from the interrupt: save the stack, then leave the interrupt to address 0 (restart.c) */
+void wd_restart(void) __naked {
+#ifdef __SDCC
+    __asm
+        clr     ea
+        mov     psw,#0
+        mov     dptr,#(0x1FC0 + 2)
+        movx    a,@dptr
+        inc     a
+        movx    @dptr,a
+        inc     dptr
+        mov     a,sp
+        movx    @dptr,a
+        inc     dptr
+        mov     r0,sp
+        mov     r1,#32
+00001$:
+        mov     a,@r0
+        movx    @dptr,a
+        inc     dptr
+        dec     r0
+        djnz    r1,00001$
+        mov     dptr,#(0x1FE4 + 3)  ; RESTART_WATCHDOG
+        mov     a,#0x80
+        movx    @dptr,a
+        ljmp    _restart_go
+    __endasm;
+#endif
+}
+#endif
+
 /* The 0xF051..0xF054 timer raises the Timer0 interrupt; 0xF054 = 0 acknowledges it
  * (without that it re-fires at once). TL0/TH0 don't count on this core. */
 #ifndef AUDIO_TEST
 void aclk_t0_isr(void) __interrupt(1) __naked {
+#ifdef __SDCC
     __asm
         push    acc
         push    psw
@@ -259,12 +318,27 @@ void aclk_t0_isr(void) __interrupt(1) __naked {
         movx    a,@dptr
         addc    a,#0
         movx    @dptr,a
+#ifdef BOARD_MS2130S
+        mov     dptr,#_wd_ticks
+        movx    a,@dptr
+        inc     a
+        movx    @dptr,a
+        jnz     00001$
+        inc     dptr
+        movx    a,@dptr
+        inc     a
+        movx    @dptr,a
+        cjne    a,#0x22,00001$      ; 0x2200 ticks of 469 us = 4.1 s
+        ljmp    _wd_restart
+00001$:
+#endif
         pop     dph
         pop     dpl
         pop     psw
         pop     acc
         reti
     __endasm;
+#endif
 }
 #endif
 
@@ -353,6 +427,35 @@ static __xdata uint16_t aclk_duf;
 static __xdata uint32_t aclk_dt;
 static __xdata int32_t  aclk_dev;    /* aclk_adv of the interval */
 
+#ifdef BOARD_MS2130S
+/* As below, in two parts: every main loop pass has to be short (see audio_clock_poll()) */
+static uint8_t aclk_integrate(void) __reentrant {
+    static __xdata uint32_t c, h;
+    if (aclk_dbg_per) {
+        c = aclk_dt * aclk_dbg_per;
+        aclk_dbg_d = (int32_t)(c - (uint32_t)aclk_duf * 3000u);
+        h = 2uL * aclk_dbg_per + (c >> 8);
+        if (aclk_dbg_d > (int32_t)h || aclk_dbg_d < -(int32_t)h) return 0u;
+    }
+    if (aclk_duf <= 4000u) {
+        aclk_dbg_uf += aclk_duf;
+        aclk_dbg_tk += aclk_dt;
+    }
+    return 1u;
+}
+
+static void aclk_filter(void) {
+    static __xdata int32_t v, w;
+    v = aclk_dev + aclk_rem1;
+    w = v >> 8;
+    aclk_rem1 = v - (w << 8);
+    v = w * (int32_t)aclk_dbg_per + aclk_rem2;
+    w = v >> 12;
+    aclk_rem2 = v - (w << 12);
+    aclk_dbg_err += (aclk_dbg_d << 4) + w;
+    aclk_dbg_errf += (aclk_dbg_err - aclk_dbg_errf) >> aclk_dbg_fshift;
+}
+#else
 /* Integrate one interval (aclk_duf uframes, aclk_dt ticks), exactly, in crystal clocks */
 static uint8_t aclk_integrate(void) __reentrant {
     uint32_t c, h;
@@ -382,6 +485,7 @@ static uint8_t aclk_integrate(void) __reentrant {
     }
     return 1u;
 }
+#endif
 
 /* Table index nearest to target ppm = -(err >> shift). Leaf. */
 static uint8_t aclk_choose(void) {
@@ -398,6 +502,66 @@ static uint8_t aclk_choose(void) {
     return i;
 }
 
+#ifdef BOARD_MS2130S
+/* aclk_poll() in four parts for hdmirx_poll(), 0 first. Whole, it kept USB events waiting
+ * long enough to cost audio packets. */
+static uint8_t aclk_sample(void) {
+    uint16_t uf;
+    uint8_t  i;
+
+    /* Timestamp the next SOFFN change (<= 125 us) */
+    uf = dwc3_uframe();
+    for (i = 0u; i < 200u; i++) {
+        if (dwc3_uframe() != uf) break;
+    }
+    aclk_dt = aclk_now();
+    aclk_dbg_edge = i;
+    if (i == 200u) { aclk_valid = 0u; aclk_dbg_skips++; return 0u; }   /* no SOFs (suspend) */
+    uf = (uf + 1u) & 0x3FFFu;
+    aclk_duf = (uf - aclk_uf) & 0x3FFFu;
+    aclk_uf = uf;
+    {   /* aclk_dt: now -> interval */
+        uint32_t t = aclk_dt;
+        aclk_dt -= aclk_t;
+        aclk_t = t;
+        aclk_count(t);
+        aclk_dev = aclk_adv;
+        aclk_adv = 0;
+    }
+    if (!aclk_valid) { aclk_valid = 1u; return 0u; }
+    return 1u;
+}
+
+void audio_clock_poll(uint8_t part) {
+    static __xdata uint8_t go = 0u;
+    uint8_t i;
+    if (part == 0u) {
+        go = aclk_sample();
+        return;
+    }
+    if (!go) return;
+    if (part == 1u) {
+        if (aclk_duf == 0u || !aclk_integrate()) {
+            aclk_dbg_skips++;
+            go = 0u;
+        }
+        return;
+    }
+    if (part == 2u) {
+        if (aclk_dbg_per) aclk_filter();
+        return;
+    }
+    go = 0u;
+    i = ACLK_NOM;
+    if (aclk_dbg_on == 2u) {
+        i = (aclk_dbg_idx < ACLK_CNT) ? aclk_dbg_idx : ACLK_NOM;
+    } else if (aclk_dbg_on == 1u && aclk_dbg_per) {
+        i = aclk_choose();
+    }
+    if (aclk_dbg_on != 2u) aclk_dbg_idx = i;
+    aclk_set(i);
+}
+#else
 /*
  * The source's sample clock against the crystal. HDMI sends N and CTS: fs = TMDS clock x N / (128 CTS).
  * A frame of htot x vtot pixels takes a whole number of quarter TMDS clocks per pixel (k4 = 4 for 8-bit,
@@ -767,8 +931,80 @@ static void aclk_poll(void) {
     if (aclk_dbg_on != 2u) aclk_dbg_idx = i;
     aclk_set(i);
 }
+#endif
 
+#ifdef BOARD_MS2130S
+__xdata uint8_t  aud_dbg_clk = 0u;       /* receiver audio clock mode (audio_s_clock_mode), 0 = no audio packets yet */
+__xdata uint8_t  aud_dbg_clk_sts = 0u;   /* 0xFC16 after that, 7 = locked */
 
+/* Multiplier and range of the receiver audio clock for the current ACR packets, 0 = none yet
+ * (stock 0x8DCB, 0x996C) */
+static uint8_t audio_s_clock_mode(uint32_t rate) {
+    static __xdata uint32_t cts, n;
+    uint8_t mode;
+    cts = dwc_hdmi_read32(HDMI_PDEC_ACR_CTS) & 0x000FFFFFuL;
+    n   = dwc_hdmi_read32(HDMI_PDEC_ACR_N) & 0x000FFFFFuL;
+    if (!cts || !n) return 0u;
+    mode = (rate <= 48000uL) ? 0x80u : (rate <= 96000uL) ? 0x40u : 0x20u;
+    if (2uL * (n + n / 100uL) < cts) mode |= 1u;
+    return mode;
+}
+
+static void audio_s_clock_set(uint8_t mode) {
+    uint16_t count = (uint16_t)(mode & 0xE0u) << ((mode & 1u) ? 1 : 2);
+
+    if (mode & 1u) XREG(0xF062) &= (uint8_t)~0x10u;
+    else           XREG(0xF062) |= 0x10u;
+    XREG(0xFC01) &= (uint8_t)~0x40u;
+    XREG(0xFC00) |= 0x07u;
+    XREG(0xF063) &= (uint8_t)~0x04u;
+    XREG(0xFC01) &= (uint8_t)~0x02u;
+    XREG(0xFC08) = (uint8_t)count;
+    XREG(0xFC00) = (XREG(0xFC00) & 0x0Fu) | ((count == 64u) ? 0x10u : (count == 128u) ? 0x30u : 0x60u);
+    XREG(0xFC03) = 0x20u;
+    XREG(0xFC05) = (mode & 0x80u) ? 6u : (mode & 0x40u) ? 5u : 4u;
+    XREG(0xFC07) &= (uint8_t)~0x20u;
+    XREG(0xFC0F) = 0u;
+    XREG(0xFC00) &= (uint8_t)~0x07u;
+    delay_ms_approx(1u);
+    XREG(0xF063) |= 0x14u;
+    XREG(0xFC01) |= 0x02u;
+    XREG(0xFC10) = 0x01u;
+}
+
+/* Stock 0xB8E8, then the 48 kHz 16-bit stereo setup of its USB audio interface */
+static void audio_s_path_init(void) {
+    XREG(0xF061) |= 0x50u;
+    XREG(0xF084) = 0x40u;
+    XREG(0xF085) = 0x71u;
+    XREG(0xF086) = 0x02u;
+    XREG(0xF061) &= (uint8_t)~0x30u;
+    XREG(0xF061) |= 0x20u;
+    XREG(0xF0B9) |= 0x10u;
+    XREG(0xF0BA) |= 0x32u;
+    XREG(0xF0BB) |= 0x54u;
+    XREG(0xF0B1) |= 0xF3u;
+    XREG(0xF0B2) = 0x0Fu;
+    XREG(0xF0B3) = 0x00u;
+    XREG(0xF0B4) = 0xFFu;
+    XREG(0xF0B5) = 0x1Fu;
+    XREG(0xF0B6) = 0xDFu;
+    XREG(0xF0B8) = 0x1Fu;
+    XREG(0xF0B1) &= (uint8_t)~0x02u;
+    XREG(0xF0B0) = (XREG(0xF0B0) & 0x0Fu) | 0x01u;     /* 16 bit, stereo */
+    XREG(0xD2A2) = 0x08u;                    /* use the level in 0xD2A3 (09 = full, as stock) */
+    XREG(0xD2A4) = 0x09u;
+    XREG(0xD2A6) = 0x09u;
+    XREG(0xD28E) = (XREG(0xD28E) & (uint8_t)~0x03u) | 0x02u;
+    XREG(0xF00D) &= (uint8_t)~0x04u;
+    XREG(0xF025) = 0x40u;
+    XREG(0xF026) = 0x71u;
+    XREG(0xF027) = 0x02u;
+    XREG(0xF00D) |= 0x04u;
+}
+#endif
+
+#ifndef BOARD_MS2130S
 static const __code regop_t audio_init_table[] = {
     /* 1. Initialize MS2130 audio I2S/FIFO bridge (0xF0A0..0xF0B6) */
     REG_SET(0xF0B1, 0xF3),
@@ -797,15 +1033,22 @@ static const __code regop_t audio_init_table[] = {
     REG_WR (0xF086, 0x02),
     REG_END
 };
+#endif
 
 void audio_init(void) {
     audio_muted = 0u;
     audio_streaming = 0u;
-    run_table(audio_init_table);
 
-    /* 3. Stop hardware audio packetizer and zero ping-pong SRAM 0xF000..0xF3FF */
+#ifdef BOARD_MS2130S
+    audio_s_path_init();
+    XREG(0xD2A3) = (uint8_t)~audio_vol_gain[audio_vol_db];
+#else
+    run_table(audio_init_table);
+#endif
+
+    /* 3. Stop hardware audio packetizer and zero ping-pong SRAM */
     XREG(REG_AUD_PKT_CTRL) = AUD_PKT_STOP;
-    for (uint16_t off = 0; off < 0x0400u; off += 4u) {
+    for (uint16_t off = 0; off < DWC3_DMA_AUDIO_SIZE; off += 4u) {
         dwc3_mem_write32((uint16_t)(DWC3_DMA_AUDIO_BUF + off), 0uL);
     }
 
@@ -819,10 +1062,33 @@ void audio_init(void) {
     XREG(0xF053) = (uint8_t)(ACLK_RELOAD >> 8);
     XREG(0xF054) = 0x00u;
     XREG(0xF051) = 0x01u;
+#ifdef BOARD_MS2130S
+    wd_init();
+    if (wd_rec[2] >= WD_MAX_RESTARTS) return;   /* keeps restarting: leave it to the user */
+#endif
     TR0 = 1;
     ET0 = 1;
     EA = 1;
 }
+
+#ifdef BOARD_MS2130S
+/* With the RX audio FIFO in reset: set the clock for the source's rate, then release the FIFO */
+static void audio_s_rate_clock(void) {
+    static __xdata uint32_t rate;
+    uint8_t mode = audio_s_clock_mode(audio_detect_hdmi_rate());
+    audio_s_clock_set(mode ? mode : 0x81u);
+    aud_dbg_clk = mode;
+    delay_ms_approx(10u);
+    aud_dbg_clk_sts = XREG(0xFC16) & 0x07u;
+    dwc_hdmi_mod32(HDMI_AUD_FIFO_CTRL, 0x00000001uL, 0x00000000uL);
+    XREG(0xFC3B) |= 0x01;
+    rate = audio_detect_hdmi_rate();
+    if (rate != audio_last_rate) {
+        audio_last_rate = rate;
+        audio_asrc_configure(rate);
+    }
+}
+#endif
 
 void audio_on_hdmi_lock(void) {
     /* Mute HDMI RX audio during FIFO reset pulse to prevent clicks/pops on mode switches.
@@ -834,7 +1100,11 @@ void audio_on_hdmi_lock(void) {
      * HDMI ACR sample rate and set the PLL for it if it needs another setting. After it: update
      * the ASRC, only if the rate actually changed */
     audio_fifo_hold();
+#ifdef BOARD_MS2130S
+    audio_s_rate_clock();
+#else
     audio_update_rate(1u);
+#endif
 
     /* Cleanly tear down EP 5 + 0xF100 so DWC3 re-arms with a fresh TRB ring & uframe
      * on the next XFERNOTREADY (~1 ms later), preventing silent 0-byte Isoch stalls
@@ -848,23 +1118,69 @@ void audio_on_hdmi_lock(void) {
 }
 
 void audio_on_hdmi_unlock(void) {
+#ifndef BOARD_MS2130S
     src_reset();
+#endif
     /* Mute HDMI RX audio output while no signal so there is no static/noise */
     dwc_hdmi_mod32(HDMI_AUD_MUTE_CTRL, HDMI_AUD_MUTE_MASK, HDMI_AUD_MUTE_MASK);
 }
 
+#ifdef BOARD_MS2130S
+/* The divisions behind the rate and clock mode take too long to do at every poll (see
+ * hdmirx_poll): only when N changed, or CTS or the link clock moved by more than 1/128 */
+static __xdata uint32_t rate_cts = 0uL, rate_n = 0uL, rate_clk = 0uL;
+static __xdata uint32_t rate_hz = 48000uL;
+static __xdata uint8_t  rate_mode = 0u;
+
+static uint8_t near(uint32_t a, uint32_t b) {
+    return ((a > b) ? a - b : b - a) <= (b >> 7);
+}
+
+static void audio_rate_update(void) {
+    static __xdata uint32_t cts, n, clk;
+    cts = dwc_hdmi_read32(HDMI_PDEC_ACR_CTS) & 0x000FFFFFuL;
+    n   = dwc_hdmi_read32(HDMI_PDEC_ACR_N) & 0x000FFFFFuL;
+    clk = dwc_hdmi_read32(HDMI_CKM_RESULT) & 0xFFFFuL;
+    if (n == rate_n && near(cts, rate_cts) && near(clk, rate_clk)) return;
+    rate_cts = cts;
+    rate_clk = clk;
+    rate_n = n;
+    rate_hz = audio_detect_hdmi_rate();
+    rate_mode = audio_s_clock_mode(rate_hz);
+}
+#endif
+
 uint8_t audio_poll_rate(void) {
+#ifdef BOARD_MS2130S
+    uint32_t rate;
+#else
     uint32_t rate = audio_update_rate(0u);
+#endif
     uint16_t fill;
     uint8_t  sts;
 
+#ifdef BOARD_MS2130S
+    audio_rate_update();
+    rate = rate_hz;
+    audio_last_rate = rate;
+    /* the source's audio started or changed rate: the clock must follow */
+    if (rate_mode && rate_mode != aud_dbg_clk) {
+        audio_on_hdmi_lock();
+        return 0u;
+    }
+#else
     video_genlock_poll();                    /* that took ~0.4 ms */
     src_measure(rate);
     video_genlock_poll();
+#endif
     if (aud_recover_holdoff) aud_recover_holdoff--;
     fill = (uint16_t)(dwc_hdmi_read32(HDMI_AUD_FIFO_FILL) & 0xFFFFuL);
     sts  = XREG(HDMI_AUD_FIFO_STS);
+#ifdef BOARD_MS2130S
+    aud_health = (rate > 48000uL) ? 0x02u : 0u;
+#else
     aud_health = (aud_pll_cls > 1u) ? 0x02u : 0u;
+#endif
 
     /* If HDMI RX audio FIFO latched full/overflowed (e.g. cold boot into 480p),
      * pulse FIFO reset cleanly so audio recovers automatically within ~100 ms. */
@@ -886,16 +1202,24 @@ uint8_t audio_poll_rate(void) {
      */
     if ((XREG(HDMI_PDEC_AUD_STS) & 0x80u) && fill == 0u && (sts & 0x18u)) {
         aud_health |= 0x01u;
+#ifdef BOARD_MS2130S
+        if (rate <= 48000uL && !aud_recover_holdoff && ++aud_wedge_ticks >= 5u) {
+#else
         if ((!aud_pll_cls || aud_hi_tries < 2u) && !aud_recover_holdoff && ++aud_wedge_ticks >= 5u) {
+#endif
             aud_wedge_ticks = 0u;
             aud_recover_holdoff = 30u;
             aud_dbg_recovers++;
+#ifndef BOARD_MS2130S
             aud_hi_tries++;
+#endif
             return 1u;
         }
     } else {
         aud_wedge_ticks = 0u;
+#ifndef BOARD_MS2130S
         if (fill) aud_hi_tries = 0u;
+#endif
     }
     return 0u;
 }
@@ -904,8 +1228,47 @@ uint8_t audio_poll_rate(void) {
 __xdata uint8_t aud_dbg_end_timeouts; /* EP 5 End Transfers that never completed */
 static __xdata uint8_t aud_ending_ticks;
 
+#ifdef BOARD_MS2130S
+/*
+ * The stream can stop without any event: both TRBs ready, the last command an Update Transfer
+ * from the packetizer, and no packet leaves. Seen under heavy control traffic, after minutes;
+ * the cause is not known, and another Update Transfer did not help. The packetizer then no longer
+ * writes its buffer, which it otherwise does every 2 ms. If a sample word is the same at two
+ * polls, flip its lowest bit (a steady tone or silence can look the same too). If that is still
+ * there at the next poll, nothing moves: restart the stream.
+ */
+__xdata uint8_t aud_dbg_stalls = 0u;        /* stalls found, each restarts the stream */
+static __xdata uint32_t stall_word = 0uL;
+static __xdata uint8_t  stall_mark = 0u;    /* 1 = stall_word is our changed sample */
+
+#define STALL_ADDR (DWC3_DMA_AUDIO_BUF + 0x40u)
+
+void audio_stall_poll(void) {
+    static __xdata uint32_t w;
+    if (!audio_streaming || !dwc3_ep_isoch_in_is_active()) {
+        stall_mark = 0u;
+        return;
+    }
+    w = dwc3_mem_read32(STALL_ADDR);
+    if (w != stall_word) {
+        stall_word = w;
+        stall_mark = 0u;
+    } else if (stall_mark) {
+        aud_dbg_stalls++;
+        stall_mark = 0u;
+        audio_stream_stop();        /* the next XferNotReady starts it again */
+    } else {
+        stall_mark = 1u;
+        stall_word = w ^ 1uL;
+        dwc3_mem_write32(STALL_ADDR, stall_word);
+    }
+}
+#endif
+
 void audio_watchdog_poll(void) {
+#ifndef BOARD_MS2130S
     aclk_poll();
+#endif
     /* EP 5 End Transfer is issued async (CmdIOC). If its EPCMDCMPLT never arrives
      * within ~500 ms, drop the pending state so audio can re-arm below. */
     if (dwc3_ep_isoch_in_is_ending()) {
@@ -934,14 +1297,16 @@ void audio_stream_start(uint16_t cur_uframe) {
 
     audio_streaming = 1u;
     aclk_restart();
+#ifndef BOARD_MS2130S
     pkt_state = 0u;
+#endif
 
     /* 1. Reset & configure Hardware Audio Packetizer (0xF100..0xF109) */
     XREG16(REG_PKT_EVT_BASE_L) = DWC3_DMA_EVT_BUF;
     XREG(REG_AUD_PKT_CTRL)     = AUD_PKT_STOP;
 
     XREG16(REG_AUD_PKT_BASE_L) = DWC3_DMA_AUDIO_BUF;
-    XREG16(REG_AUD_PKT_SIZE_L) = 0x0400u; /* Total ping-pong size (1024 B) */
+    XREG16(REG_AUD_PKT_SIZE_L) = DWC3_DMA_AUDIO_SIZE; /* two halves */
     XREG16(REG_AUD_PKT_LEN_L)  = 0x00C0u; /* Isoch packet size (192 B = 1 ms @ 48 kHz 16b 2ch) */
     XREG16(REG_AUD_PKT_TRB_L)  = DWC3_DMA_AUDIO_TRB;
 
@@ -949,6 +1314,11 @@ void audio_stream_start(uint16_t cur_uframe) {
     dwc3_ep_isoch_in_prepare_hw_ring();
 
     /* 3. Enable hardware audio packetizer & immediately kick Isoch DEPSTRTXFER */
+#ifdef BOARD_MS2130S
+    XREG(0xF0B1) |= 0x02u;               /* restart the FIFO, as stock at each start */
+    XREG(0xF0B1) &= (uint8_t)~0x02u;
+    XREG(0xF0B0) |= 0x09u;
+#endif
     XREG(REG_AUD_PKT_CTRL) = AUD_PKT_RUN;
     dwc3_ep_isoch_in_kick_hw_ring(cur_uframe);
     if (!dwc3_ep_isoch_in_is_active()) {
@@ -984,7 +1354,12 @@ void audio_on_xfer_not_ready(uint16_t cur_uframe) {
 }
 
 static void audio_apply_gain(void) {
+#ifdef BOARD_MS2130S
+    /* attenuation: out = in x (256 - v) / 256, 0xFF = silent */
+    XREG(0xD2A3) = (audio_muted || audio_blank_mute) ? 0xFFu : (uint8_t)~audio_vol_gain[audio_vol_db];
+#else
     XREG(REG_AUD_GAIN) = (audio_muted || audio_blank_mute == 2u) ? 0u : audio_vol_gain[audio_vol_db];
+#endif
 }
 
 void audio_set_mute(uint8_t muted) {
@@ -1002,14 +1377,17 @@ uint8_t audio_get_mute(void) {
  * Silence for a blanked capture, on top of the host's own mute. 0xF0B0 bit 2 zeroes the samples on their
  * way to USB and leaves the analogue output alone (measured: exact zeros in the capture, the jack unchanged).
  * mode 2 (HDMI OUT is blanked as well) also takes the gain to 0, which silences the analogue output too.
+ * The MS2130S has neither output and only uses its gain.
  * A stream's first two packets are what the last stream left in the USB SRAM (measured: 84 old samples
  * in the first 2 ms), so a mute that starts between streams clears them.
  */
 void audio_set_blank_mute(uint8_t mode) {
     uint8_t i;
     audio_blank_mute = mode;
+#ifndef BOARD_MS2130S
     if (mode) XREG(0xF0B0) |= 0x04u;
     else XREG(0xF0B0) &= (uint8_t)~0x04u;
+#endif
     audio_apply_gain();
     if (mode && !audio_streaming) {
         for (i = 0u; i < 50u; i++) {        /* 49 samples at most in a packet */
@@ -1036,7 +1414,11 @@ int16_t audio_get_volume(void) {
 }
 
 uint8_t audio_get_gain(void) {
+#ifdef BOARD_MS2130S
+    return audio_muted ? 0u : audio_vol_gain[audio_vol_db];
+#else
     return XREG(REG_AUD_GAIN);
+#endif
 }
 
 uint8_t audio_get_health(void) {

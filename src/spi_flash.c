@@ -27,10 +27,30 @@
 #define SPI_CMD_READ_UID    0x4Bu
 #define SPI_SR_WIP          0x01u
 
+#ifdef BOARD_MS2130S
+/*
+ * The S build must reach USB with a flash that does not answer, so every wait is bounded. After
+ * an error the rest of that operation returns at once, the next one starts afresh.
+ * The S CPU clock is not known: allow far more polls than a 4 KB erase (up to ~0.4 s) can need.
+ * A ready or busy flash never answers 0xFF, that is an open bus.
+ */
+#define SPI_BUSY_POLLS     500000uL
+#define SPI_NO_ANSWER      255u
+__xdata uint8_t spi_flash_error = 0u;
+static __xdata uint8_t spi_erasing = 0u;   /* spi_flash_erase_start() not finished yet */
+static void spi_op_begin(void);
+#define SPI_OP_BEGIN()     spi_op_begin()
+#else
+#define SPI_OP_BEGIN()     SPICFG &= 0x3F
+#endif
+
 /* Runs for every byte of a firmware update. The timeout counts in __data like delay_10us(): in XDATA it would be
  * written back on every pass, depending on the compiler's version and flags */
 static uint8_t spi_xfer(uint8_t out) {
     __data uint8_t i = 0u, left = 0u;       /* 256 * 256 polls */
+#ifdef BOARD_MS2130S
+    if (spi_flash_error) return 0xFF;
+#endif
     SPIDAT = out;
     do {
         do {
@@ -40,6 +60,9 @@ static uint8_t spi_xfer(uint8_t out) {
             }
         } while (--i);
     } while (--left);
+#ifdef BOARD_MS2130S
+    spi_flash_error = 1u;
+#endif
     return 0xFF;
 }
 
@@ -66,6 +89,40 @@ static void spi_read_end(__xdata uint8_t *buf, uint16_t len) {
     SPI_CS = 1;
 }
 
+#ifdef BOARD_MS2130S
+static void spi_wait_busy(void) {
+    static __xdata uint32_t polls;
+    uint8_t st, silent = 0u;
+    for (polls = 0uL; polls < SPI_BUSY_POLLS; polls++) {
+        usb_hid_drain_long();   /* an erase takes far longer than a video stream's events can wait */
+        spi_begin(SPI_CMD_READ_SR);
+        st = spi_xfer(0xFF);
+        SPI_CS = 1;
+        if (spi_flash_error) return;
+        if (!(st & SPI_SR_WIP)) return;
+        silent = (st == 0xFFu) ? silent + 1u : 0u;
+        if (silent == SPI_NO_ANSWER) break;
+    }
+    spi_flash_error = 1u;
+}
+
+/* An operation during a background erase waits for the erase first */
+static void spi_op_begin(void) {
+    spi_flash_error = 0u;
+    SPICFG &= 0x3F;
+    if (spi_erasing) {
+        spi_erasing = 0u;
+        spi_wait_busy();
+        spi_flash_error = 0u;
+    }
+}
+
+/* End a program or erase command and wait until the flash has done it */
+static void spi_end_busy(void) {
+    SPI_CS = 1;
+    spi_wait_busy();
+}
+#else
 /* End a program or erase command and wait until the flash has done it */
 static void spi_end_busy(void) {
     uint8_t st;
@@ -77,6 +134,7 @@ static void spi_end_busy(void) {
         SPI_CS = 1;
     } while (st & SPI_SR_WIP);
 }
+#endif
 
 static void spi_write_enable(void) {
     spi_begin(SPI_CMD_WRITE_EN);
@@ -95,13 +153,13 @@ void spi_flash_init(void) {
 }
 
 void spi_flash_read(uint32_t addr, __xdata uint8_t *buf, uint16_t len) {
-    SPICFG &= 0x3F;
+    SPI_OP_BEGIN();
     spi_begin_addr(SPI_CMD_READ_DATA, addr);
     spi_read_end(buf, len);
 }
 
 void spi_flash_write_page(uint32_t addr, const __xdata uint8_t *buf, uint16_t len) {
-    SPICFG &= 0x3F;
+    SPI_OP_BEGIN();
     while (len) {
         spi_write_enable();
         spi_begin_addr(SPI_CMD_PAGE_PROG, addr);
@@ -116,15 +174,98 @@ void spi_flash_write_page(uint32_t addr, const __xdata uint8_t *buf, uint16_t le
     }
 }
 
+#ifdef BOARD_MS2130S
+/* SPICFG bits 7:6 make SPIDAT a queue: four writes start one 32-bit transfer, then SPIF rises
+ * once and four reads return the answer. Opcode and address still go out byte by byte, with the
+ * queue switched on inside the transaction. Stock toggles SPI_CTRL2 bit 6 at both switches. */
+static void spi_queue(uint8_t on) {
+    if (on) SPICFG |= 0xC0;
+    else    SPICFG &= 0x3F;
+    SPI_CTRL2 &= 0xBFu;
+    SPI_CTRL2 |= 0xD0u;
+}
+
+static void spi_queue_wait(void) {
+    for (uint16_t t = 0; t < 30000u; t++) {
+        if (SPIF) {
+            SPICON = 0xC0;
+            return;
+        }
+    }
+    spi_flash_error = 1u;
+}
+
+static void spi_page_cmd(uint8_t op, uint32_t addr) {
+    spi_begin_addr(op, addr);
+    spi_queue(1u);
+}
+
+void spi_flash_read_page_fast(uint32_t addr, __xdata uint8_t *buf) {
+    SPI_OP_BEGIN();
+    spi_page_cmd(SPI_CMD_READ_DATA, addr);
+    for (uint8_t n = 64u; n != 0u && !spi_flash_error; n--) {
+        SPIDAT = 0xFF;
+        SPIDAT = 0xFF;
+        SPIDAT = 0xFF;
+        SPIDAT = 0xFF;
+        spi_queue_wait();
+        *buf++ = SPIDAT;
+        *buf++ = SPIDAT;
+        *buf++ = SPIDAT;
+        *buf++ = SPIDAT;
+    }
+    SPI_CS = 1;
+    spi_queue(0u);
+}
+
+void spi_flash_write_page_fast(uint32_t addr, const __xdata uint8_t *buf) {
+    SPI_OP_BEGIN();
+    spi_write_enable();
+    spi_page_cmd(SPI_CMD_PAGE_PROG, addr);
+    for (uint8_t n = 64u; n != 0u && !spi_flash_error; n--) {
+        SPIDAT = *buf++;
+        SPIDAT = *buf++;
+        SPIDAT = *buf++;
+        SPIDAT = *buf++;
+        spi_queue_wait();
+    }
+    SPI_CS = 1;
+    spi_queue(0u);
+    spi_wait_busy();
+}
+#endif
+
 void spi_flash_chip_erase(void) {
-    SPICFG &= 0x3F;
+    SPI_OP_BEGIN();
     spi_write_enable();
     spi_begin(SPI_CMD_CHIP_ERASE);
     spi_end_busy();
 }
 
+#ifdef BOARD_MS2130S
+/* Sector erase without the wait, which can take longer than the main loop should stand still */
+void spi_flash_erase_start(uint32_t addr) {
+    SPI_OP_BEGIN();
+    spi_write_enable();
+    spi_begin_addr(SPI_CMD_SECTOR_ERASE, addr);
+    SPI_CS = 1;
+    spi_erasing = 1u;
+}
+
+uint8_t spi_flash_erase_busy(void) {
+    uint8_t st;
+    if (!spi_erasing) return 0u;
+    spi_begin(SPI_CMD_READ_SR);
+    st = spi_xfer(0xFF);
+    SPI_CS = 1;
+    if (!spi_flash_error && (st & SPI_SR_WIP)) return 1u;
+    spi_erasing = 0u;
+    return 0u;
+}
+#endif
+
 static void spi_erase_cmd(uint8_t op, uint32_t addr) {
-    SPICFG &= 0x3F;
+    SPI_OP_BEGIN();
     spi_write_enable();
     spi_begin_addr(op, addr);
     spi_end_busy();
@@ -139,7 +280,7 @@ void spi_flash_block_erase(uint32_t addr) {
 }
 
 void spi_flash_read_jedec(__xdata uint8_t *id) {
-    SPICFG &= 0x3F;
+    SPI_OP_BEGIN();
     spi_begin(SPI_CMD_READ_JEDEC);
     spi_read_end(id, 3u);
 }
@@ -176,7 +317,7 @@ uint8_t spi_flash_raw_read(const __xdata uint8_t *out, uint8_t nout, uint8_t ski
         && op != 0x35u && op != 0x15u && op != 0xABu && op != 0xFFu) {
         return 0u;
     }
-    SPICFG &= 0x3F;
+    SPI_OP_BEGIN();
     SPI_CS = 0;
     for (uint8_t i = 0; i < nout; i++) spi_xfer(out[i]);
     while (skip--) spi_xfer(0xFF);
@@ -200,7 +341,7 @@ static uint8_t spi_read_uid_once(__xdata uint8_t *uid) {
 }
 
 uint8_t spi_flash_read_uid(__xdata uint8_t *uid) {
-    SPICFG &= 0x3F;
+    SPI_OP_BEGIN();
     spi_mode_reset();
     if (spi_read_uid_once(uid)) return 1u;
     return spi_read_uid_once(uid);

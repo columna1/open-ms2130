@@ -3,6 +3,9 @@
 #include "hw.h"
 #include "ms2130_regs.h"
 #include "settings.h"
+#ifdef BOARD_MS2130S
+#include "restart.h"
+#endif
 
 /* 1 = this boot connected High-Speed only (saved SETTING_FORCE_USB2), for USB 2.0 testing */
 __xdata uint8_t dwc3_forced_hs;
@@ -114,6 +117,42 @@ void dwc3_mem_read_bytes(uint16_t addr, __xdata uint8_t *dst, uint8_t len) {
     }
 }
 
+#ifdef BOARD_MS2130S
+void dwc3_mem_read_page(uint16_t addr, __xdata uint8_t *dst) {
+    uint8_t ea_save = EA;
+    uint8_t hi = (uint8_t)(addr >> 8);
+    uint8_t lo = 0u;
+    EA = 0;
+    do {
+        DWC3_MEM_ADDR_L = lo;
+        DWC3_MEM_ADDR_H = hi;
+        *dst++ = DWC3_MEM_D0;
+        *dst++ = DWC3_MEM_D1;
+        *dst++ = DWC3_MEM_D2;
+        *dst++ = DWC3_MEM_D3;
+        lo += 4u;
+    } while (lo != 0u);
+    EA = ea_save;
+}
+
+void dwc3_mem_write_page(uint16_t addr, const __xdata uint8_t *src) {
+    uint8_t ea_save = EA;
+    uint8_t hi = (uint8_t)(addr >> 8);
+    uint8_t lo = 0u;
+    EA = 0;
+    do {
+        DWC3_MEM_ADDR_L = lo;
+        DWC3_MEM_ADDR_H = hi;
+        DWC3_MEM_D0 = *src++;
+        DWC3_MEM_D1 = *src++;
+        DWC3_MEM_D2 = *src++;
+        DWC3_MEM_D3 = *src++;
+        lo += 4u;
+    } while (lo != 0u);
+    EA = ea_save;
+}
+#endif
+
 /* Debug: DEPCMD completion instrumentation (read over HID, see docs/DEVELOPMENT.md).
  * A command that never clears CmdAct blocks the whole main loop for ~1 s. */
 __xdata uint8_t  dwc3_dbg_cmd_timeouts;   /* wrap-around count of 50000-poll timeouts */
@@ -137,12 +176,18 @@ void dwc3_ep_cmd(uint8_t ep, uint32_t cmd, uint32_t p0, uint32_t p1, uint32_t p2
          * EPCMDCMPLT (or the audio watchdog's ending timeout). */
         return;
     }
-    for (cmd_polls = 0u; cmd_polls < 50000u; cmd_polls++) {
+#ifdef BOARD_MS2130S
+/* Only bounds how long a stuck audio endpoint can hold up everything else (~40 ms) */
+#define CMD_POLLS ((ep == DWC3_EP_ISOCH_IN_PHYS) ? 2000u : 50000u)
+#else
+#define CMD_POLLS 50000u
+#endif
+    for (cmd_polls = 0u; cmd_polls < CMD_POLLS; cmd_polls++) {
         if ((dwc3_reg_read(DWC3_DEPCMD(ep)) & DWC3_DEPCMD_CMDACT) == 0uL) {
             break;
         }
     }
-    if (cmd_polls >= 50000u) {
+    if (cmd_polls >= CMD_POLLS) {
         dwc3_dbg_cmd_timeouts++;
         dwc3_dbg_to_ep = ep;
         dwc3_dbg_to_cmd = (uint8_t)(cmd & 0xFFu);
@@ -234,11 +279,16 @@ static void ep_reset(__xdata ep_xfer_t *x) {
     x->ending = 0u;
 }
 
+#define CMDSTS_STUCK 0xFFu   /* MS2130S: the command is still running after CMD_POLLS */
+
 /* Start at a TRB and note the resource index. Returns CMDSTS (0 = started) */
 static uint8_t ep_start(__xdata ep_xfer_t *x, uint8_t ep, uint16_t cmd_hi, uint16_t trb) {
     uint32_t res;
     ep_start_xfer(ep, cmd_hi, trb);
     res = dwc3_reg_read(DWC3_DEPCMD(ep));
+#ifdef BOARD_MS2130S
+    if (res & DWC3_DEPCMD_CMDACT) return CMDSTS_STUCK;
+#endif
     x->rsc = (uint8_t)(res >> 16) & 0x7Fu;
     return (uint8_t)((uint16_t)res >> 8) >> 4;
 }
@@ -359,9 +409,14 @@ void dwc3_ep_bulk_in_on_cmd_complete(void) {
 void dwc3_ep_bulk_in_prepare_hw_ring(void) {
     /* Must be called while hardware video packetizer is stopped (0xF120 = 0x80)
      * so 8051 TRB writes never race with 0xF12x hardware TRB length updates. */
+#ifdef BOARD_MS2130S
+#define RING_LEN 12u    /* start with two header-only payloads, like stock */
+#else
+#define RING_LEN 0u
+#endif
     trb_at = DWC3_DMA_BULK_TRB;
     ring_ctrl = DWC3_TRBCTL_NORMAL | DWC3_TRB_CTRL_CSP | DWC3_TRB_CTRL_HWO;
-    trb_ring(DWC3_DMA_VID_BUF0, DWC3_DMA_VID_BUF1, 0u);
+    trb_ring(DWC3_DMA_VID_BUF0, DWC3_DMA_VID_BUF1, RING_LEN);
 }
 
 void dwc3_ep_bulk_in_kick_hw_ring(uint8_t start_trb) {
@@ -390,6 +445,9 @@ void dwc3_ep_isoch_in_kick_hw_ring(uint16_t cur_uframe) {
     /* Retry on CMDSTS == 3 (Bus Expiry) by advancing target microframe */
     do {
         sts = ep_start(&isoch, DWC3_EP_ISOCH_IN_PHYS, target_uf, DWC3_DMA_AUDIO_TRB);
+#ifdef BOARD_MS2130S
+        if (sts == CMDSTS_STUCK) return;        /* the watchdog poll tries again */
+#endif
         target_uf += 8u;
     } while (sts == DWC3_CMDSTS_BUS_EXPIRY && --tries);
 
@@ -416,12 +474,21 @@ void dwc3_ep_isoch_in_on_xfer_complete(void) {
 }
 
 void dwc3_ep0_start_trb(uint8_t ep, uint16_t buf_addr, uint16_t len, uint32_t trb_type) {
-    trb_at = DWC3_DMA_EP0_TRB;
+#ifdef BOARD_MS2130S
+    uint16_t trb = ep ? DWC3_DMA_EP0_IN_TRB
+                 : (trb_type == DWC3_TRBCTL_CONTROL_SETUP) ? DWC3_DMA_EP0_TRB : DWC3_DMA_EP0_OUT_TRB;
+#else
+#define trb DWC3_DMA_EP0_TRB
+#endif
+    trb_at = trb;
     trb_write(buf_addr, len, trb_type | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_LST
                              | DWC3_TRB_CTRL_ISP_IMI | DWC3_TRB_CTRL_IOC);
 
-    ep_start_xfer(ep, 0u, DWC3_DMA_EP0_TRB);
+    ep_start_xfer(ep, 0u, trb);
 }
+#ifndef BOARD_MS2130S
+#undef trb
+#endif
 
 /*
  * Control IN data stage over 1 KB (the UVC configuration descriptors): two chained TRBs,
@@ -429,14 +496,14 @@ void dwc3_ep0_start_trb(uint8_t ep, uint16_t buf_addr, uint16_t len, uint32_t tr
  * DWC3_DMA_EP0_DATA, then the rest from DWC3_DMA_EP0_DATA2. One XferComplete at the end.
  */
 void dwc3_ep0_start_data_in_chained(uint16_t len1) {
-    trb_at = DWC3_DMA_EP0_TRB;
+    trb_at = DWC3_DMA_EP0_CHAIN_TRB;
     trb_write(DWC3_DMA_EP0_DATA, DWC3_DMA_EP0_MAXLEN,
               DWC3_TRBCTL_CONTROL_DATA | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_CHN | DWC3_TRB_CTRL_ISP_IMI);
     trb_write(DWC3_DMA_EP0_DATA2, len1,
               DWC3_TRBCTL_CONTROL_DATA | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_LST | DWC3_TRB_CTRL_ISP_IMI
               | DWC3_TRB_CTRL_IOC);
 
-    ep_start_xfer(1u, 0u, DWC3_DMA_EP0_TRB);
+    ep_start_xfer(1u, 0u, DWC3_DMA_EP0_CHAIN_TRB);
 }
 
 void dwc3_ep0_stall(void) {
@@ -450,6 +517,46 @@ void dwc3_set_address(uint8_t addr) {
     dwc3_reg_write(DWC3_DCFG, dcfg);
 }
 
+#ifdef BOARD_MS2130S
+/* The S clock generator has a 0x40-byte stride. See docs/MS2130S.md
+ * for the stock channel 1 trace and the assumed 24 MHz reference. */
+static void ms2130s_usb_clock_init(void) {
+    XREG(0xF003) |= 0xFCu;
+    XREG(0xF004) |= 0x6Fu;
+    REG_CLK_USB1 |= 0xFCu;
+    XREG(0xF00C) |= 0x7Bu;
+    XREG(0xF050) &= 0xFEu;
+
+    XREG(0xD141) &= 0xBFu;
+    XREG(0xD140) |= 7u;
+    REG_PLL_GATE &= 0xFDu;
+    XREG(0xD141) &= 0xFDu;
+
+    XREG(0xD148) = 100u;
+    XREG(0xD149) = 0u;
+    XREG(0xD14A) = 0u;
+    XREG(0xD14B) = 0u;
+    XREG(0xD147) &= 0xFEu;
+    XREG(0xD140) = (XREG(0xD140) & 0x0Fu) | 0x20u;
+    XREG(0xD143) = 0x20u;
+    XREG(0xD145) = 3u;
+    XREG(0xD147) &= 0xDFu;
+    XREG(0xD14F) = 0u;
+
+    XREG(0xD140) &= 0xF8u;
+    delay_10us(50u);
+    REG_PLL_GATE |= 2u;
+    XREG(0xD141) |= 2u;
+    XREG(0xD150) = 1u;
+    /* The stock loop is bounded. On a live link we also saw 2 and 3. */
+    for (uint8_t n = 0; n < 100u; n++) {
+        if ((XREG(0xD156) & 7u) == 7u) break;
+        delay_10us(50u);
+    }
+    REG_CLK_USB0 &= 0xBFu;
+    REG_CLK_USB1 |= 3u;
+}
+#else
 /* PLL1: 250 MHz USB3 clock */
 static const __code uint8_t pll1_cfg[6] = { 0x02, 0x01, 0x2E, 0xF2, 0x02, 0x00 };
 
@@ -463,9 +570,46 @@ static void ms2130_dwc3_sram_init(void) {
     }
 }
 
+#endif
+
+#ifdef BOARD_MS2130S
+__xdata uint32_t usb_dbg_pipectl;   /* GUSB3PIPECTL after the core reset, before our change */
+#endif
+
+#ifdef BOARD_MS2130S
+__xdata uint8_t usb_dbg_halted;
+
+void dwc3_stop(void) {
+    dwc3_reg_write(DWC3_DCTL, dwc3_reg_read(DWC3_DCTL) & ~DWC3_DCTL_RUN_STOP);
+}
+
+/* What stock does at 0x3240 to connect anew: stop the controller, wait, set it up. It reports the
+ * halt only once its events are taken; the core reset is for the case that it never does. Over USB 3.0
+ * a host with a control transfer in progress still notices only after 5 s (docs/MS2130S.md). */
+void dwc3_disconnect(void) {
+    dwc3_stop();
+    usb_dbg_halted = 0u;
+    for (uint8_t n = 200u; n && !usb_dbg_halted; n--) {
+        dwc3_reg_write(DWC3_GEVNTCOUNT0, dwc3_reg_read(DWC3_GEVNTCOUNT0));
+        if (dwc3_reg_read(DWC3_DSTS) & DWC3_DSTS_DEVCTRLHLT) usb_dbg_halted = 1u;
+    }
+    dwc3_reg_write(DWC3_DCTL, (dwc3_reg_read(DWC3_DCTL) & ~DWC3_DCTL_RUN_STOP) | DWC3_DCTL_CSFTRST);
+    delay_ms(200u);
+}
+#endif
+
 void dwc3_core_init(void) {
     uint32_t r;
 
+#ifdef BOARD_MS2130S
+    /* The clock runs on through a requested restart, as in stock's reconnect. After a hang it is
+     * suspect too */
+    if (restart_dbg_why == RESTART_REQUEST) goto clock_runs;
+retry_reset:
+    ms2130s_usb_clock_init();
+clock_runs:
+    XREG(0xF73D) |= 3u; /* stock 0x5BDA, before the PHY writes */
+#else
     /* 1. Power up & lock USB3 250 MHz PLL1, enable USB3 clocks & PHY wrappers */
     pll_start(0xD110u, 0x01u, 0x04u, pll1_cfg);
     REG_CLK_SYS0 &= (uint8_t)~0x04;
@@ -473,6 +617,7 @@ void dwc3_core_init(void) {
     REG_CLK_USB1 |= 0x03;
 
     ms2130_dwc3_sram_init();
+#endif
 
     REG_USBPHY_09 = 0x02;
     REG_USBPHY_21 = 0x03;
@@ -480,8 +625,16 @@ void dwc3_core_init(void) {
     /* 2. Device Core Soft Reset (DCTL.CSFTRST) */
     r = dwc3_reg_read(DWC3_DCTL);
     dwc3_reg_write(DWC3_DCTL, r | DWC3_DCTL_CSFTRST);
+#ifdef BOARD_MS2130S
+    /* Retry clock and core setup if reset never completes. Never configure
+       endpoints while CSFTRST is asserted. */
+    for (uint16_t n = 0; dwc3_reg_read(DWC3_DCTL) & DWC3_DCTL_CSFTRST; n++) {
+        if (n == 50000u) goto retry_reset;
+    }
+#else
     while (dwc3_reg_read(DWC3_DCTL) & DWC3_DCTL_CSFTRST) {
     }
+#endif
 
     /* 3. Configure Event Buffer 0 at DMA RAM 0xFA00 (256 bytes) */
     dwc3_reg_write(DWC3_GEVNTADRLO0, (uint32_t)DWC3_DMA_EVT_BUF);
@@ -524,11 +677,23 @@ void dwc3_core_init(void) {
 
     /* 9. GUSB3PIPECTL + final MS2130 USB3 PHY wrapper configuration */
     r = dwc3_reg_read(DWC3_GUSB3PIPECTL0);
+#ifdef BOARD_MS2130S
+    /* Stock sets only bit 24 here. Bit 17 lets the core suspend the USB 3 PHY; the MS2130
+     * needs it. Clearing it did not stop the stalls that uvc_stall_poll() handles. */
+    usb_dbg_pipectl = r;
+    dwc3_reg_write(DWC3_GUSB3PIPECTL0, (r | 0x01000000uL) & ~0x00020000uL);
+#else
     dwc3_reg_write(DWC3_GUSB3PIPECTL0, r | 0x01020000uL);
+#endif
 
     REG_USB_MISC  = 0x00;
     REG_USBPHY_15 = 0x01;
+#ifdef BOARD_MS2130S
+    XREG(0xF72A) = 0u;
+    XREG(0xF73C) |= 2u;
+#else
     REG_VPLL_2A   = 0x00;
+#endif
 
     /* 10. Connect to host (DCTL.RUN_STOP) */
     r = dwc3_reg_read(DWC3_DCTL);
