@@ -19,14 +19,6 @@ void run_table(const __code regop_t *t) {
     }
 }
 
-uint8_t reg_wait(uint16_t reg, uint8_t bits) {
-    uint16_t t;
-    for (t = 50000u; t; t--) {
-        if ((XREG(reg) & bits) == bits) return 1u;
-    }
-    return 0u;
-}
-
 uint32_t u32_abs_diff(uint32_t a, uint32_t b) {
     return (a >= b) ? (a - b) : (b - a);
 }
@@ -50,6 +42,15 @@ void delay_10us(uint8_t n) {
 
 void delay_ms(uint8_t ms) {
     while (ms--) delay_10us(100u);
+}
+
+#ifndef BOARD_MS2130S   /* its clock generator is another one: video_s.c, dwc3.c */
+uint8_t reg_wait(uint16_t reg, uint8_t bits) {
+    uint16_t t;
+    for (t = 50000u; t; t--) {
+        if ((XREG(reg) & bits) == bits) return 1u;
+    }
+    return 0u;
 }
 
 void pll_start(uint16_t base, uint8_t bit, uint8_t gate, const __code uint8_t *cfg) {
@@ -79,3 +80,4 @@ void pll_start(uint16_t base, uint8_t bit, uint8_t gate, const __code uint8_t *c
 
     reg_wait(base + 11u, 0x01u);
 }
+#endif

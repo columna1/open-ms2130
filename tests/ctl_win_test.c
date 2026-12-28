@@ -7,12 +7,9 @@
  * Build for Windows and run under Wine: make ctl-win-test.
  */
 #include <windows.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#define TEST_TOOL
+#include "test_common.h"
 
-#define CHECK(c) do { if (!(c)) { printf("FAILED %s:%d: %s\n", __func__, __LINE__, #c); exit(1); } } while (0)
 
 static BOOL WINAPI sim_ioctl(HANDLE, DWORD, LPVOID, DWORD, LPVOID, DWORD, LPDWORD, LPOVERLAPPED);
 #define DeviceIoControl sim_ioctl

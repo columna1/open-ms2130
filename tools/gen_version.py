@@ -3,8 +3,8 @@
 """Write build/fw_version.h with the git build ID reported by HID status page 11.
 
 The header is only rewritten when its contents change, so `make` does not rebuild
-usb_hid.c on every run. Host tools (ms2130_reg vidstat, open-ms2130-ctl) parse the
-same header to check that a build directory matches the flashed firmware.
+hid_cmd.c on every run. `ms2130_reg vidstat` (llmon) parses the same
+header to check that a build directory matches the flashed firmware.
 """
 import subprocess
 import sys

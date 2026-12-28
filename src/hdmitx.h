@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 /*
- * MS2131 HDMI OUT (loop-through transmitter), built only with BOARD=ms2131.
+ * MS2131 and MS2131S HDMI OUT (loop-through transmitter), built only for these (HAS_HDMI_OUT).
  *
  * Monitor hot-plug, an EDID for the source made from the monitor's, and the transmitter, which
  * sends on what the HDMI receiver gets. It works without USB and without an open stream.
@@ -31,6 +31,10 @@ uint8_t hdmitx_has_monitor(void);
  * source has, at once and without the monitor. */
 void    hdmitx_set_hdr(uint8_t on);
 uint8_t hdmitx_get_hdr(void);
+
+/* Blank HDMI OUT: colour 0 = off, 1 black, 2 white, 3 red, 4 green, 5 blue; mute = no audio on it
+ * either (not checked on hardware). Not saved. The USB capture is video_set_blank(). */
+void    hdmitx_set_blank(uint8_t colour, uint8_t mute);
 
 /*
  * Turn a monitor's EDID (256 bytes, changed in place) into one for the source: only modes and

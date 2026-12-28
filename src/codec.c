@@ -7,7 +7,11 @@
 
 #ifndef CODEC_TEST /* tests/codec_test.c simulates the pins */
 /* Open-drain I2C: P3.x = 1 releases the line, P3.x = 0 drives the P2.x latch, which stays 0 */
+#ifdef BOARD_MS2131S
+__sbit __at(0x86) MIC_OPEN; /* P0.6: 0 = something is in the mic jack */
+#else
 __sbit __at(0xA1) MIC_JACK; /* P2.1 */
+#endif
 __sbit __at(0xA3) SDA_IN;   /* P2.3 */
 __sbit __at(0xB3) SDA;      /* P3.3 */
 __sbit __at(0xB4) SCL;      /* P3.4 */
@@ -23,6 +27,8 @@ __sbit __at(0xB4) SCL;      /* P3.4 */
 
 /* Registers are 9 bits wide; bit 8 goes into the first byte, next to the register number */
 #define CODEC_REG(r, v) (uint8_t)(((r) << 1) | ((v) >> 8)), (uint8_t)(v)
+/* The first byte for a volume register: bit 8 = apply it now */
+#define CODEC_UPDATE(r) (((r) << 1) | 1u)
 
 static const __code uint8_t codec_table[] = {
     CODEC_REG(7,  0x00A),   /* I2S slave, 24-bit */
@@ -44,6 +50,47 @@ static const __code uint8_t codec_table[] = {
     CODEC_REG(5,  0x000),   /* DACs unmuted */
 };
 
+#ifdef BOARD_MS2131S
+/* The audio pins, the 48 kHz clock and the route HDMI RX -> I2S, as the stock firmware sets them.
+ * 0xD28E bits 0 and 1 choose what goes to USB: audio.c does that. */
+static const __code regop_t audio_table[] = {
+    REG_CLR(0xF018, 0xF0),          /* pins */
+    REG_CLR(0xF01A, 0x0F),
+    REG_CLR(0xF015, 0x10),
+    REG_SET(0xF005, 0x18),
+    REG_SET(0xF00A, 0x08),
+    REG_SET(0xF00D, 0x08),
+    REG_SET(0xD280, 0x01),
+    REG_SET(0xD281, 0x01),
+    REG_SET(0xD282, 0x01),
+    REG_WR (0xD292, 0xFF),
+    REG_CLR(0xD095, 0x20),          /* clock */
+    REG_WR (0xD0AB, 0x03),
+    REG_WR (0xD0AC, 0x00),
+    REG_WR (0xD0AA, 0x01),
+    REG_WR (0xD09B, 0xFF),
+    REG_WR (0xD0A8, 0x30),
+    REG_WR (0xD0A9, 0x20),
+    REG_MOD(0xD0A7, 0xF0, 0xB0),
+    REG_CLR(0xF00C, 0x20),
+    REG_SET(0xF004, 0x20),
+    REG_SET(0xD090, 0x02),
+    REG_CLR(0xD090, 0x01),
+    REG_MOD(0xD093, 0x73, 0x10),
+    REG_WR (0xD091, 0x00),
+    REG_WR (0xD092, 0x3C),
+    REG_MOD(0xD096, 0x77, 0x21),
+    REG_MOD(0xD28D, 0x18, 0x08),    /* route */
+    REG_WR (0xD284, 0x08),
+    REG_WR (0xD285, 0x00),
+    REG_WR (0xD286, 0x09),
+    REG_MOD(0xD28E, 0x3C, 0x20),
+    REG_SET(0xF065, 0x08),
+    REG_SET(0xF00D, 0x20),
+    REG_SET(0xF015, 0x04),
+    REG_END
+};
+#else
 /* Audio clock for 48 kHz, and the route HDMI RX -> I2S. Same values as the stock firmware. */
 static const __code regop_t audio_table[] = {
     REG_WR (0xD0AB, 0x03),
@@ -74,17 +121,24 @@ static const __code regop_t audio_table[] = {
     REG_WR (0xF0A4, 0x00),
     REG_END
 };
+#endif
 
 __xdata uint8_t codec_dbg_present;
-static __xdata uint8_t mic_level;
+#ifdef BOARD_MS2131S
+#define IN_LINE     0x01u
+#define IN_MIC      0x02u
+#define MIC_TICKS   5u                  /* the plug is in for 0.5 s before the mic is mixed in */
+__xdata uint8_t codec_dbg_inputs;       /* mixed into the USB audio now: IN_* */
+static __xdata uint8_t line_in;
+static __xdata uint8_t mic_wait;
+#endif
+#define LEVEL_UNKNOWN 0xFFu             /* a write was missed, maybe on one side only: send both again */
+static __xdata uint8_t mic_level;       /* as the codec has it */
 static __xdata uint8_t out_level = CODEC_OUT_MAX;
 static __xdata uint8_t out_written;     /* as the codec has it */
 
 #ifndef CODEC_TEST
-static void half_bit(void) {
-    uint8_t n = 100u; /* a few us */
-    do { __asm__("nop"); } while (--n);
-}
+#define half_bit()  delay_10us(2u)
 #define SCL_LOW()   SCL = 0
 #endif
 
@@ -116,17 +170,28 @@ static uint8_t codec_write(uint8_t reg, uint8_t val) {
     return ack;
 }
 
-/* Output 1 volume. The table sets the registers' update bits, so the right one applies both. */
-static void out_update(void) {
-    uint8_t level = out_level, ok;
+/* Write the left (reg) and right register of a pair. Returns 0 if the codec missed one. */
+static uint8_t codec_write_pair(uint8_t reg, uint8_t val) {
+    uint8_t ok;
 
-    if (!codec_dbg_present || level == out_written) return;
     BUS_TAKE();
     half_bit();
-    ok = codec_write((2u << 1) | 1u, (uint8_t)(level | OUT_ZERO_CROSS));
-    ok &= codec_write((3u << 1) | 1u, (uint8_t)(level | OUT_ZERO_CROSS));
+    ok = codec_write(reg, val);
+    ok &= codec_write((uint8_t)(reg + 2u), val);
     BUS_GIVE();
-    out_written = ok ? level : 0xFFu; /* force retry after a partial write */
+    return ok;
+}
+
+/* Output 1 volume. The table sets the registers' update bits, so the right one applies both. */
+static void out_update(void) {
+    if (!codec_dbg_present || out_level == out_written) return;
+    out_written = codec_write_pair(CODEC_UPDATE(2u), out_level | OUT_ZERO_CROSS) ? out_level : LEVEL_UNKNOWN;
+}
+
+/* Mic volume, 0 = mute. Returns 0 if the codec missed it: then again at the next tick */
+static uint8_t mic_update(uint8_t level) {
+    if (level != mic_level) mic_level = codec_write_pair(CODEC_UPDATE(21u), level) ? level : LEVEL_UNKNOWN;
+    return mic_level == level;
 }
 
 void codec_set_out_level(uint8_t level) {
@@ -140,6 +205,10 @@ uint8_t codec_get_out_level(void) {
 void codec_init(void) {
     uint8_t i;
 
+#ifdef BOARD_MS2131S
+    codec_dbg_inputs = 0u;
+    mic_wait = MIC_TICKS;
+#endif
     mic_level = 0u;
     out_written = CODEC_OUT_MAX;        /* from the table */
     codec_dbg_present = 1u;
@@ -153,6 +222,43 @@ void codec_init(void) {
     out_update();
 }
 
+#ifdef BOARD_MS2131S
+void codec_set_line_in(uint8_t on) {
+    line_in = on ? 1u : 0u;
+}
+
+uint8_t codec_get_line_in(void) {
+    return line_in;
+}
+
+/*
+ * Two mixers in a row: line-in * (1 - a) + codec * a, then that * (1 - b) + HDMI * b. 0xD284 / 0xD286
+ * bit 0 set = both sides in full instead, whatever the gain (a = 0xD285, b = 0xD287) is. The host's
+ * mute silences the mix (audio.c), but its volume is only that of the HDMI audio: the mic gets the
+ * same in the codec, the line-in has no level of its own next to a mic and stays at full.
+ * 0xD28D bits 4:3: 01 = line-in into the first mixer, 10 = not. The mic has no such switch, it is
+ * muted in the codec. 0xD28E bits 1:0: 01 = USB gets the mix, 10 = the HDMI audio itself.
+ */
+void codec_tick(void) {
+    uint8_t in, level = 0u;
+
+    if (!codec_dbg_present) return;
+    out_update();
+    if (MIC_OPEN) mic_wait = MIC_TICKS;
+    else if (mic_wait) mic_wait--;
+    in = line_in ? IN_LINE : 0u;
+    if (!mic_wait) {
+        in |= IN_MIC;
+        level = (uint8_t)(MIC_0DB + 2 * (int8_t)(audio_get_volume() >> 8));
+    }
+    if (!mic_update(level) || in == codec_dbg_inputs) return;
+    XREG(0xD284) = 0x09u;
+    XREG(0xD286) = 0x09u;
+    XREG(0xD28D) = (XREG(0xD28D) & (uint8_t)~0x18u) | ((in & IN_LINE) ? 0x08u : 0x10u);
+    XREG(0xD28E) = (XREG(0xD28E) & (uint8_t)~0x03u) | (in ? 0x01u : 0x02u);
+    codec_dbg_inputs = in;
+}
+#else
 /*
  * The USB audio is HDMI * gain + mic * (1 - gain), gain being the UAC volume in 0xF0A3: the mic
  * has to be silent in the codec while it isn't wanted, or a UAC mute would switch over to it.
@@ -165,15 +271,10 @@ void codec_tick(void) {
     out_update();
     if (MIC_JACK) {
         XREG(0xF0A2) = 0x09;
-        if (!audio_get_mute()) level = (uint8_t)(MIC_0DB + 2 * (int8_t)(audio_get_volume() >> 8));
+        if (!audio_is_silent()) level = (uint8_t)(MIC_0DB + 2 * (int8_t)(audio_get_volume() >> 8));
     } else {
         XREG(0xF0A2) = 0x08;
     }
-    if (level == mic_level) return;
-    mic_level = level;
-    BUS_TAKE();
-    half_bit();
-    codec_write((21u << 1) | 1u, level);
-    codec_write((22u << 1) | 1u, level);
-    BUS_GIVE();
+    mic_update(level);
 }
+#endif

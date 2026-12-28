@@ -1,4 +1,4 @@
-# open-ms2130 RGB -> YCbCr, measured: full-range RGB input (AVI Q = full), 1080p60 1:1, YUY2.
+# open-ms213x RGB -> YCbCr, measured: full-range RGB input (AVI Q = full), 1080p60 1:1, YUY2.
 # Each row: input code v on grey (v,v,v), red (v,0,0), green (0,v,0), blue (0,0,v) -> output Y,Cb,Cr.
 code,gray_Y,gray_Cb,gray_Cr,red_Y,red_Cb,red_Cr,green_Y,green_Cb,green_Cr,blue_Y,blue_Cb,blue_Cr
 0,16,128,128,16,128,128,16,128,128,16,128,128

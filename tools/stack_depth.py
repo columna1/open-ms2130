@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: MIT
 """Worst-case 8051 stack use of the firmware, from the SDCC .asm files in build/.
 
-The firmware has no function pointers, so the stack holds only return addresses (2 B per lcall)
-and the push/pop pairs SDCC emits around calls. For each function this tracks the push level at
-every call and takes the deepest path from _main. An interrupt can come at that moment, so the
-handlers in the vector table (2 B return address + their own use) are added on top.
+The firmware has no function pointers, so the stack holds only return addresses (2 B per lcall),
+the push/pop pairs SDCC emits around calls, and the frames of __reentrant functions (their
+variables, reserved by adding to SP, and the parameters pushed for them). For each function this
+tracks the stack level at every call and takes the deepest path from _main. An interrupt can come
+at that moment, so the handlers in the vector table (2 B return address + their own use) are added
+on top.
 A call to usb_hid_poll() from inside itself only costs the guard (in_usb_poll returns at
 once); any other recursion is an error.
 
@@ -33,9 +35,9 @@ GUARD_RETURN = 4     # a guarded re-entry: call + the guard's own test, generous
 def parse(build):
     calls, maxpush, handlers = {}, {}, set()
     for path in glob.glob(build + '/*.asm'):
-        cur, lvl = None, 0
+        cur, lvl, frame, acc = None, 0, None, None
         vectors = False
-        for line in open(path, errors='replace'):
+        for line in Path(path).read_text(errors='replace').splitlines(keepends=True):
             if line[:1] not in ' \t\n;':
                 vectors = line.startswith('__interrupt_vect:')
             elif vectors and line.lstrip().startswith('.area'):
@@ -46,30 +48,53 @@ def parse(build):
                 handlers.add(m.group(1))
             m = re.match(r'^(_\w+):\s*$', line)
             if m and not re.search(r'_sloc\d|_PARM_\d|_\d+_\d+$', m.group(1)):
-                cur, lvl = m.group(1), 0
+                cur, lvl, frame, acc = m.group(1), 0, None, None
                 calls.setdefault(cur, [])
                 maxpush.setdefault(cur, 0)
                 continue
             if cur is None:
                 continue
-            s = line.split(';')[0].strip()
+            s = re.sub(r'\s+', ' ', line.split(';')[0].strip()).replace(', ', ',')
+            if not s or s.endswith(':') or s.startswith('.'):
+                continue
             if re.match(r'(lcall|acall)\s+@', s):
                 sys.exit('indirect call in ' + cur + ': this analysis would be incomplete')
-            m = re.match(r'(lcall|acall|ljmp|ajmp)\s+(_\w+)$', s)
+            # A __reentrant function moves SP through A: `mov a,sp`, `add a,#n`, `mov sp,a` reserves n bytes
+            # for its variables, or with a negative n gives back the parameters pushed for a call.
+            # was: A holds SP + was (None: something else), for the instruction after it
+            was, acc = acc, None
+            m = re.match(r'(lcall|acall|ljmp|ajmp) (_\w+)$', s)
             if m and m.group(2) != cur:
                 calls[cur].append((2 if m.group(1) in ('lcall', 'acall') else 0, m.group(2), lvl))
-            elif s.startswith('push'):
+            elif s.startswith('push '):
                 lvl += 1
-                maxpush[cur] = max(maxpush[cur], lvl)
-            elif s.startswith('pop'):
+            elif s.startswith('pop '):
                 lvl -= 1
+            elif s in ('inc sp', 'dec sp'):
+                lvl += 1 if s == 'inc sp' else -1
+            elif s == 'mov a,sp':
+                acc = 0
+            elif was is not None and re.match(r'add a,#0x[0-9a-f]{2}$', s, re.I):
+                acc = was + (int(s[-2:], 16) ^ 0x80) - 0x80
+            elif s == 'mov sp,a' and was is not None:
+                lvl += was
+            elif s == 'mov _bp,sp' or s == 'mov _bp,a' and was == 0:
+                frame, acc = lvl, was       # _bp: the level to which `mov sp,_bp` goes back at the end
+            elif s == 'mov sp,_bp' and frame is not None:
+                lvl = frame
+            elif re.match(r'mov sp,#', s):
+                lvl = 0                     # a new stack (restart.c): what was on the old one is gone
+            elif re.match(r'\w+ sp\b', s) or re.match(r'(mov|inc|dec|xch) _bp\b', s):
+                sys.exit('stack pointer change in ' + cur + ' that this analysis does not know: ' + s)
+            maxpush[cur] = max(maxpush[cur], lvl)
     return calls, maxpush, handlers
 
 
 def memory_summary(board, build, report, stack, available):
-    image = (Path(build) / 'open_ms2130.bin').stat().st_size
+    image = Path(build) / 'open_ms2130.bin'
+    size = f'{image.stat().st_size:,} bytes packed' if image.exists() else 'not packed'   # MS2130S in CI
     lines = [
-        f'### {board} · {image:,} bytes packed',
+        f'### {board} · {size}',
         '',
         '| Memory | Used (B) | Capacity (B) | Free (B) | Usage |',
         '|:--|--:|--:|--:|--:|',

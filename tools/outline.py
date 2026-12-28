@@ -41,6 +41,10 @@ import re
 # into the helper, and no function here looks at its return address. LCALL/RET add two bytes
 # of stack each. A helper can only call helpers from earlier passes directly, but a function it calls
 # can use helpers again.
+# Not the calls of functions with a stack frame (__reentrant, framed()): such a function finds its second
+# and later parameters on the stack below its return address, and SDCC only takes them off the stack after
+# it has stored the result. With the helper's return address in between it would read the wrong bytes, and
+# the comparison at the end can't see that. Those calls stay where they are.
 SAFE = set("mov movx inc dec clr setb cpl add addc subb anl orl xrl swap "
            "rl rlc rr rrc mul div xch".split())
 CALL = re.compile(r'lcall\t_\w+$')          # a function by name; it returns into the helper
@@ -98,7 +102,21 @@ def op_of(line):
     return line.partition(';')[0].strip()
 
 
-def blocks(module, keep):
+def framed(modules):
+    """The functions that use the frame pointer _bp: the only way to parameters on the stack."""
+    found = set()
+    for module in modules:
+        func = None
+        for line, size in module.lines:
+            label = re.match(r'^(_\w+):', line)
+            if label:
+                func = label[1]
+            elif size and re.search(r'\b_bp\b', op_of(line)):
+                found.add(func)
+    return found
+
+
+def blocks(module, keep, no_call=()):
     """Runs of (line number, (instruction, owner), size) that can move into a helper."""
     code, func, block = False, None, []
     for i, (line, size) in enumerate(module.lines):
@@ -112,7 +130,7 @@ def blocks(module, keep):
             code = op.split()[1] == AREA
         shareable = code and size and func not in keep
         end = shareable and END.match(op)
-        if end or (shareable and (op.split()[0] in SAFE or CALL.match(op))
+        if end or (shareable and (op.split()[0] in SAFE or CALL.match(op) and op.split()[1] not in no_call)
                    and not re.search(r'[.$]|\b_?sp\b|@r[01]', op, re.I)):
             block.append((i, (op, module.owner(op)), size))
             if not end:
@@ -128,8 +146,9 @@ def share(modules, helpers, keep):
     """One pass. Returns the size of the new helpers."""
     total = 0
     copies = defaultdict(list)
+    no_call = framed(modules)
     for m, module in enumerate(modules):
-        for block in blocks(module, keep):
+        for block in blocks(module, keep, no_call):
             for start in range(len(block)):
                 size, key = 0, ()
                 for i, op, length in block[start:start + MAX_RUN]:

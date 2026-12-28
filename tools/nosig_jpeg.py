@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Reference model of the firmware's MJPEG NO SIGNAL encoder (DC-only, restart per MCU row).
 
 Usage: nosig_jpeg.py W H [phase] [out.jpg] [msg]   -> writes a JPEG and prints row stats.
@@ -208,7 +209,7 @@ if __name__ == '__main__':
     phase = int(sys.argv[3]) if len(sys.argv) > 3 else 0
     MSG = MSGS[int(sys.argv[5])] if len(sys.argv) > 5 else MSGS[0]
     jpg, rows, L = build(w, h, phase)
-    out = sys.argv[4] if len(sys.argv) > 4 else f'/dev/null'
+    out = sys.argv[4] if len(sys.argv) > 4 else '/dev/null'
     open(out, 'wb').write(jpg)
     print(f'{w}x{h}: jpeg={len(jpg)} B, header={len(headers(w, h))} B, '
           f'max row={max(len(v) for v in rows.values())} B, bg row={len(rows[("bg",)])} B, layout={L}')

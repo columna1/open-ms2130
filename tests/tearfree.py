@@ -19,7 +19,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from check_counter import STRIPS, decode
+from check_counter import decode, strips
 
 W, H = 2560, 1440
 SKIP, CHECK = 20, 90
@@ -29,8 +29,7 @@ def capture(device, stress):
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-f", "v4l2", "-input_format", "yuyv422",
            "-video_size", f"{W}x{H}", "-framerate", "30", "-i", device,
            "-frames:v", str(SKIP + CHECK), "-c:v", "copy", "-f", "rawvideo", "-"]
-    sh = H // 48
-    ys = [min(k * H // (STRIPS - 1), H - sh) for k in range(STRIPS)]
+    ys, sh = strips(H)
     torn = []
     steps = 0
     with subprocess.Popen(cmd, stdout=subprocess.PIPE) as stream:
@@ -45,7 +44,7 @@ def capture(device, stress):
                     subprocess.run(["build/open-ms2130-ctl", "json"], check=True,
                                    stdout=subprocess.DEVNULL, timeout=5)
             y = np.frombuffer(data, dtype=np.uint8).reshape(H, W * 2)[:, ::2]
-            values = [decode(y, W, H, row, sh) for row in ys]
+            values = [decode(y, W, row, sh) for row in ys]
             if len(set(values)) > 1:
                 torn.append(frame)
             if frame > SKIP and (values[0] - prev) % 65536 == 2:

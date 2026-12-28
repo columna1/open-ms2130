@@ -18,9 +18,11 @@ Commands (one per line on the FIFO /tmp/kmsctl, created by root: chmod 666 it):
                             pixel values are sent unchanged, only the InfoFrames change
   pat patches               6x4 exact RGB patches (colour / quantization-range tests)
   pat geom                  1-px white border + 3x3 fiducial squares (scaling / placement)
-  pat counter               16-bit frame counter in 16 strips from the top line to the bottom
+  pat counter [color]       16-bit frame counter in 16 strips from the top line to the bottom
                             line, page-flipped every vblank (drops / repeats / tearing and
-                            where it tears: tools/check_counter.py)
+                            where it tears: tools/check_counter.py). color: yellow and blue
+                            blocks, which shows chroma from another frame than the luma
+  pat hash                  every pixel a function of its position (tools/check_hash.py)
   pat solid R G B | pat ramp
   pat steps gray|r|g|b      16 x 16 grid of all 256 codes on that channel (value = row * 16 + col)
   off | on [HZ]             disable / re-enable the CRTC (NO SIGNAL transitions)
@@ -85,7 +87,7 @@ def draw(a, pat, args, w, h):
         # 32 vertical bands, values 0,8,..,248 then top quarter 0..31 fine steps
         for i in range(32):
             x0, x1 = i * w // 32, (i + 1) * w // 32
-            fill(a, x0, h // 4, x1, h, (i * 8 + 4,) * 3 if False else (min(255, i * 8),) * 3)
+            fill(a, x0, h // 4, x1, h, (i * 8,) * 3)
             fill(a, x0, 0, x1, h // 4, (i,) * 3)
     elif pat == "geom":
         # 1-px white border + 3x3 fiducial squares at 10/50/90 % + colour-coded corner px
@@ -100,7 +102,7 @@ def draw(a, pat, args, w, h):
     elif pat == "hash":
         # Gray, every pixel a function of its position: v = (x * 37 + y * 101 + (x ^ y)) & 255.
         # A capture can be checked pixel by pixel (lost or interpolated columns, misplaced
-        # lines): see tools/check_hash.py. Gray keeps the chroma at 128 for 4:2:2.
+        # lines): see tools/check_hash.py, which has the formula too (this file runs on the Pi alone). Gray keeps the chroma at 128 for 4:2:2.
         x = np.arange(w, dtype=np.uint32)[None, :]
         y = np.arange(h, dtype=np.uint32)[:, None]
         v = ((x * 37 + y * 101 + (x ^ y)) & 255).astype(np.uint8)
@@ -108,26 +110,26 @@ def draw(a, pat, args, w, h):
         a[:, :, 1] = v
         a[:, :, 2] = v
     elif pat == "counter":
-        fill(a, 0, 0, w, h, (60, 60, 60))
-        # moving vertical bar (tear visibility)
+        fill(a, 0, 0, w, h, (60, 60, 60))       # flip() draws the counter
     return a
 
 
 COUNTER_STRIPS = 16
 
 
-def draw_counter(a, n, w, h):
+def draw_counter(a, n, w, h, color=False):
     # The 16-bit counter as blocks in 16 strips spread over the frame (first at line 0, last
     # ending at the last line): a capture whose strips disagree holds two source frames, and
     # the first strip that differs locates the tear to h / 16 lines (tools/check_counter.py)
+    # color: yellow and blue instead of white and black, so that luma and chroma both hold it
+    on, off = ((255, 255, 0), (0, 0, 255)) if color else ((255,) * 3, (0,) * 3)
     bw = w // 18
     sh = max(4, h // 48)
     for k in range(COUNTER_STRIPS):
         y0 = min(k * h // (COUNTER_STRIPS - 1), h - sh)
         for b in range(16):
-            v = 255 if (n >> (15 - b)) & 1 else 0
             x0 = bw + b * bw
-            fill(a, x0 + 2, y0, x0 + bw - 2, y0 + sh, (v, v, v))
+            fill(a, x0 + 2, y0, x0 + bw - 2, y0 + sh, on if (n >> (15 - b)) & 1 else off)
 
 
 MODE_FLAGS = {"+hsync": 0x1, "-hsync": 0x2, "+vsync": 0x4, "-vsync": 0x8, "interlace": 0x10}
@@ -150,7 +152,7 @@ def custom_mode(v):
 def setup_mode(w, h, hz, m=None):
     if m is None:
         modes = [m for m in conn.get_modes() if m.hdisplay == w and m.vdisplay == h
-                 and not (m.flags & 0x10)]
+                 and not (m.flags & MODE_FLAGS["interlace"])]
         if not modes:
             ack(f"ERR no mode {w}x{h}")
             return False
@@ -174,12 +176,17 @@ def setup_mode(w, h, hz, m=None):
     return True
 
 
+def set_conn(prop, v, what):
+    """Set a property of the connector"""
+    req = pykms.AtomicReq(card)
+    req.add(conn, prop, v)
+    r = req.commit_sync(allow_modeset=True)
+    ack(f"OK {what} r={r}")
+
+
 def set_range(v):
     state["range"] = v
-    req = pykms.AtomicReq(card)
-    req.add(conn, "Broadcast RGB", v)
-    r = req.commit_sync(allow_modeset=True)
-    ack(f"OK range {v} r={r}")
+    set_conn("Broadcast RGB", v, f"range {v}")
 
 
 def redraw():
@@ -192,7 +199,7 @@ def flip():
     state["cur"] ^= 1
     fb = state["fbs"][state["cur"]]
     a = arr(fb)
-    draw_counter(a, state["count"] & 0xFFFF, state["w"], state["h"])
+    draw_counter(a, state["count"] & 0xFFFF, state["w"], state["h"], state["args"] == ["color"])
     req = pykms.AtomicReq(card)
     req.add(plane, "FB_ID", fb.id)
     req.commit_sync()
@@ -207,7 +214,8 @@ buf = b""
 setup_mode(1920, 1080, 60)
 ack("READY")
 while True:
-    timeout = 0 if state["pat"] == "counter" else 0.05
+    counting = state["pat"] == "counter" and state["fbs"]       # none while the output is off
+    timeout = 0 if counting else 0.05
     r, _, _ = select.select([fd], [], [], timeout)
     if r:
         buf += os.read(fd, 4096)
@@ -223,15 +231,10 @@ while True:
                     m = custom_mode(p[1:])
                     setup_mode(m.hdisplay, m.vdisplay, 0, m)
                 elif p[0] == "bpc":
-                    req = pykms.AtomicReq(card)
-                    req.add(conn, "max bpc", int(p[1]))
-                    r = req.commit_sync(allow_modeset=True)
-                    ack(f"OK bpc {p[1]} r={r}")
+                    set_conn("max bpc", int(p[1]), f"bpc {p[1]}")
                 elif p[0] == "colorspace":
-                    req = pykms.AtomicReq(card)
-                    req.add(conn, "Colorspace", {v: k for k, v in conn.get_prop("Colorspace").enums.items()}[p[1]])
-                    r = req.commit_sync(allow_modeset=True)
-                    ack(f"OK colorspace {p[1]} r={r}")
+                    names = {v: k for k, v in conn.get_prop("Colorspace").enums.items()}
+                    set_conn("Colorspace", names[p[1]], f"colorspace {p[1]}")
                 elif p[0] == "hdr":
                     blob_id = 0
                     if p[1] != "off":
@@ -244,10 +247,7 @@ while True:
                                            1000, 50, 1000, 400)
                         state["hdrblob"] = pykms.Blob(card, data + bytes(32 - len(data)))
                         blob_id = state["hdrblob"].id
-                    req = pykms.AtomicReq(card)
-                    req.add(conn, "HDR_OUTPUT_METADATA", blob_id)
-                    r = req.commit_sync(allow_modeset=True)
-                    ack(f"OK hdr {p[1]} r={r}")
+                    set_conn("HDR_OUTPUT_METADATA", blob_id, f"hdr {p[1]}")
                 elif p[0] == "range":
                     set_range({"auto": 0, "full": 1, "limited": 2}[p[1]])
                 elif p[0] == "pat":

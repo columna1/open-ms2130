@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include <stddef.h>
 #include "edid.h"
+#include "usb_hid.h"
 #include "hdmirx.h"
 #include "settings.h"
 #include "spi_flash.h"
@@ -21,6 +22,7 @@
 static __xdata uint8_t edid_buf[EDID_LEN];
 static __xdata uint8_t hdr[HDR_LEN];
 static __xdata uint8_t chunk[CHUNK];
+static const __code uint8_t hdr_magic[5] = { 'E', 'D', 'I', 'D', HDR_VERSION };
 
 /* Debug state for ms2130_reg vidstat (see docs/DEVELOPMENT.md) */
 __xdata uint8_t edid_dbg_src;         /* EDID_SRC_* of the EDID in the DDC RAM */
@@ -32,24 +34,27 @@ static uint8_t store_ok(void) {
     return settings_state() != SETTINGS_ST_DISABLED;
 }
 
-static uint16_t buf_crc(void) {
-    uint16_t crc = settings_crc16(0xFFFFu, edid_buf, 128u);
-    return settings_crc16(crc, &edid_buf[128], 128u);
-}
-
-/* CRC of the 256 saved bytes, read back from flash in small chunks */
-static uint16_t flash_crc(void) {
+/* CRC of the 256 bytes in edid_buf, or of the saved ones, read back from flash in small chunks */
+static uint16_t edid_crc(uint8_t saved) {
     uint16_t crc = 0xFFFFu;
     for (uint16_t off = 0; off < EDID_LEN; off += CHUNK) {
-        spi_flash_read(EDID_FLASH_ADDR + off, chunk, CHUNK);
-        crc = settings_crc16(crc, chunk, CHUNK);
+        const __xdata uint8_t *p = &edid_buf[off];
+        if (saved) {
+            spi_flash_read(EDID_FLASH_ADDR + off, chunk, CHUNK);
+            p = chunk;
+        }
+        crc = settings_crc16(crc, p, CHUNK);
+        usb_hid_drain_long();   /* all of it in one go is too long for a video stream's events */
     }
     return crc;
 }
 
 static uint8_t hdr_valid(void) {
     spi_flash_read(HDR_ADDR, hdr, HDR_LEN);
-    return hdr[0] == 'E' && hdr[1] == 'D' && hdr[2] == 'I' && hdr[3] == 'D' && hdr[4] == HDR_VERSION;
+    for (uint8_t i = 0u; i < sizeof(hdr_magic); i++) {
+        if (hdr[i] != hdr_magic[i]) return 0u;
+    }
+    return 1u;
 }
 
 static uint8_t hdr_erased(void) {
@@ -81,7 +86,7 @@ const __xdata uint8_t *edid_init(void) {
 
     if (!store_ok() || !hdr_valid()) return NULL;
     spi_flash_read(EDID_FLASH_ADDR, edid_buf, EDID_LEN);
-    if (buf_crc() != LE16(&hdr[6]) || !buf_valid()) return NULL;
+    if (edid_crc(0u) != LE16(&hdr[6]) || !buf_valid()) return NULL;
     edid_dbg_saved = 1u;
     edid_dbg_src = EDID_SRC_SAVED;
     return edid_buf;
@@ -109,16 +114,15 @@ uint8_t edid_clear_saved(void) {
 }
 
 static uint8_t save(void) {
-    uint16_t crc = buf_crc();
+    uint16_t crc = edid_crc(0u);
 
     if (!store_ok()) return EDID_ERR_DISABLED;
     for (uint8_t tries = 0; tries < 2u; tries++) {
         spi_flash_sector_erase(EDID_FLASH_ADDR);
         edid_dbg_saved = 0u;
         spi_flash_write_page(EDID_FLASH_ADDR, edid_buf, EDID_LEN);
-        if (flash_crc() != crc) continue;
-        hdr[0] = 'E'; hdr[1] = 'D'; hdr[2] = 'I'; hdr[3] = 'D';
-        hdr[4] = HDR_VERSION;
+        if (edid_crc(1u) != crc) continue;
+        for (uint8_t i = 0u; i < sizeof(hdr_magic); i++) hdr[i] = hdr_magic[i];
         hdr[5] = 0u;
         LE16(&hdr[6]) = crc;
         spi_flash_write_page(HDR_ADDR, hdr, HDR_LEN);
@@ -150,7 +154,7 @@ uint8_t edid_apply(uint8_t flags) {
     return res;
 }
 
-#ifdef BOARD_MS2131
+#ifdef HAS_HDMI_OUT
 void edid_apply_monitor(const __xdata uint8_t *src) {
     if (edid_dbg_src == EDID_SRC_UPLOADED || edid_dbg_src == EDID_SRC_SAVED) return;
     hdmirx_set_edid(src);

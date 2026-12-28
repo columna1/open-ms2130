@@ -11,6 +11,8 @@
 #include "usb_hid.h"
 
 static __bit aspect_pillarbox = 1;
+static __bit aspect_native;          /* VID_ASPECT_NATIVE (aspect_pillarbox is set too) */
+static __bit g_top_left;             /* the last video_calc_geometry() puts the picture at (0, 0) */
 
 /*
  * Scaler delay compensation (video_configure_scaler). Measured with a Pi 5 drawing a 1-px
@@ -43,11 +45,8 @@ static void write_window(uint16_t reg) {
  * Output timing for an input and a UVC mode (video_compute_matched_timing). What it depends on, and the
  * same from the last time: nothing to do if nothing changed.
  */
-#define MATCH_LOW    0x01u   /* low-latency setting */
-#define MATCH_SS     0x02u   /* USB SuperSpeed */
-#define MATCH_MJPEG  0x04u
-#define MATCH_SMALL  0x08u   /* gl_dbg_small */
-__xdata match_in_t match_in, match_last;
+__xdata match_in_t match_in;
+static __xdata match_in_t match_last;       /* what the last timing was computed for */
 
 __xdata uint8_t  match_f006;
 __xdata uint16_t match_htot;
@@ -65,11 +64,12 @@ static __xdata uint32_t match_tout;      /* chosen output frame period, 24 MHz t
 
 static __bit match_frc_drop;  /* input faster than output */
 __xdata uint8_t  match_n;         /* output period = n input periods (0 = not locked) */
-/* Outputs up to 1080p: genlock too (gl_on_output_small). HID-writable for A/B measurements, takes
+/* 0 = no genlock for outputs up to 1080p. HID-writable for A/B measurements, takes
  * effect at the next stream start */
 __xdata uint8_t  gl_dbg_small = 1u;
+__xdata uint8_t  match_cad;       /* m: m output frames in m + 1 input periods (60 Hz -> 50 fps: 5), see gl_cadence */
 static __xdata uint8_t  match_k;         /* vtot holds k read-out periods: a slow output read at full speed */
-__xdata uint8_t  match_gl;        /* 1 = the genlock may run with this timing (<= 1080p) */
+__xdata uint8_t  match_gl;        /* 1 = the genlock may run with this timing (<= 1080p, 2560x1440 at 50/60) */
 #define GL_ROOM      6u                  /* spare blank lines the genlock needs to shorten a frame */
 /* > 1080p outputs: output pixel clock divider (3 = 120 MHz) and htot (>= width + 76). 2636
  * leaves 1.2 ms per frame for the read to start after the write (MS2131 tests: 2593 gave
@@ -83,6 +83,8 @@ __xdata uint16_t vid_dbg_big_fast_raw = 34475u;
 /* With the SDRAM at 282 MHz: a 240 MHz read (YUY2; MJPEG 160) next to inputs up to this pixel clock
  * (252 MHz). 241.5 + 240 Mpx/s was pixel-exact from 268.5 MHz on, so the limit is about 1.79 per MHz */
 __xdata uint16_t vid_dbg_big_turbo_raw = 43008u;
+__xdata uint8_t vid_top;                  /* output lines from VSYNC to the picture */
+static __xdata uint8_t applied_top;       /* what video_configure_scaler() last programmed */
 __xdata uint8_t big_slow;         /* 1 = the USB host can't take the 240 MHz read of this stream */
 
 __xdata uint32_t cur_ival = 166666uL;  /* committed UVC frame interval (100 ns) */
@@ -112,9 +114,12 @@ __xdata uint16_t vid_dbg_bw_fast = 360u;     /* Mpx/s with the SDRAM at 210 MHz 
 __xdata uint8_t  vid_dbg_in_state = VID_IN_NO_SIGNAL; /* last video_calc_geometry() result */
 __xdata uint16_t vid_dbg_mem_w;         /* stored (SDRAM) width of that result */
 __xdata uint16_t vid_dbg_load;          /* unfitted SDRAM load, Mpx/s (0 = unknown) */
+__xdata uint16_t vid_dbg_disp_w, vid_dbg_disp_h;  /* picture size in the UVC frame (video_configure_scaler) */
+__xdata uint8_t  vid_dbg_layout;        /* VID_LAYOUT_* of that picture */
 static __xdata uint32_t g_lr;
 static __xdata uint32_t g_tmp;
-__xdata uint16_t g_in_w, g_in_h, g_disp_w, g_disp_h, g_mem_w, g_mem_h;
+__xdata uint16_t g_disp_h;
+static __xdata uint16_t g_in_w, g_in_h, g_disp_w, g_mem_w, g_mem_h;
 static __bit g_fit_wide;
 static __xdata uint8_t  applied_state = 0xFFu;   /* what video_configure_scaler() last programmed */
 static __xdata uint16_t applied_mem_w;
@@ -136,7 +141,7 @@ static uint16_t fit_axis(uint32_t num, uint16_t den, uint16_t out) {
     return size;
 }
 
-uint8_t video_calc_geometry(uint16_t out_w, uint16_t out_h) {
+static uint8_t video_calc_geometry(uint16_t out_w, uint16_t out_h) {
     uint8_t st = VID_IN_LIVE;
     uint16_t in_htot, budget, pix_mhz;
 
@@ -158,7 +163,11 @@ uint8_t video_calc_geometry(uint16_t out_w, uint16_t out_h) {
         else if (hdmirx_input_unsupported())  st = VID_IN_OOR_SIZE;
         goto done;
     }
-    if (aspect_pillarbox) {
+    g_top_left = aspect_native;
+    if (aspect_native && g_in_w <= out_w && g_in_h <= out_h) {
+        g_disp_w = g_in_w;                   /* native: 1:1, no scaler; larger inputs are fitted below */
+        g_disp_h = g_in_h;
+    } else if (aspect_pillarbox) {
         /* The input is narrower or wider than the output if in_w / in_h is less or more than out_w / out_h */
         g_lr  = (uint32_t)g_in_w * out_h;
         g_tmp = (uint32_t)out_w * g_in_h;
@@ -188,7 +197,9 @@ uint8_t video_calc_geometry(uint16_t out_w, uint16_t out_h) {
     budget = (match_in.tin != 0uL && ((match_tout == match_in.tin && !match_frc_drop) || match_k > 1u))
            ? vid_dbg_bw_1to1 : vid_dbg_bw_budget;
     if (sd_level) budget = vid_dbg_bw_fast;
-    if (sd_level == SDRAM_282) budget += 90u;
+    /* A 240 MHz read is only used next to inputs up to vid_dbg_big_turbo_raw, and that is pixel-exact at any
+     * htot: 252 MHz with htot 2640 and rd_dbg_htot_usb come to 473 */
+    if (sd_level >= SDRAM_282) budget += (match_f006 == 1u) ? 120u : 90u;
     if (g_tmp <= budget) goto done;
     if (!vid_dbg_fit) {
         st = VID_IN_OOR_BW;
@@ -223,6 +234,10 @@ static uint16_t ratio(uint16_t from, uint16_t to) {
     return (uint16_t)(((uint32_t)from << 12) / to);
 }
 
+/* Pixels from the start of a line to the picture. > 1080p: short lines, see vid_dbg_big_htot */
+#define HDE_START      96u
+#define HDE_START_BIG  60u
+
 static const __code regop_t scaler_table[] = {
     REG_WR(0xF610, 0x0F),
     REG_WR(0xF611, 0x5B),
@@ -237,9 +252,10 @@ static const __code regop_t scaler_table[] = {
 /* Pre-scaler, post-scaler, image windows and SDRAM layout for the current output (cur_out_*) */
 void video_configure_scaler(void) {
     static __xdata uint16_t pre_h, pre_v, post_h, post_v;
-    uint16_t hde_start = (cur_out_w > 1920u) ? 60u : 96u;  /* > 1080p: short lines, see vid_dbg_big_htot */
+    uint16_t hde_start = (cur_out_w > 1920u) ? HDE_START_BIG : HDE_START;
     uint8_t v;
 
+    applied_top = vid_top;
     applied_state = video_calc_geometry(cur_out_w, cur_out_h);
     applied_mem_w = g_mem_w;
     /* Stored <= input and <= displayed size: the pre-scaler only shrinks, the post-scaler only enlarges */
@@ -289,19 +305,33 @@ void video_configure_scaler(void) {
 
     usb_hid_drain();
 
-    /* Windows 0 and 2: the centered image. Window 1: the full UVC output frame (black outside of it) */
-    win_x0 = hde_start + (((cur_out_w - g_disp_w) >> 1) & (uint16_t)~1u);
+    /* Windows 0 and 2: the image, centered (native: top-left). Window 1: the full UVC output frame (black outside of it) */
+    win_x0 = hde_start;
+    win_y0 = vid_top;
+    v = 0u;
+    if (g_top_left) {
+        v = VID_LAYOUT_TOP_LEFT;
+    } else {
+        win_x0 += ((cur_out_w - g_disp_w) >> 1) & (uint16_t)~1u;
+        win_y0 += (cur_out_h - g_disp_h) >> 1;
+    }
+    if (applied_state == VID_IN_LIVE && g_in_w == g_disp_w && g_in_h == g_disp_h && g_mem_w == g_in_w
+        && g_mem_h == g_in_h) {
+        v |= VID_LAYOUT_1TO1;
+    }
+    vid_dbg_layout = v;
+    vid_dbg_disp_w = g_disp_w;
+    vid_dbg_disp_h = g_disp_h;
     win_x1 = win_x0 + g_disp_w;
     win_x0 -= sc_h_pre;
-    win_y0 = 20u + ((cur_out_h - g_disp_h) >> 1);
     win_y1 = win_y0 + g_disp_h - sc_v_post;
     win_y0 -= sc_v_pre + sc_v_post;
     write_window(REG_TG_WIN0);
     write_window(REG_TG_WIN0 + 24u);
     win_x0 = hde_start;
     win_x1 = hde_start + cur_out_w;
-    win_y0 = 20u;
-    win_y1 = 20u + cur_out_h;
+    win_y0 = vid_top;
+    win_y1 = vid_top + cur_out_h;
     write_window(REG_TG_WIN0 + 12u);
 
     /* SDRAM FRC stride = stored width / 2 in 32-bit words (1921 x 1081 still fits a buffer) */
@@ -322,6 +352,7 @@ void video_configure_scaler(void) {
 /* The timing and scaler registers take effect */
 void video_latch(void) {
     XREG(REG_TG_LATCH_ADDR) = 0x01;
+    gl_latched = 1u;
     XREG(REG_VID_LATCH) = 0x01;
 }
 
@@ -332,44 +363,29 @@ void video_update_scaler(void) {
     uvc_on_input_changed();
 }
 
-void video_set_pillarbox(uint8_t enabled) {
-    aspect_pillarbox = enabled ? 1u : 0u;
+void video_set_pillarbox(uint8_t mode) {
+    aspect_pillarbox = (mode != VID_ASPECT_STRETCH);
+    aspect_native = (mode == VID_ASPECT_NATIVE);
     video_update_scaler();
 }
 
-/* 0xF006 of a faster read for this input, 0 = none. Low-latency setting, SuperSpeed, 1440 lines in,
- * and the output at most every second input frame (1:1 the read has to wait for the write anyway, and so
- * it does for an input under 40 Hz: it takes over 24 ms to write the frame, a fast read 20..24) */
+/* 0xF006 of a faster read for this input, 0 = none. Low-latency setting, SuperSpeed, 2560x1440 in (with the
+ * SDRAM at 282 MHz also smaller inputs, enlarged: fewer pixels per line to write and to read), and the output
+ * at most every second input frame (1:1 the read has to wait for the write anyway, and so it does for an input
+ * under 40 Hz: it takes over 24 ms to write the frame, a fast read 16..24) */
 uint8_t video_big_fast_base(void) {
     uint16_t raw;
     if (!frc_low_latency || match_n < 2u || match_in.tin > 600000uL || !usb_hid_is_superspeed()) return 0u;
     raw = hdmirx_get_pixclk_raw();
-    if (!raw || !hdmirx_get_input_size(&match_h, &match_v) || match_h != 2560u || match_v != 1440u) return 0u;
-    if (sd_level == SDRAM_282 && raw <= vid_dbg_big_turbo_raw) return (cur_is_mjpeg || big_slow) ? 2u : 1u;
-    return (raw <= vid_dbg_big_fast_raw) ? 2u : 0u;
+    if (!raw || !hdmirx_get_input_size(&match_h, &match_v) || match_h > 2560u || match_v > 1440u) return 0u;
+    if (sd_level >= SDRAM_282 && raw <= vid_dbg_big_turbo_raw) return (cur_is_mjpeg || big_slow) ? 2u : 1u;
+    return (raw <= vid_dbg_big_fast_raw && match_h == 2560u && match_v == 1440u) ? 2u : 0u;
 }
 
-/*
- * Output frame period, pixel clock divider (0xF006) and even htot x vtot.
- *
- * Period: the committed UVC frame interval is honoured, locked to the measured HDMI input
- * period (0xE160, 24 MHz ticks) wherever that is possible, so the cadence has no judder:
- *   - input not faster than requested (within 10 %): 1:1 with the input (59.94 Hz for a
- *     60 fps request; a 30 Hz source stays 30 fps rather than repeating frames);
- *   - input faster: the nearest integer divisor of the input rate if it is within 5 % of
- *     the request (60 Hz -> 30/20/10 fps, 120 Hz -> 60), else free-running at the requested
- *     rate (60 Hz -> 50 fps); the FRC drops input frames (0xF58E bit 1) in both cases;
- *   - 720p YUY2 at 120 fps from a ~60 Hz source: 2:1 (every frame twice);
- *   - no input measurement: free-running at the requested rate.
- * Pixel clock: like stock, standard-looking blanking and a slower clock for lower rates
- * (stock 1080p10 = 2133 x 1125 at 24 MHz), which also spreads a frame over its period
- * (lower USB burst rate). Never above 160 MHz (0xF006 = 2), at most 256 (0xF006 = 0xFF).
- * The (htot, vtot) search is a single-division incremental 2D scan (< 1 ms on the 8051),
- * cached. It takes the smallest vtot within ~30 ppm of the target (else the closest): the
- * data of one frame leaves during its active lines, so extra vertical blanking raises the
- * rate USB must sustain (720x480@60 needed 46.8 MB/s at vtot 542, 43.7 at 507; that
- * matters at High-Speed, where ~41.5 MB/s modes were already dropping frames).
- */
+void video_timing_forget(void) {
+    match_last.w = 0u;
+}
+
 /* Compare what the timing depends on with the last time, and keep it for the next */
 static uint8_t match_changed(void) {
     uint8_t i, v, changed = 0u;
@@ -392,7 +408,7 @@ static void match_clamp(uint16_t lo, uint16_t hi) {
  * slower inputs: video_big_fast_base) and short lines, so a frame is read out in
  * ~31.6 ms: one 4M-px buffer is written while it is read, and the genlock keeps the
  * read just behind the write.
- * vtot sets the rate (up to 4095: 15 fps at 2636). */
+ * vtot sets the rate (up to VTOT_MAX: 15 fps at 2636). */
 static void video_match_big(void) {
     uint8_t div;
     match_f006 = vid_dbg_big_div;
@@ -414,7 +430,7 @@ static void video_match_big(void) {
         /* If the longer frame still fits vtot (not 12.5 fps) */
         div = (match_in.w == 2560u) ? video_big_fast_base() : 0u;
         if (div == 1u) {
-            if (match_tmp / rd_htot * 10uL < 4095uL) {
+            if (match_tmp / rd_htot * 10uL < VTOT_MAX) {
                 match_htot = rd_htot;
                 match_f006 = 1u;
             } else {
@@ -422,14 +438,37 @@ static void video_match_big(void) {
             }
         }
         if (div == 2u && match_f006 > 2u
-            && match_tmp / match_htot * 20uL / 3uL < 4095uL) match_f006 = 2u;
+            && match_tmp / match_htot * 20uL / 3uL < VTOT_MAX) match_f006 = 2u;
     }
     match_tmp = div_round(match_tmp * 20uL / (uint16_t)(match_f006 + 1u), match_htot);
-    match_clamp(match_in.h + 24u, 4095u);
+    match_clamp(match_in.h + 24u, VTOT_MAX);
     match_vtot = (uint16_t)match_tmp;
 }
 
-/* For match_in.w, .h, .is_120hz and cur_ival */
+/*
+ * Output frame period, pixel clock divider (0xF006) and even htot x vtot.
+ *
+ * Period: the committed UVC frame interval is honoured, locked to the measured HDMI input
+ * period (0xE160, 24 MHz ticks) wherever that is possible, so the cadence has no judder:
+ *   - input not faster than requested (within 10 %): 1:1 with the input (59.94 Hz for a
+ *     60 fps request; a 30 Hz source stays 30 fps rather than repeating frames);
+ *   - input faster: the nearest integer divisor of the input rate if it is within 5 % of
+ *     the request (60 Hz -> 30/20/10 fps, 120 Hz -> 60), else free-running at the requested
+ *     rate; the FRC drops input frames (0xF58E bit 1) in both cases;
+ *   - input less than 1.5 times as fast (60 Hz -> 50 fps, 75 -> 60) and one frame buffer: m of m + 1 input
+ *     frames, locked (match_cad; not at High-Speed);
+ *   - 720p YUY2 at 120 fps from a ~60 Hz source: 2:1 (every frame twice);
+ *   - no input measurement: free-running at the requested rate.
+ * Pixel clock: like stock, standard-looking blanking and a slower clock for lower rates
+ * (stock 1080p10 = 2133 x 1125 at 24 MHz), which also spreads a frame over its period
+ * (lower USB burst rate). 160 MHz (0xF006 = 2) at most, 240 for 2560x1440 at the input's rate (MATCH_60).
+ * The (htot, vtot) search is a single-division incremental 2D scan (< 1 ms on the 8051),
+ * cached. It takes the smallest vtot within ~30 ppm of the target (else the closest): the
+ * data of one frame leaves during its active lines, so extra vertical blanking raises the
+ * rate USB must sustain (720x480@60 needed 46.8 MB/s at vtot 542, 43.7 at 507; that
+ * matters at High-Speed, where ~41.5 MB/s modes were already dropping frames).
+ * For match_in.w, .h, .is_120hz and cur_ival.
+ */
 void video_compute_matched_timing(void) {
     uint8_t div, low;
 
@@ -439,6 +478,7 @@ void video_compute_matched_timing(void) {
     if (usb_hid_is_superspeed()) low |= MATCH_SS;
     if (cur_is_mjpeg)            low |= MATCH_MJPEG;
     if (gl_dbg_small)            low |= MATCH_SMALL;
+    if (sd_level >= SDRAM_282 && video_is_60()) low |= MATCH_60;
     match_in.low  = low;
     match_in.tin  = hdmirx_get_frame_ticks();
     match_in.treq = (cur_ival * 12uL) / 5uL;         /* 100 ns -> 24 MHz ticks */
@@ -450,29 +490,40 @@ void video_compute_matched_timing(void) {
     match_frc_drop = 0u;
     match_n = 0u;
     match_k = 1u;
+    match_cad = 0u;
     match_gl = 0u;
     match_tmp = match_in.treq;
     if (match_in.tin != 0uL) {
-        if (match_in.is_120hz) {
-            match_tmp = match_in.tin;
-            if (match_in.tin >= 350000uL) match_tmp >>= 1;
-            else match_n = 1u;
+        if (match_in.is_120hz && match_in.tin >= 350000uL) {     /* below ~69 Hz: every frame twice */
+            match_tmp = match_in.tin >> 1;
         } else if (match_in.tin + match_in.tin / 10uL >= match_in.treq) {
             match_tmp = match_in.tin;
             match_n = 1u;
         } else {
             match_n = (uint8_t)div_round(match_in.treq, match_in.tin);   /* nearest n >= 1 */
             match_tmp = match_n * match_in.tin;
+            match_frc_drop = 1u;
             if (u32_abs_diff(match_tmp, match_in.treq) > match_in.treq / 20uL) {
                 match_tmp = match_in.treq;
-                match_n = 0u;
+                if (match_n == 1u && ((low & MATCH_60) || (match_in.w <= 1920u && (low & (MATCH_LOW | MATCH_SS)) == (MATCH_LOW | MATCH_SS)))) {
+                    match_cad = (uint8_t)div_round(match_in.tin, match_in.treq - match_in.tin);
+                    match_tmp = match_in.tin + match_in.tin / match_cad;
+                    match_frc_drop = 0u;     /* the genlock picks the frame to leave out */
+                } else {
+                    match_n = 0u;
+                }
             }
-            match_frc_drop = 1u;
         }
+    }
+    vid_top = 20u;
+    match_h_min = match_in.w + HDE_START + 16u;   /* 16 = front porch */
+    if (low & MATCH_60) {
+        match_h_min -= HDE_START - HDE_START_BIG;
+        vid_top = 6u;
     }
     match_tout = match_tmp;
 
-    if (match_in.w > 1920u) {
+    if (match_in.w > 1920u && !(low & MATCH_60)) {
         video_match_big();
         return;
     }
@@ -493,7 +544,7 @@ void video_compute_matched_timing(void) {
             if (match_num < 380000uL                             /* 63 Hz */
                 && (match_num < 190000uL || match_in.w > 1280u || match_in.h > 720u || (low & MATCH_MJPEG))) continue;
             match_k = match_n / div;
-            if ((match_in.h + 100u) * match_k <= 4095u) break;
+            if ((match_in.h + 100u) * match_k <= VTOT_MAX) break;
             match_k = 1u;
         }
         match_tmp /= match_k;
@@ -502,22 +553,22 @@ void video_compute_matched_timing(void) {
     /* Divider: the slowest clock that still fits ~standard blanking, then fit htot <= cap */
     match_num = match_tmp * 20uL;                    /* pixels per frame x divider */
     match_tmp = match_num / ((uint32_t)(match_in.w + 112u + (match_in.w >> 2)) * (uint16_t)(match_in.h + 45u));
-    match_clamp(3u, 256u);
+    match_clamp((low & MATCH_60) ? 2u : 3u, 256u);
     div = (uint8_t)(match_tmp - 1uL);                /* 0xF006 value */
     match_h = (match_in.w << 1) + 112u;
-    if (match_h > 4094u) match_h = 4094u;
+    if (match_h > HTOT_MAX) match_h = HTOT_MAX;
     match_den = (uint32_t)match_h * (uint16_t)(match_in.h + 100u);
     while (div < 0xFFu && match_num / (uint16_t)(div + 1u) > match_den) div++;
     match_f006 = div;
     match_target_px = div_round(match_num, (uint16_t)(div + 1u));
 
-    match_h_min    = match_in.w + 112u;         /* hde_start(96) + width + 16 front porch */
     match_v        = match_in.h + 24u;          /* vde_start(20) + height + 4 front porch */
     if (match_n && (low & (MATCH_SMALL | MATCH_SS)) == (MATCH_SMALL | MATCH_SS)) match_v += GL_ROOM;   /* not at High-Speed: see above */
     /* A read over two input periods has to end before the next frame is written: that takes one period and
      * its picture, so the blanking has to be longer than half the input's. 120 Hz -> 1080p30 tore at line
      * 1068 in 9 of 10 frames with 33 lines */
     if (match_k > 1u && match_k != match_n) match_v = match_in.h + 10u + (match_in.h >> 4);
+    if (low & MATCH_60) match_v = match_in.h + 45u;   /* lines as short as the write's */
     match_htot     = match_h_min;
     match_vtot     = match_v;
     match_best_err = 0xFFFFFFFFuL;
@@ -525,7 +576,7 @@ void video_compute_matched_timing(void) {
 
     /* Initial even h rounded UP at v_min */
     match_tmp = ((match_target_px + (match_v << 1) - 1uL) / (uint16_t)(match_v << 1)) << 1;
-    match_clamp(match_h_min, 4094u);
+    match_clamp(match_h_min, HTOT_MAX);
     match_h    = (uint16_t)match_tmp;
     match_prod = match_tmp * match_v;
 
@@ -565,10 +616,33 @@ void video_compute_matched_timing(void) {
  * a fast read up to 1080p (match_k).
  */
 void video_apply_frc_drop(void) {
-    if (match_frc_drop && !vid_dbg_frc_big && !(frc_low_latency && match_k > 1u)) XREG(0xF58E) |= 0x02u;
-    else XREG(0xF58E) &= (uint8_t)~0x02u;
+    if (match_frc_drop && !vid_dbg_frc_big && !(frc_low_latency && match_k > 1u)) REG_FRC_SYNC |= FRC_SYNC_DROP;
+    else REG_FRC_SYNC &= (uint8_t)~FRC_SYNC_DROP;
     /* Watchdog ticks (~10 Hz, but loop-count based: allow 2x) per output frame */
     wd_frame_ticks = (uint8_t)(match_tout / 1200000uL + 1uL);
+}
+
+/* The input of a running stream can now fill 2560x1440 at 50 or 60 fps, but the stream started without (a console's
+ * 24 or 30 Hz film) or without the USB clock for 60. Only a start can set them: the watchdog starts it again.
+ * Which of the faster clocks it is doesn't matter */
+static void clocks_recheck(void) {
+    static __xdata uint8_t sd, usb;
+    sd = sd_level;
+    usb = usb_level;
+    video_want_fast(cur_out_w);
+    if (video_is_60() && sd_level >= SDRAM_282 && (sd < SDRAM_282 || (usb_level && !usb))) wd_dbg_force = 2u;
+    sd_level = sd;
+    usb_level = usb;
+}
+
+/* Up to the next output VSYNC, at most ~100 ms. The frame that follows starts ~0.4 ms later */
+static void video_wait_vsync(void) {
+    uint16_t t = 1500u;
+    XREG(REG_TG_LATCH_ADDR) = 0x01;
+    while ((XREG(REG_TG_LATCH_ADDR) & 0x01u) && --t) {
+        delay_10us(5u);
+        usb_hid_poll();
+    }
 }
 
 void video_update_framerate(void) {
@@ -580,7 +654,15 @@ void video_update_framerate(void) {
     video_compute_matched_timing();
     usb_hid_poll();                          /* the DWC3 event buffer lasts ~5 ms at 2560x1440 */
     if (!video_streaming) return;
+    clocks_recheck();
     if (match_f006 != cur_f006 || match_htot != cur_htot || match_vtot != cur_vtot) {
+        /* In the blanking. A pixel counter already past a shorter htot runs on for 65536 pixels, and inside the
+         * picture that damages the frame (1080p60 -> 50 fps, a switch to low latency: 3 in 40). A line counter past
+         * a shorter vtot stops the picture for 0.2 s. Over 1080p video_leave_60() has picked the moment */
+        if (!vid_dbg_frc_big) {
+            video_wait_vsync();
+            if (!video_streaming) return;
+        }
         f006_changed = (match_f006 != cur_f006) ? 1u : 0u;
         cur_f006 = match_f006;
         cur_htot = match_htot;
@@ -589,6 +671,7 @@ void video_update_framerate(void) {
             video_apply_pixel_clock(cur_f006);
         }
         XREG16(REG_TG_HTOT) = cur_htot;
+        gl_latched = 1u;                     /* this frame may end late, and the watchdog may look right after this */
         if (!gl_dbg_state) {                 /* else the genlock writes it after the next VSYNC */
             XREG16(REG_TG_VTOT) = cur_vtot;
             XREG(REG_TG_LATCH_ADDR) = 0x01;
@@ -604,7 +687,8 @@ void video_update_framerate(void) {
     video_genlock_retime();
     /* The SDRAM load depends on both line rates: refit if the result changed (last:
      * video_update_scaler() may switch the stream to OUT OF RANGE) */
-    if (video_calc_geometry(cur_out_w, cur_out_h) != applied_state || g_mem_w != applied_mem_w) {
+    if (video_calc_geometry(cur_out_w, cur_out_h) != applied_state || g_mem_w != applied_mem_w
+        || vid_top != applied_top) {
         video_update_scaler();
     }
 }
@@ -625,7 +709,10 @@ uint8_t video_check_input(uint16_t out_w, uint16_t out_h, uint32_t frame_interva
     }
     /* cur_ival is the committed interval whenever video is live, so this doesn't disturb it */
     video_set_mode(out_w, out_h, frame_interval_100ns, is_mjpeg);
-    if (!video_streaming) video_want_fast(out_w);
+    if (!video_streaming) {
+        cur_is_mjpeg = is_mjpeg;
+        video_want_fast(out_w);
+    }
     video_compute_matched_timing();
     return video_calc_geometry(out_w, out_h);
 }

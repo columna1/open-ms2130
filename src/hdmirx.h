@@ -2,11 +2,12 @@
 #ifndef HDMIRX_H
 #define HDMIRX_H
 
+#include "board.h"
 #include <stdint.h>
 
 /*
  * Synopsys DWC HDMI RX (XDATA 0xE000..0xEFFF) + DDC/EDID RAM (0xF900..0xF9FF)
- * + TMDS PHY wrapper (0xFC00..0xFC3F) for open-ms2130.
+ * + TMDS PHY wrapper (0xFC00..0xFC3F) for open-ms213x.
  */
 
 /* Little-endian DWC HDMI RX register access shared with the audio path. */
@@ -33,6 +34,7 @@ void hdmirx_read_edid(uint8_t off, __xdata uint8_t *dst, uint8_t n);
  * (~1 s of NO SIGNAL) at each stream start and no input telemetry while idle. */
 #define HDMI_HPD_ALWAYS     0u
 #define HDMI_HPD_ON_STREAM  1u
+void    hdmirx_set_hpd(uint8_t high);
 void    hdmirx_set_hpd_policy(uint8_t policy); /* non-zero = HDMI_HPD_ON_STREAM; applied by hdmirx_poll() */
 uint8_t hdmirx_get_hpd_policy(void);
 uint8_t hdmirx_get_hpd_level(void);            /* 1 = HPD driven high now */
@@ -59,7 +61,11 @@ uint16_t hdmirx_get_input_htot(void);
 uint16_t hdmirx_get_input_vtot(void);
 /* 1 when locked with a size hdmirx_get_input_size() rejects for ~0.5 s, or without frames (OUT OF RANGE) */
 uint8_t  hdmirx_input_unsupported(void);
+#ifdef BOARD_MS2130S
+#define hdmi_dbg_no_frames 0u   /* it takes HDMI 2.0 */
+#else
 extern __xdata uint8_t hdmi_dbg_no_frames; /* 1 = a TMDS clock but no frames (e.g. a source above 340 MHz) */
+#endif
 
 /* Returns last detected CEA-861 AVI color space (HDMI_CS_RGB / YCBCR422 / YCBCR444 / YCBCR420) */
 uint8_t hdmirx_get_colorspace(void);
@@ -72,7 +78,10 @@ extern __xdata uint8_t hdmi_dbg_stalls;  /* relocks because the InfoFrames stopp
 
 /* Returns measured HDMI input frame period in 24 MHz ticks (0 if unavailable) */
 uint32_t hdmirx_get_frame_ticks(void);
-uint32_t hdmirx_get_frame_ticks_now(void);  /* the last frame, 24 MHz ticks (0 = none) */
+uint32_t hdmirx_get_frame_ticks_now(void);  /* the last frame, 24 MHz ticks (0 = none, or outside these limits) */
+#define HDMI_FRAME_TICKS_MIN 100000uL    /* 240 Hz */
+#define HDMI_FRAME_TICKS_MAX 1200000uL   /* 20 Hz */
+#define HDMI_CLK_RAW_MIN     800u        /* a TMDS clock count (375 / 64 kHz each) has to be above this: 4.7 MHz */
 
 /* Telemetry (values from the last ~10 Hz poll): +5V present, CKM clock stable, and the
  * raw CKM TMDS rate count (TMDS clock kHz = raw * 375 / 64) */

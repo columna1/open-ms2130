@@ -57,11 +57,15 @@ jobs:
 
       - name: Build the host tools and run the simulations
         if: matrix.role == 'compatibility'
-        run: make CC=clang ctl flash-tool test flash-test
+        run: make CC=clang ctl flash-tool test flash-test ctl-test
 
       - name: Cross-compile the control tool for Windows
         if: matrix.role == 'compatibility'
         run: make ctl-win WIN_CC="x86_64-w64-mingw32-gcc -Werror"
+
+      - name: Cross-compile the flash tool for Windows
+        if: matrix.role == 'compatibility'
+        run: make flash-tool-win WIN_CC="x86_64-w64-mingw32-gcc -Werror"
 
       - name: Build and verify MS2130
         run: |
@@ -73,6 +77,24 @@ jobs:
           make -j2 BOARD=ms2131 verify
           python3 tools/stack_depth.py build-ms2131 --summary MS2131
 
+      - name: Build and verify MS2130S
+        run: |
+          make -j2 BOARD=ms2130s verify
+          python3 tools/stack_depth.py build-ms2130s --summary MS2130S
+
+      - name: Boot MS2130S in the simulator
+        if: matrix.role == 'release'
+        run: make BOARD=ms2130s test-boot
+
+      - name: Build and verify MS2131S
+        run: |
+          make -j2 BOARD=ms2131s verify
+          python3 tools/stack_depth.py build-ms2131s --summary MS2131S
+
+      - name: Boot MS2131S in the simulator
+        if: matrix.role == 'release'
+        run: make BOARD=ms2131s test-boot
+
       # Downloads on the run's summary page, kept only when every step above passed.
       - name: Collect the firmware
         if: matrix.role == 'release'
@@ -80,7 +102,9 @@ jobs:
           mkdir dist
           cp build/open_ms2130.bin dist/open_ms2130.bin
           cp build-ms2131/open_ms2130.bin dist/open_ms2131.bin
-          cd dist && sha256sum open_ms2130.bin open_ms2131.bin | tee SHA256SUMS
+          cp build-ms2130s/open_ms2130.bin dist/open_ms2130s.bin
+          cp build-ms2131s/open_ms2130.bin dist/open_ms2131s.bin
+          cd dist && sha256sum *.bin | tee SHA256SUMS
 
       - name: Upload the firmware
         if: matrix.role == 'release'
@@ -96,6 +120,15 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: build/open-ms2130-ctl.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload the Windows flash tool
+        if: matrix.role == 'compatibility'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: build/open-ms2130-flash.exe
           archive: false
           if-no-files-found: error
           retention-days: 30

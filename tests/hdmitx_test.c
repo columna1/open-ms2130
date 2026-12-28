@@ -4,22 +4,12 @@
  *   make BOARD=ms2131 test
  *   build-ms2131/hdmitx_test monitor.edid [source.edid]   show what a real EDID turns into
  */
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <stdint.h>
+#include "test_common.h"
 
 static uint8_t regs[0x10000];
 static uint8_t *simreg(unsigned addr);
 #define XREG(addr) (*simreg(addr)) /* lets the simulated hardware react before every access */
-#define MS2130_REGS_H              /* SFR declarations only SDCC understands */
-#define HDMI_CS_RGB       0u
-#define HDMI_CS_YCBCR422  1u
-#define HDMI_CS_YCBCR444  2u
-#define HDMI_CS_YCBCR420  3u
-#define HDMI_PDEC_AVI_HB  0xE3A0u
-#define HDMI_PDEC_AVI_PB  0xE3A4u
-/* hw.c's PLL registers (pll_start() isn't tested here) */
+#include "../src/ms2130_regs.h"
 #define REG_PLL_GATE XREG(0xF00E)
 #define REG_PLL_PWR0 XREG(0xF026)
 #define REG_PLL_PWR1 XREG(0xF027)
@@ -44,6 +34,8 @@ uint16_t settings_crc16(uint16_t crc, const uint8_t *p, uint8_t n) {
 /* --- stand-ins for hdmirx.c --- */
 static uint8_t locked, cs_now, bpc_now = 8;
 static uint16_t clk_now;
+static void sim_write32(unsigned addr, uint32_t v);
+void dwc_hdmi_write32(uint16_t addr, uint32_t v) { sim_write32(addr, v); }
 uint8_t hdmirx_is_locked(void) { return locked; }
 uint8_t hdmirx_get_colorspace(void) { return cs_now; }
 uint8_t hdmirx_get_bpc(void) { return bpc_now; }
@@ -59,8 +51,8 @@ static uint8_t monitor[256];
 static int nack, dead, flip, bursts;   /* bursts left to fail with NACK / no answer / a wrong bit */
 
 static void hardware(void) {
-    if (last_addr == RX_PKT_CLR + 3)          /* write 1 to clear, the last byte writes the word */
-        for (int k = 0; k < 4; k++) regs[RX_PKT_STS + k] &= (uint8_t)~regs[RX_PKT_CLR + k];
+    if (last_addr == HDMI_PDEC_ICLR + 3)          /* write 1 to clear, the last byte writes the word */
+        for (int k = 0; k < 4; k++) regs[HDMI_PDEC_ISTS + k] &= (uint8_t)~regs[HDMI_PDEC_ICLR + k];
     if (last_addr == TX_PACKET_DATA && fifo_n < 64) fifo[fifo_n++] = regs[TX_PACKET_DATA];
     if (last_addr == TX_PACKET) fifo_n = 0;
     if (last_addr == TX_PACKET_DATA && fifo_n == regs[TX_PACKET + 2] + 1) {
@@ -89,6 +81,7 @@ static void hardware(void) {
 }
 
 static uint8_t *simreg(unsigned addr) { hardware(); last_addr = addr; return &regs[addr]; }
+static void sim_write32(unsigned addr, uint32_t v) { for (unsigned i = 0; i < 4; i++) XREG(addr + i) = (uint8_t)(v >> (8 * i)); }
 
 static void run(int ticks) {
     while (ticks--) {
@@ -113,7 +106,6 @@ static void reset(void) {
     plug(0);
 }
 
-#define CHECK(c) do { if (!(c)) { printf("FAILED %s:%d: %s\n", __func__, __LINE__, #c); exit(1); } } while (0)
 
 static void fix_sums(uint8_t *e) {
     for (int b = 0; b < 256; b += 128) {
@@ -293,6 +285,33 @@ static void check_running(const char *name, uint16_t p06, uint16_t p10, uint16_t
     if (phy[0x06] != p06 || phy[0x10] != p10 || phy[0x15] != p15) { printf("%s: PHY %04x %04x %04x\n", name, phy[0x06], phy[0x10], phy[0x15]); CHECK(0); }
 }
 
+/* blank on HDMI OUT: fill colour + enable + picture mute together; kept across a restart; off = picture back */
+static void test_blank(void) {
+    reset(); make_monitor(); plug(1); locked = 1; source(RAW(148500), AVI_1440P60); run(4);
+    CHECK(hdmitx_dbg_out == OUT_ON && !(regs[0xFB07] & 0x06) && !(regs[0xFB13] & 0x01) && tx_blank == 0);
+    hdmitx_set_blank(3, 0);                                                  /* red, audio stays */
+    CHECK(regs[0xFB10] == 0xFF && regs[0xFB11] == 0x00 && regs[0xFB12] == 0x00 && (regs[0xFB13] & 0x01) && (regs[0xFB07] & 0x06) == 0x02);
+    uint8_t starts = hdmitx_dbg_starts;
+    source(RAW(241500), AVI_1440P60); run(4);                                /* new mode: the output restarts */
+    CHECK(hdmitx_dbg_out == OUT_ON && hdmitx_dbg_starts == starts + 1 && (regs[0xFB13] & 0x01) && (regs[0xFB07] & 0x06) == 0x02);
+    hdmitx_set_blank(3, 1); CHECK((regs[0xFB07] & 0x06) == 0x06);            /* and no audio */
+    source(RAW(148500), AVI_1440P60); run(4);
+    CHECK(hdmitx_dbg_out == OUT_ON && hdmitx_dbg_starts == starts + 2 && (regs[0xFB13] & 0x01) && (regs[0xFB07] & 0x06) == 0x06);
+    hdmitx_set_blank(5, 0); CHECK((regs[0xFB07] & 0x06) == 0x02 && regs[0xFB10] == 0x00 && regs[0xFB12] == 0xFF); /* audio back, blue */
+    hdmitx_set_blank(0, 1);                                                  /* off: the mute flag means nothing */
+    CHECK(!(regs[0xFB13] & 0x01) && !(regs[0xFB07] & 0x06) && tx_blank == 0);
+    locked = 0; run(3); CHECK(hdmitx_dbg_out == OUT_OFF);
+    uint8_t muted = regs[0xFB07];
+    hdmitx_set_blank(1, 1); CHECK(regs[0xFB07] == muted && (regs[0xFB13] & 0x01));        /* off output: mutes left alone */
+    hdmitx_set_blank(0, 0); CHECK(regs[0xFB07] == muted && !(regs[0xFB13] & 0x01));
+    hdmitx_set_blank(2, 0); locked = 1; source(RAW(148500), AVI_1440P60); run(1);         /* set while off... */
+    CHECK(hdmitx_dbg_out != OUT_ON); hdmitx_set_blank(2, 1); CHECK(regs[0xFB07] == muted); /* ...or powering up: not yet */
+    run(3);                                                                               /* there from the first frame */
+    CHECK(hdmitx_dbg_out == OUT_ON && (regs[0xFB13] & 0x01) && (regs[0xFB07] & 0x06) == 0x06 && regs[0xFB10] == 0xFF && regs[0xFB12] == 0xFF);
+    hdmitx_set_blank(9, 0); CHECK(tx_blank == 1); hdmitx_set_blank(0, 0);
+    CHECK(!(regs[0xFB07] & 0x06));
+}
+
 static int is_off(void) { return hdmitx_dbg_out == OUT_OFF && !(regs[0xFD00] & 5) && !(regs[0xFD01] & 3) && (regs[0xFD04] & 7) == 5 && !(regs[0xFB0E] & 0x60); }
 
 static void test_output(void) {
@@ -336,7 +355,9 @@ static void test_output_changes(void) {
     CHECK(!(regs[0xFB03] & 1) && (regs[0xFB0E] & 0x60) == 0x60);
     locked = 0; run(1); CHECK(is_off()); locked = 1; run(3); CHECK(hdmitx_dbg_out == OUT_ON);
     plug(0); run(5); CHECK(is_off());
-    phy_dead = 1; plug(1); run(8);                                          /* PHY never answers: no hang */
+    memset(phy, 0, sizeof phy);
+    phy_dead = 1; plug(1); run(8);                                          /* PHY never answers: no hang ... */
+    CHECK(!phy[0x06] && hdmitx_has_monitor());                              /* ... and nothing got into it */
 }
 
 /* 1 = the CTA data blocks of e contain the bytes b */
@@ -428,12 +449,12 @@ static void drm_source(const char *pb) {
     b[0] = (uint8_t)-s;
     regs[RX_DRM_HB] = 1; regs[RX_DRM_HB + 1] = 26;
     memcpy(&regs[RX_DRM_PB], b, 27);
-    regs[RX_PKT_STS + 3] |= 0x40;
+    regs[HDMI_PDEC_ISTS + 3] |= 0x40;
 }
 /* PQ, BT.2020 primaries, D65, 1000 / 0.005 nits, MaxCLL 1000, MaxFALL 400 */
 #define DRM_PQ "02 00 c2 33 c4 86 4c 1d b8 0b d0 84 80 3e 13 3d 42 40 e8 03 32 00 e8 03 90 01"
 
-static void run_hdr(int ticks) { while (ticks--) { regs[RX_PKT_STS + 3] |= 0x40; run(1); } } /* the source keeps sending */
+static void run_hdr(int ticks) { while (ticks--) { regs[HDMI_PDEC_ISTS + 3] |= 0x40; run(1); } } /* the source keeps sending */
 static int drm_out(void) { return (regs[0xFB0E] & 0x04) != 0; }
 static int drm_is_rx(void) { return packet[2][0] == 1 && packet[2][1] == 0x87 && packet[2][2] == 26 && !memcmp(&packet[2][3], &regs[RX_DRM_PB], 27); }
 
@@ -444,17 +465,17 @@ static void test_drm(void) {
     CHECK(hdmitx_dbg_out == OUT_ON && !drm_out() && drm_sends == 0);      /* SDR source */
     drm_source(DRM_PQ); run(1);
     CHECK(drm_out() && drm_is_rx() && drm_sends == 1 && (regs[0xFB0E] & 0x60) == 0x60);
-    CHECK(!(regs[RX_PKT_STS + 3] & 0x40));                                 /* "received" cleared */
-    for (int i = 0; i < 20; i++) { regs[RX_PKT_STS + 3] |= 0x40; run(1); CHECK(drm_out()); }
+    CHECK(!(regs[HDMI_PDEC_ISTS + 3] & 0x40));                                 /* "received" cleared */
+    for (int i = 0; i < 20; i++) { regs[HDMI_PDEC_ISTS + 3] |= 0x40; run(1); CHECK(drm_out()); }
     CHECK(drm_sends == 1);                                                 /* the same one: sent once */
-    regs[RX_DRM_PB + 5] ^= 0x10; regs[RX_PKT_STS + 3] |= 0x40; run(1);     /* bad checksum: keep the last */
+    regs[RX_DRM_PB + 5] ^= 0x10; regs[HDMI_PDEC_ISTS + 3] |= 0x40; run(1);     /* bad checksum: keep the last */
     CHECK(drm_out() && drm_sends == 1 && packet[2][3 + 5] != regs[RX_DRM_PB + 5]);
     drm_source("03 00"); run(1); CHECK(drm_out() && drm_is_rx() && drm_sends == 2); /* HLG */
     run(5); CHECK(drm_out());                                              /* the source stopped... */
     run(1); CHECK(!drm_out());                                             /* ...~0.6 s later it's off */
     run(10); CHECK(!drm_out() && drm_sends == 2);                          /* the stale copy stays unsent */
     drm_source(DRM_PQ); run(1); CHECK(drm_out() && drm_sends == 3);
-    regs[RX_DRM_HB + 1] = 13; regs[RX_PKT_STS + 3] |= 0x40; run(1);        /* wrong length: keep the last */
+    regs[RX_DRM_HB + 1] = 13; regs[HDMI_PDEC_ISTS + 3] |= 0x40; run(1);        /* wrong length: keep the last */
     CHECK(drm_out() && drm_sends == 3);
     source(RAW(148500), "00", "00"); run(1); drm_source(DRM_PQ); run(3);   /* DVI output: no InfoFrames */
     CHECK(hdmitx_dbg_out == OUT_ON && (regs[0xFB03] & 1) && !drm_out());
@@ -475,13 +496,13 @@ static void test_drm_mode_change(void) {
     reset(); make_monitor(); plug(1); source(RAW(248875), AVI_1440P60); run(8);
     drm_source(DRM_PQ); run_hdr(3); CHECK(hdmitx_dbg_out == OUT_ON && drm_out() && drm_sends == 1);
     sends = hdmitx_dbg_starts;
-    regs[RX_PKT_STS + 3] |= 0x40;                                          /* its last one, then 1080p60 in SDR */
+    regs[HDMI_PDEC_ISTS + 3] |= 0x40;                                          /* its last one, then 1080p60 in SDR */
     source(RAW(148500), "02 0d 10", "12 08 88 00 10 00 00 00 00 00 00 00 00");
     for (int i = 0; i < 12; i++) { run(1); CHECK(!drm_out() && drm_sends == 1); }
-    CHECK(hdmitx_dbg_out == OUT_ON && hdmitx_dbg_starts == sends + 1 && !(regs[RX_PKT_STS + 3] & 0x40));
+    CHECK(hdmitx_dbg_out == OUT_ON && hdmitx_dbg_starts == sends + 1 && !(regs[HDMI_PDEC_ISTS + 3] & 0x40));
     run_hdr(1); CHECK(drm_out() && drm_sends == 2);                        /* HDR again: sent at once */
     /* the same when only the input drops out for a moment */
-    regs[RX_PKT_STS + 3] |= 0x40; locked = 0; run(1); locked = 1;
+    regs[HDMI_PDEC_ISTS + 3] |= 0x40; locked = 0; run(1); locked = 1;
     for (int i = 0; i < 12; i++) { run(1); CHECK(!drm_out() && drm_sends == 2); }
 }
 
@@ -509,7 +530,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     test_forward(); test_bad_links(); test_replug(); test_simple_monitors(); test_audio_block(); test_random(); test_output();
-    test_output_changes();
+    test_output_changes(); test_blank();
     test_hdr_edid(); test_hdr_off_sticks(); test_drm(); test_drm_mode_change();
     printf("hdmitx: all tests passed\n");
     return 0;

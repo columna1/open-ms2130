@@ -1,18 +1,20 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * open-ms2130-ctl - live signal telemetry for open-ms2130 capture sticks.
+ * open-ms2130-ctl - live signal telemetry for open-ms213x capture sticks.
  *
- * Talks to the HID vendor interface (IF 4) with the open-ms2130 0xA1 status op, so it
+ * Talks to the HID vendor interface (IF 4) with the open-ms213x 0xA1 status op, so it
  * works while UVC video / UAC audio are streaming. Build: `make ctl`.
  *
  *   open-ms2130-ctl [-s SERIAL | -i INDEX] [status|watch [ms]|json|list|flash|version|
- *                   latency [low|tearfree] [--save]|pillarbox [on|off] [--save]|settings [reset]|
+ *                   latency [low|tearfree|extreme] [--save]|pillarbox [on|off|native] [--save]|settings [reset]|
  *                   usb2 [on|off]|hpd [always|on-stream] [--save]|fit [on|off] [--save]|
  *                   first-copy [on|off] [--save]|fast-sdram [on|off] [--save]|
+ *                   fast-usb [on|off] [--save]|
  *                   hdr [on|off] [--save]|
- *                   jack-level [DB|mute] [--save]|
+ *                   blank [off|on|COLOUR] [--out|--capture] [--mute]|pattern [off|NAME]|
+ *                   jack-level [DB|mute] [--save]|line-in [on|off] [--save]|
  *                   edid [info|get [FILE]|set PRESET|FILE [--save]|default [--save]|presets|
- *                   export PRESET FILE]|flashread ADDR LEN|backup FILE]
+ *                   export PRESET FILE]|flashread ADDR LEN|restart [--reload]|backup FILE]
  *
  * Linux/macOS: libusb (claims IF 4). Windows: the Windows HID driver through hid.dll, so no
  * libusb and no driver change; build with `make ctl-win` (mingw-w64 or zig) or `make ctl` in MSYS2.
@@ -31,35 +33,80 @@
 #include <wctype.h>
 #else
 #include <libusb.h>
+#ifdef __linux__
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "host_common.h"
 
-#define VID 0x345f
-#define PID 0x2130
-#define PID_MS2131 0x2131  /* make BOARD=ms2131; the stock MS2131 firmware uses this ID too */
 #define HID_IF 4
 #define HID_GET_REPORT 0x01
 #define HID_SET_REPORT 0x09
 #define CTRL_TIMEOUT_MS 300
-#define OP_STATUS 0xA1
+#define FLASH_ADDR_END 0x1000000uL /* the 0xF7 op has a 24-bit address */
+#define FLASHREAD_MAX 0x100000uL   /* most for one flashread: 1 MB */
 #define OP_CONFIG 0xA2
 #define OP_EDID 0xA3
-#define CFG_LOW_LATENCY 0x01
+#define OP_DBG_SPI 0xDA
+#define SAVE_TIMEOUT_MS 3000     /* a saved setting or EDID can erase a flash sector */
+#define CFG_LOW_LATENCY 0x01   /* 0 = tearfree, 1 = low, protocol >= 20: 2 = extreme */
 #define CFG_PILLARBOX 0x02
 #define CFG_FORCE_USB2 0x03 /* live = this boot's link mode (read-only); saved = next boot */
 #define CFG_HPD_ON_STREAM 0x04 /* protocol >= 10: 1 = HPD high only while a UVC/UAC stream is open */
 #define CFG_FIT 0x05           /* protocol >= 11: 1 = fit over-budget inputs, 0 = OUT OF RANGE */
 #define CFG_FAST_SDRAM 0x09    /* protocol >= 16: 1 = 282 MHz SDRAM clock at 2560x1440 (low latency) */
-#define CFG_FIRST_COPY 0x06    /* protocol >= 15: 1 = first-copy search at 2560x1440 (low latency) */
-#define CFG_HDR 0x07           /* MS2131: 1 = pass the monitor's HDR support on to the source */
-#define CFG_OUT_LEVEL 0x08     /* MS2131 with a codec: output jack level, 0x7F = +6 dB, 1 dB steps */
+#define CFG_FAST_USB 0x0C      /* protocol >= 20: 1 = 320 MHz USB bus clock at 2560x1440 YUY2 (low latency) */
+#define CFG_FIRST_COPY 0x06    /* protocol >= 15: 1 = first-copy search (low latency) */
+#define CFG_HDR 0x07           /* MS2131, MS2131S: 1 = pass the monitor's HDR support on to the source */
+#define CFG_OUT_LEVEL 0x08     /* MS2131, MS2131S with a codec: output jack level, 0x7F = +6 dB, 1 dB steps */
+#define CFG_LINE_IN 0x0D       /* MS2131S with a codec: 1 = line-in jack mixed into the USB audio */
+#define CFG_PATTERN 0x0A       /* live only: 0 = off, else pattern code + 1 */
+#define CFG_BLANK 0x0B         /* live only: colour | BLANK_OUT | BLANK_CAPTURE | BLANK_MUTE, see blank_cmd */
+#define BLANK_COLOUR 0x07      /* 0 = off, 1 black, 2 white, 3 red, 4 green, 5 blue */
+#define BLANK_OUT 0x10         /* HDMI OUT */
+#define BLANK_CAPTURE 0x20     /* USB capture; neither scope bit set = both */
+#define BLANK_MUTE 0x40        /* the audio of the blanked side(s) too */
+#define BLANK_HAS_OUT 0x80     /* read back only: the chip has an HDMI OUT */
 #define CFG_SAVED 0x80       /* key | 0x80 = saved boot default (protocol >= 5) */
 #define CFG_RESET_SAVED 0xFE
 #define SAVED_UNSET 0xFF
+
+static const char *const sdram_mhz[8] = { "180", "210", "282", "?", "273", "?", "?", "?" };   /* ?: PLL2 not locked */
+static const char *const usb_mhz[4] = { "250", "320", "309", "?" };
+
+/* status_t.flags */
+#define ST_LOCKED     0x01
+#define ST_5V         0x02
+#define ST_CLOCK      0x04
+#define ST_STREAMING  0x08
+#define ST_SCREEN     0x10     /* the NO SIGNAL or OUT OF RANGE screen is on */
+#define ST_SUPERSPEED 0x20
+#define ST_AUDIO      0x40
+#define ST_ASPECT     0x80
+/* .build_flags, with BUILD_RELOAD */
+#define BUILD_DIRTY   0x01
+#define BUILD_GIT     0x02     /* the git ID is valid */
+/* .edid_flags: bits 1:0 = live source */
+#define EDID_SAVED     0x04
+#define EDID_PULSE     0x08
+#define EDID_ON_STREAM 0x10    /* HPD policy */
+#define EDID_HPD_HIGH  0x20
+/* .fit_flags */
+#define FIT_ON        0x01
+#define FIT_OOR       0x02     /* the screen says OUT OF RANGE */
+#define FIT_NO_FRAMES 0x04
+/* .sdram_clock: bits 2:0 = clock */
+#define SDRAM_TESTED  0x40     /* for 282 MHz at boot */
+#define SDRAM_PASSED  0x80
+/* .aud_health */
+#define AUD_WEDGED    0x01
+#define AUD_BAD_RATE  0x02
 
 typedef struct {
     uint8_t flags;
@@ -73,23 +120,26 @@ typedef struct {
     uint8_t audio_mute, audio_alt;
     uint8_t fmt_idx, frame_idx;
     uint32_t interval_100ns;
-    uint8_t proto, pages, uid_valid;
+    uint8_t proto, uid_valid;
     uint8_t uid[16];
     int uid_len; /* 8 before protocol 3, then 16 */
     /* protocol >= 2 */
     uint32_t jpeg_last, jpeg_avg, jpeg_peak;
-    uint8_t sdram_clock;      /* protocol >= 16: b1..0 = 180/210/282 MHz/unknown, b6 = tested for 282 at boot, b7 = passed */
+    uint8_t sdram_clock;      /* protocol >= 16: b2..0 = 180/210/282 MHz/unknown/273 (>= 21), b6 = tested for 282 at boot, b7 = passed */
+    uint8_t usb_fast;         /* protocol >= 20: USB bus clock now: 0 = 250 MHz, 1 = 320, 2 = 309 (>= 21) */
     uint8_t pclk_div, hw_live;
     uint16_t htot, vtot;
     /* protocol >= 4 */
-    uint8_t low_latency, build_flags; /* build_flags: b0 git dirty, b1 git ID valid */
+    uint8_t extreme;          /* protocol >= 20: the latency setting is extreme (low_latency is 1 as well) */
+    uint8_t low_latency, build_flags;
     /* protocol >= 6: b0..1 live EDID source, b2 saved EDID present, b3 HPD pulse active;
      * protocol >= 10: b4 HPD policy on-stream, b5 HPD high now */
     uint8_t edid_flags;
     uint32_t git_hash;
     uint16_t git_count;
     /* protocol >= 8: UAC volume (1/256 dB), 0xF0A3 gain, health (b0 RX FIFO wedged,
-     * b1 rate > 48 kHz unsupported), FIFO wedge recoveries, raw 0xE27C */
+     * b1 rate > 48 kHz unsupported; protocol >= 18: 88.2 / 96 kHz are resampled and b1 is
+     * set above 96 kHz only), FIFO wedge recoveries, raw 0xE27C */
     int16_t volume;
     uint8_t aud_gain, aud_health, aud_recovers, aud_fifo_sts;
     uint16_t link_err[3];   /* TMDS errors per channel since the last DMI reset; 0x7FFF = or more, 0xFFFF = no count */
@@ -98,9 +148,27 @@ typedef struct {
      * stored SDRAM width, unfitted SDRAM load (Mpx/s), raw input size and htot */
     uint8_t in_state, fit_flags;
     uint16_t mem_w, sdram_load, raw_w, raw_h, in_htot;
+    /* protocol >= 22: the picture in the UVC frame (MS2130/MS2131): size, b0 at (0, 0) / b1 1:1, layout setting */
+    uint16_t disp_w, disp_h;
+    uint8_t layout_flags, layout;
 } status_t;
 
 static const char *edid_src_name(uint8_t src);
+
+/* What the firmware reports for a flash without a unique ID: the one serial that several sticks can share */
+#define SERIAL_FALLBACK "00000001"
+static char dev_serial[64]; /* iSerial of the opened stick: how `restart --reload` knows it again */
+static uint16_t dev_pid;    /* its product ID: which board to name when it comes back as the ROM loader */
+
+/* Is this one of our boards? */
+static int is_board(uint16_t v, uint16_t p) {
+    return v == VID && (p == PID_MS2130 || p == PID_MS2131 || is_s_pid(p));
+}
+
+static void tell_none_found(int seen) {
+    fprintf(stderr, "No matching open-ms213x device (%04x:%04x, %04x, %04x or %04x), found %d\n", VID, PID_MS2130,
+            PID_MS2131, PID_MS2130S, PID_MS2131S, seen);
+}
 
 static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static uint32_t le24(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16); }
@@ -112,7 +180,8 @@ static uint32_t le32(const uint8_t *p) {
  * Transport. Every function returns < 0 on a transport error (libusb error code, or minus the
  * Win32 error code), so the callers and hid_strerror() don't care which one is built:
  *   hid_init / hid_exit     library setup (no-op on Windows)
- *   open_device             find and open a stick (see below), hid_close undoes it
+ *   open_device             find and open a stick (see below), hid_close undoes it; -2 when
+ *                           several are connected and none was chosen, with nothing opened
  *   hid_xfer                one SET_REPORT + GET_REPORT feature pair (8 data bytes each)
  *   hid_claim / hid_release hold IF 4 only while talking, so `watch` leaves gaps for llmon
  *                           (Windows: a per-device mutex shared by cooperating clients)
@@ -120,10 +189,6 @@ static uint32_t le32(const uint8_t *p) {
  */
 #ifdef _WIN32
 
-#ifndef IOCTL_HID_GET_FEATURE /* hidclass.h, not always installed with the user-mode headers */
-#define IOCTL_HID_GET_FEATURE CTL_CODE(FILE_DEVICE_KEYBOARD, 100, METHOD_OUT_DIRECT, FILE_ANY_ACCESS)
-#define IOCTL_HID_SET_FEATURE CTL_CODE(FILE_DEVICE_KEYBOARD, 100, METHOD_IN_DIRECT, FILE_ANY_ACCESS)
-#endif
 #ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
 #define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
 #endif
@@ -144,25 +209,9 @@ static DWORD report_len = 9; /* report ID + 8 data bytes; HidP_GetCaps confirms 
 static int hid_init(void) { return 0; }
 static void hid_exit(void) {}
 
-/* One lock per HID interface in this Windows session. Hash the path so names stay
-   short even when the serial is unavailable. See docs/DEVELOPMENT.md. */
-static HANDLE open_mutex(const wchar_t *path) {
-    uint64_t hash = UINT64_C(14695981039346656037);
-    char name[64];
-    for (; *path; ++path) {
-        wchar_t c = *path;
-        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
-        hash = (hash ^ c) * UINT64_C(1099511628211);
-    }
-    snprintf(name, sizeof(name), "Local\\open-ms2130-hid-%016llx", (unsigned long long)hash);
-    return CreateMutexA(NULL, FALSE, name);
-}
-
 static int hid_claim(void) {
-    DWORD result = WaitForSingleObject(device_mutex, 3000);
-    if (result == WAIT_TIMEOUT) return HID_ERR_BUSY;
-    if (result == WAIT_FAILED) return -(int)GetLastError();
-    /* WAIT_ABANDONED also grants ownership, e.g. after Ctrl+C in watch. */
+    int r = lock_device(device_mutex, HID_ERR_BUSY);
+    if (r < 0) return r;
     claimed = 1;
     return 0;
 }
@@ -178,10 +227,8 @@ static int hid_gone(int r) {
     return -r == ERROR_DEVICE_NOT_CONNECTED || -r == ERROR_GEN_FAILURE || -r == ERROR_BAD_COMMAND
         || -r == ERROR_NOT_READY || -r == ERROR_INVALID_HANDLE || -r == ERROR_FILE_NOT_FOUND;
 }
-static void sleep_ms(long ms) { Sleep((DWORD)ms); }
 
 static const char *hid_strerror(int r) {
-    static char msg[256];
     if (r == HID_ERR_BUSY)
         return "device busy, another program may be using the HID interface. Try again";
     if (r == HID_ERR_ZERO_REPLY)
@@ -192,54 +239,29 @@ static const char *hid_strerror(int r) {
     if (-r == ERROR_SHARING_VIOLATION)
         return "another program has the stick's HID interface open (llmon's settings window, ms2130_reg?): "
                "close it and try again";
-    DWORD n = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, (DWORD)-r,
-                             0, msg, sizeof(msg), NULL);
-    while (n && (msg[n - 1] == '\n' || msg[n - 1] == '\r' || msg[n - 1] == '.')) msg[--n] = 0;
-    if (!n) snprintf(msg, sizeof(msg), "Windows error %d", -r);
-    return msg;
-}
-
-/* One feature report ioctl with a timeout: the handle is overlapped, so a stick that stops
-   answering can't hang the CLI (HidD_SetFeature/GetFeature would block without limit). */
-static int win_ioctl(DWORD code, uint8_t *buf, DWORD len, unsigned timeout_ms) {
-    OVERLAPPED ov;
-    DWORD got = 0, err = 0;
-    memset(&ov, 0, sizeof(ov));
-    if (!(ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL))) return -(int)GetLastError();
-    BOOL ok = code == IOCTL_HID_SET_FEATURE ? DeviceIoControl(devh, code, buf, len, NULL, 0, &got, &ov)
-                                            : DeviceIoControl(devh, code, buf, len, buf, len, &got, &ov);
-    if (!ok && (err = GetLastError()) == ERROR_IO_PENDING) {
-        if (WaitForSingleObject(ov.hEvent, timeout_ms) != WAIT_OBJECT_0) {
-            CancelIoEx(devh, &ov);
-            GetOverlappedResult(devh, &ov, &got, TRUE); /* buf is ours again only after this */
-            err = ERROR_TIMEOUT;
-        } else {
-            err = GetOverlappedResult(devh, &ov, &got, FALSE) ? 0 : GetLastError();
-        }
-    }
-    CloseHandle(ov.hEvent);
-    return err ? -(int)err : 0;
+    return windows_error(r);
 }
 
 /* Whether resp is the reply to cmd, for the requests whose reply echoes them: A1/A2 op and
-   page/key, A3 op and sub (and the offset for 01/02/04), DA op. Other replies can't be told
+   page/key, A3 op and sub (and the offset for 01/02/04), A4 op and go, DA op. Other replies can't be told
    apart from another program's, so they always count as ours. */
 static int reply_matches(const uint8_t cmd[8], const uint8_t resp[8]) {
     switch (cmd[0]) {
-    case OP_STATUS: case OP_CONFIG: return resp[0] == cmd[0] && resp[1] == cmd[1];
+    case OP_STATUS: case OP_CONFIG: case OP_RELOAD: return resp[0] == cmd[0] && resp[1] == cmd[1];
     case OP_EDID:
         return resp[0] == cmd[0] && resp[1] == cmd[1]
             && (cmd[1] == 0x00 || cmd[1] == 0x03 || resp[2] == cmd[2]);
-    case 0xDA: return resp[0] == cmd[0];
+    case OP_DBG_SPI: return resp[0] == cmd[0];
     default: return 1;
     }
 }
 
-/* Requests that change nothing when run twice: reads, and EDID staging (RAM, at a fixed offset).
+/* Requests that change nothing when run twice: reads, EDID staging (RAM, at a fixed offset), and
+   a reload, which only starts once its own answer has been read.
    Setting writes (A2 with set = 1) and EDID apply (A3 03) can erase and program flash. */
 static int safe_to_resend(const uint8_t cmd[8]) {
     switch (cmd[0]) {
-    case OP_STATUS: case 0xDA: return 1;
+    case OP_STATUS: case OP_RELOAD: case OP_DBG_SPI: return 1;
     case OP_CONFIG: return cmd[2] == 0;
     case OP_EDID: return cmd[1] != 0x03;
     default: return 0;
@@ -252,23 +274,23 @@ static int hid_pair(const uint8_t cmd[8], uint8_t resp[8], unsigned timeout_ms) 
     memset(buf, 0, sizeof(buf));
     buf[0] = HID_REPORT_ID;
     memcpy(buf + 1, cmd, 8);
-    if ((r = win_ioctl(IOCTL_HID_SET_FEATURE, buf, report_len, timeout_ms)) < 0) return r;
+    if ((r = feature_ioctl(devh, 0, buf, report_len, timeout_ms)) < 0) return r;
     memset(buf, 0, sizeof(buf));
     buf[0] = HID_REPORT_ID;
-    if ((r = win_ioctl(IOCTL_HID_GET_FEATURE, buf, report_len, timeout_ms)) < 0) return r;
+    if ((r = feature_ioctl(devh, 1, buf, report_len, timeout_ms)) < 0) return r;
     memcpy(resp, buf + 1, 8);
     return 0;
 }
 
-/* Other programs may ignore the mutex. Retry reads and EDID staging with
-   jitter to avoid another client's burst of status requests. Old firmware
-   returns all zeros. A foreign reply is evidence of contention instead. */
 static void retry_pause(void) {
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     Sleep(5 + ((now.LowPart ^ GetCurrentProcessId()) % 16));
 }
 
+/* Other programs may ignore the mutex. Retry reads and EDID staging with
+   jitter to avoid another client's burst of status requests. Old firmware
+   returns all zeros. A foreign reply is evidence of contention instead. */
 static int hid_xfer(const uint8_t cmd[8], uint8_t resp[8], unsigned timeout_ms) {
     static const uint8_t empty[8] = {0};
     int r, foreign = 0;
@@ -297,107 +319,120 @@ static int hid_xfer(const uint8_t cmd[8], uint8_t resp[8], unsigned timeout_ms) 
     return 0;
 }
 
-static void utf8_of(const wchar_t *w, char *out, int n) {
-    if (!WideCharToMultiByte(CP_UTF8, 0, w, -1, out, n, NULL, NULL)) out[0] = 0;
-}
-
-/* Composite device: IF 4's HID collection has "&MI_04" in its device path. */
-static int is_if4(const wchar_t *path) {
-    wchar_t low[512];
-    size_t i;
-    for (i = 0; path[i] && i + 1 < sizeof(low) / sizeof(low[0]); i++) low[i] = (wchar_t)towlower(path[i]);
-    low[i] = 0;
-    return wcsstr(low, L"&mi_04") != NULL;
-}
-
-/* Open the stick whose iSerial matches `serial` (if given), else the index-th stick. exclusive:
-   no other program may open the interface meanwhile (fails if one has it open already). */
-static int open_device(const char *serial, int index, int list_only, int exclusive) {
-    GUID guid;
-    HidD_GetHidGuid(&guid);
-    HDEVINFO set = SetupDiGetClassDevsW(&guid, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
-    if (set == INVALID_HANDLE_VALUE) {
-        fprintf(stderr, "Cannot list HID devices: %s\n", hid_strerror(-(int)GetLastError()));
+/* Open the HID interface at `path` (of the stick with serial `sn`) and take its mutex. */
+static int open_path(const wchar_t *path, const char *sn, int exclusive) {
+    devh = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, exclusive ? 0 : FILE_SHARE_READ | FILE_SHARE_WRITE,
+                       NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+    if (devh == INVALID_HANDLE_VALUE) {
+        fprintf(stderr, "Stick %s: cannot open its HID interface: %s\n", sn, hid_strerror(last_error()));
         return -1;
     }
-    SP_DEVICE_INTERFACE_DATA ifd;
-    ifd.cbSize = sizeof(ifd);
-    int seen = 0, ret = -1, failed = 0;
-    for (DWORD i = 0; ret != 0 && !failed && SetupDiEnumDeviceInterfaces(set, NULL, &guid, i, &ifd); i++) {
-        DWORD need = 0;
-        SetupDiGetDeviceInterfaceDetailW(set, &ifd, NULL, 0, &need, NULL);
-        if (!need) continue;
-        SP_DEVICE_INTERFACE_DETAIL_DATA_W *d = malloc(need);
-        if (!d) break;
-        d->cbSize = sizeof(*d);
-        if (!SetupDiGetDeviceInterfaceDetailW(set, &ifd, d, need, NULL, NULL) || !is_if4(d->DevicePath)) {
+    PHIDP_PREPARSED_DATA pp;
+    HIDP_CAPS caps;
+    if (HidD_GetPreparsedData(devh, &pp)) {
+        if (HidP_GetCaps(pp, &caps) == HIDP_STATUS_SUCCESS && caps.FeatureReportByteLength >= 9
+            && caps.FeatureReportByteLength <= HID_REPORT_MAX)
+            report_len = caps.FeatureReportByteLength;
+        HidD_FreePreparsedData(pp);
+    }
+    snprintf(dev_serial, sizeof(dev_serial), "%s", sn);
+    device_mutex = open_mutex(path);
+    int r = device_mutex ? hid_claim() : last_error();
+    if (r < 0) {
+        fprintf(stderr, "Stick %s: %s\n", sn, hid_strerror(r));
+        if (device_mutex) CloseHandle(device_mutex);
+        device_mutex = NULL;
+        CloseHandle(devh);
+        devh = INVALID_HANDLE_VALUE;
+        return -1;
+    }
+    return 0;
+}
+
+/* Open the stick whose iSerial matches `serial` (if given), else the index-th stick; index < 0:
+   the only stick, and none (-2) when several are connected. A serial that several sticks have
+   (the fallback serial of flash chips without a UID) opens none either (-3), and nor does that serial
+   while another stick cannot be read: it could be a second one (-4). All from one listing,
+   and a listing that fails opens nothing. exclusive: no other program may open the interface meanwhile (fails
+   if one has it open already). list_only: print the sticks instead. */
+static int open_device(const char *serial, int index, int list_only, int exclusive) {
+    GUID guid;
+    HDEVINFO set = list_hid(&guid);
+    if (set == INVALID_HANDLE_VALUE) {
+        fprintf(stderr, "Cannot list HID devices: %s\n", hid_strerror(last_error()));
+        return -1;
+    }
+    SP_DEVICE_INTERFACE_DETAIL_DATA_W *d, *pick = NULL;
+    char pick_sn[64] = "";
+    int seen = 0, ret = -1, err = 0, twins = 0, unread = 0, only = !serial && index < 0 && !list_only;
+    for (DWORD i = 0; !pick || only || serial; i++) {
+        if ((err = next_hid(set, &guid, i, &d)) != 1) break;
+        err = 0;
+        if (!is_if4(d->DevicePath)) {
             free(d);
             continue;
         }
-        /* No access rights: enough for the attribute and string queries, and never refused */
-        HANDLE h = CreateFileW(d->DevicePath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        HANDLE h = query_hid(d->DevicePath);
         HIDD_ATTRIBUTES a;
         a.Size = sizeof(a);
-        if (h == INVALID_HANDLE_VALUE || !HidD_GetAttributes(h, &a) || a.VendorID != VID
-            || (a.ProductID != PID && a.ProductID != PID_MS2131)) {
+        if (h == INVALID_HANDLE_VALUE || !HidD_GetAttributes(h, &a) || !is_board(a.VendorID, a.ProductID)) {
             if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
             free(d);
             continue;
         }
         wchar_t w[128];
         char sn[64] = "";
-        if (a.ProductID == PID_MS2131) {   /* skip MS2131 cards still on the stock firmware */
-            char mf[32] = "";
-            if (HidD_GetManufacturerString(h, w, sizeof(w))) utf8_of(w, mf, sizeof(mf));
-            if (strcmp(mf, "open-ms2130") != 0) {
+        if (a.ProductID != PID_MS2130) {   /* skip MS2131 and MS2130S cards still on the stock firmware */
+            /* An unreadable card could be a second open-ms213x stick. */
+            if (!HidD_GetManufacturerString(h, w, sizeof(w)) || !w[0]) {
+                CloseHandle(h);
+                free(d);
+                if (only) {
+                    err = -(int)ERROR_INVALID_DATA;
+                    break;
+                }
+                unread++;
+                continue;
+            }
+            if (wcscmp(w, L"" FW_MANUFACTURER) != 0) {
                 CloseHandle(h);
                 free(d);
                 continue;
             }
         }
         if (HidD_GetSerialNumberString(h, w, sizeof(w))) utf8_of(w, sn, sizeof(sn));
+        else unread++;
         CloseHandle(h);
         if (list_only) {
             printf("%d: serial %s\n", seen, sn);
-        } else if (serial ? strcmp(sn, serial) == 0 : seen == index) {
-            devh = CreateFileW(d->DevicePath, GENERIC_READ | GENERIC_WRITE,
-                               exclusive ? 0 : FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
-                               FILE_FLAG_OVERLAPPED, NULL);
-            if (devh == INVALID_HANDLE_VALUE) {
-                fprintf(stderr, "Stick %s: cannot open its HID interface: %s\n", sn,
-                        hid_strerror(-(int)GetLastError()));
-                failed = 1;
+        } else if (serial ? strcmp(sn, serial) == 0 : !pick && seen == (only ? 0 : index)) {
+            if (pick) {
+                twins = 1;  /* a second stick with this serial: -s does not say which one */
             } else {
-                PHIDP_PREPARSED_DATA pp;
-                HIDP_CAPS caps;
-                if (HidD_GetPreparsedData(devh, &pp)) {
-                    if (HidP_GetCaps(pp, &caps) == HIDP_STATUS_SUCCESS && caps.FeatureReportByteLength >= 9
-                        && caps.FeatureReportByteLength <= HID_REPORT_MAX)
-                        report_len = caps.FeatureReportByteLength;
-                    HidD_FreePreparsedData(pp);
-                }
-                device_mutex = open_mutex(d->DevicePath);
-                int r = device_mutex ? hid_claim() : -(int)GetLastError();
-                if (r < 0) {
-                    fprintf(stderr, "Stick %s: %s\n", sn, hid_strerror(r));
-                    if (device_mutex) CloseHandle(device_mutex);
-                    device_mutex = NULL;
-                    CloseHandle(devh);
-                    devh = INVALID_HANDLE_VALUE;
-                    failed = 1;
-                } else {
-                    ret = 0;
-                }
+                pick = d;   /* opened below, once the listing is complete */
+                dev_pid = a.ProductID;
+                memcpy(pick_sn, sn, sizeof(pick_sn));
             }
         }
         seen++;
-        free(d);
+        if (d != pick) free(d);
     }
     SetupDiDestroyDeviceInfoList(set);
-    if (list_only) return seen ? 0 : -1;
-    if (ret != 0 && !failed)
-        fprintf(stderr, "No matching %04x:%04x or %04x:%04x (open-ms2130) device (found %d)\n", VID, PID, VID,
-                PID_MS2131, seen);
+    if (err)
+        fprintf(stderr, "Cannot list HID devices: %s\n", hid_strerror(err));
+    else if (list_only)
+        ret = seen ? 0 : -1;
+    else if (only && seen > 1)
+        ret = -2;
+    else if (twins)
+        ret = -3;
+    else if (pick && unread && serial && strcmp(serial, SERIAL_FALLBACK) == 0)
+        ret = -4;
+    else if (pick)
+        ret = open_path(pick->DevicePath, pick_sn, exclusive);
+    else
+        tell_none_found(seen);
+    free(pick);
     return ret;
 }
 
@@ -408,6 +443,8 @@ static void hid_close(void) {
     if (devh != INVALID_HANDLE_VALUE) CloseHandle(devh);
     devh = INVALID_HANDLE_VALUE;
 }
+
+static void host_awake(void) {}  /* see the libusb one */
 
 #else /* libusb */
 
@@ -422,9 +459,9 @@ static int retry_claim(int r) { return r != LIBUSB_ERROR_NO_DEVICE; }
    that is still there, so they don't count. */
 static int hid_gone(int r) { return r == LIBUSB_ERROR_NO_DEVICE; }
 static const char *hid_strerror(int r) { return libusb_strerror(r); }
-static void sleep_ms(long ms) {
-    struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };
-    nanosleep(&ts, NULL);
+/* See keep_bus_awake() */
+static void host_awake(void) {
+    if (devh) keep_bus_awake(libusb_get_bus_number(libusb_get_device(devh)));
 }
 
 /* One 8-byte feature report SET (cmd) + GET (resp) pair on the HID interface. */
@@ -442,54 +479,98 @@ static int hid_xfer(const uint8_t cmd[8], uint8_t resp[8], unsigned timeout_ms) 
     return r == 8 ? 0 : (r < 0 ? r : LIBUSB_ERROR_IO);
 }
 
-/* Open the stick whose iSerial matches `serial` (if given), else the index-th stick. The claim
-   is always exclusive among libusb programs, so `exclusive` changes nothing here. */
+/* Open the stick whose iSerial matches `serial` (if given), else the index-th stick; index < 0:
+   the only stick, and none (-2) when several are connected, with the ones that cannot be
+   opened. A serial that several sticks have (the fallback serial of flash chips without a UID)
+   opens none either (-3), and nor does that serial while another stick cannot be opened or read: it
+   could be a second one (-4). All from one listing, and a listing that fails opens nothing. The claim is always
+   exclusive among libusb programs, so `exclusive` changes nothing here.
+   list_only: print the sticks instead. */
 static int open_device(const char *serial, int index, int list_only, int exclusive) {
     (void)exclusive;
-    libusb_device **list;
+    libusb_device **list, *locked = NULL;
     ssize_t n = libusb_get_device_list(NULL, &list);
-    int seen = 0, ret = -1;
-    if (n < 0) return -1;
-    for (ssize_t i = 0; i < n && ret != 0; i++) {
+    int seen = 0, n_locked = 0, ret = -1, twins = 0, unread = 0, only = !serial && index < 0 && !list_only;
+    if (n < 0) {
+        fprintf(stderr, "Cannot list USB devices: %s\n", libusb_strerror((int)n));
+        return -1;
+    }
+    for (ssize_t i = 0; i < n && (ret != 0 || only || serial); i++) {
         struct libusb_device_descriptor dd;
         libusb_device_handle *h;
         char sn[64] = "";
-        if (libusb_get_device_descriptor(list[i], &dd) != 0 || dd.idVendor != VID
-            || (dd.idProduct != PID && dd.idProduct != PID_MS2131))
-            continue;
+        if (libusb_get_device_descriptor(list[i], &dd) != 0 || !is_board(dd.idVendor, dd.idProduct)) continue;
         if (libusb_open(list[i], &h) != 0) {
-            fprintf(stderr, "bus %u addr %u: cannot open (permissions?)\n",
-                    libusb_get_bus_number(list[i]), libusb_get_device_address(list[i]));
+            /* Counted as attached, so that it makes "several"; else its message comes below */
+            if (only) {
+                locked = list[i];
+                n_locked++;
+            } else {
+                fprintf(stderr, "bus %u addr %u: cannot open (permissions?)\n",
+                        libusb_get_bus_number(list[i]), libusb_get_device_address(list[i]));
+                unread++;
+            }
             continue;
         }
-        if (dd.idProduct == PID_MS2131) {   /* skip MS2131 cards still on the stock firmware */
+        if (dd.idProduct != PID_MS2130) {   /* skip MS2131 and MS2130S cards still on the stock firmware */
             char mf[32] = "";
-            if (dd.iManufacturer)
-                libusb_get_string_descriptor_ascii(h, dd.iManufacturer, (unsigned char *)mf, sizeof(mf));
-            if (strcmp(mf, "open-ms2130") != 0) {
+            int len = dd.iManufacturer
+                ? libusb_get_string_descriptor_ascii(h, dd.iManufacturer, (unsigned char *)mf, sizeof(mf)) : 0;
+            if (len <= 0 || !mf[0]) {
+                libusb_close(h);
+                if (!only) {
+                    unread++;
+                    continue;
+                }
+                fprintf(stderr, "Cannot read a card's manufacturer. Choose a stick with -s or -i.\n");
+                if (ret == 0) libusb_close(devh);
+                libusb_free_device_list(list, 1);
+                return -1;
+            }
+            if (strcmp(mf, FW_MANUFACTURER) != 0) {
                 libusb_close(h);
                 continue;
             }
         }
-        if (dd.iSerialNumber)
-            libusb_get_string_descriptor_ascii(h, dd.iSerialNumber, (unsigned char *)sn, sizeof(sn));
+        if (dd.iSerialNumber
+            && libusb_get_string_descriptor_ascii(h, dd.iSerialNumber, (unsigned char *)sn, sizeof(sn)) < 0) {
+            sn[0] = 0;
+            unread++;
+        }
         if (list_only) {
             printf("%d: bus %u addr %u serial %s\n", seen, libusb_get_bus_number(list[i]),
                    libusb_get_device_address(list[i]), sn);
             libusb_close(h);
-        } else if (serial ? strcmp(sn, serial) == 0 : seen == index) {
+        } else if (ret == 0 && serial && strcmp(sn, serial) == 0) {
+            twins = 1;      /* a second stick with this serial: -s does not say which one */
+            libusb_close(h);
+        } else if (ret != 0 && (serial ? strcmp(sn, serial) == 0 : seen == (only ? 0 : index))) {
             devh = h;
+            dev_pid = dd.idProduct;
+            snprintf(dev_serial, sizeof(dev_serial), "%s", sn);
             ret = 0;
         } else {
             libusb_close(h);
         }
         seen++;
     }
+    if (twins || (only && seen + n_locked > 1)) {
+        if (ret == 0) libusb_close(devh);
+        libusb_free_device_list(list, 1);
+        return twins ? -3 : -2;
+    }
+    if (ret == 0 && unread && serial && strcmp(serial, SERIAL_FALLBACK) == 0) {
+        libusb_close(devh);
+        libusb_free_device_list(list, 1);
+        return -4;
+    }
+    if (locked)
+        fprintf(stderr, "bus %u addr %u: cannot open (permissions?)\n", libusb_get_bus_number(locked),
+                libusb_get_device_address(locked));
     libusb_free_device_list(list, 1);
     if (list_only) return seen ? 0 : -1;
     if (ret != 0) {
-        fprintf(stderr, "No matching %04x:%04x or %04x:%04x (open-ms2130) device (found %d)\n", VID, PID, VID, PID_MS2131,
-                seen);
+        tell_none_found(seen);
         return -1;
     }
     libusb_set_auto_detach_kernel_driver(devh, 1);
@@ -508,6 +589,12 @@ static void hid_close(void) {
 }
 
 #endif
+
+/* Sticks like the opened one, and ROM loaders of its board */
+static int scan_cards(const char *serial, int *roms) {
+    int all;
+    return count_cards(dev_pid, serial, 1, &all, roms);
+}
 
 static int read_page(uint8_t page, uint8_t out[6]) {
     uint8_t cmd[8] = { OP_STATUS, page };
@@ -529,7 +616,7 @@ static int config_op(uint8_t key, int do_set, uint8_t val, uint8_t *out) {
                                  "flash write/verify failed", "unknown field" };
     uint8_t cmd[8] = { OP_CONFIG, key, (uint8_t)(do_set ? 1 : 0), val };
     uint8_t resp[8];
-    int r = hid_xfer(cmd, resp, (key & CFG_SAVED) ? 3000 : CTRL_TIMEOUT_MS);
+    int r = hid_xfer(cmd, resp, (key & CFG_SAVED) ? SAVE_TIMEOUT_MS : CTRL_TIMEOUT_MS);
     if (r < 0) return r;
     if (resp[0] != OP_CONFIG || resp[1] != key || resp[3] != 1) return 1;
     *out = resp[2];
@@ -544,10 +631,23 @@ static const char *saved_name(uint8_t v, const char *on, const char *off) {
     return v == SAVED_UNSET ? "not saved (built-in default)" : v ? on : off;
 }
 
-/*
- * latency/pillarbox: no value = show live and saved; a value sets the live setting; --save
- * also stores it (or, with no value, the current live one) as the boot default.
- */
+#define PB_ON_DESC "on (pillarbox/letterbox)"
+#define PB_OFF_DESC "off (stretch)"
+#define PB_NATIVE_DESC "native (1:1 in the top-left corner; larger inputs fitted there)"
+static const char *pillarbox_saved(uint8_t v) {
+    return v == 2 ? PB_NATIVE_DESC : saved_name(v, PB_ON_DESC, PB_OFF_DESC);
+}
+static const char *layout_name(uint8_t v) {
+    return v == 2 ? "native" : v ? "pillarbox" : "stretch";
+}
+#define LAT_LOW_DESC "low (single-buffer, can tear)"
+#define LAT_TF_DESC "tearfree (double-buffer)"
+#define LAT_EX_DESC "extreme (low, with first-copy, fast-sdram and fast-usb on)"
+static const char *latency_saved(uint8_t v) {
+    return v == 2 ? LAT_EX_DESC : saved_name(v, LAT_LOW_DESC, LAT_TF_DESC);
+}
+
+/* CFG_OUT_LEVEL */
 #define OUT_0DB 0x79
 #define OUT_MIN 0x30           /* -73 dB, mute below */
 #define OUT_MAX 0x7F           /* +6 dB */
@@ -558,6 +658,116 @@ static const char *level_name(uint8_t v) {
     if (v < OUT_MIN) return "mute";
     snprintf(buf, sizeof buf, "%+d dB", (v > OUT_MAX ? OUT_MAX : v) - OUT_0DB);
     return buf;
+}
+
+/* pattern [off|NAME]: the chip's pattern generator in the USB capture of a locked HDMI input (not saved).
+   HDMI OUT is tapped before it and keeps the live picture. */
+static const char *const pattern_names[] = { "off", "black", "blue", "green", "red", "white", "grid", "hgradient",
+    "vgradient", "bars", "hgrey", "vgrey", "greybars", "rgbw", "stripes", "redramp", "greenramp", "blueramp" };
+#define N_PATTERNS ((int)(sizeof pattern_names / sizeof *pattern_names))
+
+static int pattern_cmd(int argc, char **argv, int argi) {
+    int set = 0, r;
+    uint8_t v = 0, b = 0;
+    if (argi < argc) {
+        for (int i = 0; i < N_PATTERNS && !set; i++)
+            if (strcmp(argv[argi], pattern_names[i]) == 0) { set = 1; v = (uint8_t)i; }
+        if (!set || argi + 1 < argc) {
+            fprintf(stderr, "Patterns:");
+            for (int i = 0; i < N_PATTERNS; i++) fprintf(stderr, " %s", pattern_names[i]);
+            fprintf(stderr, "\n");
+            return 3;
+        }
+    }
+    if ((r = config_op(CFG_PATTERN, set, v, &v)) == 1) {
+        fprintf(stderr, "Firmware has no test pattern setting\n");
+        return 3;
+    }
+    if (r != 0) return r;
+    if (v && config_op(CFG_BLANK, 0, 0, &b) != 0) b = 0;    /* only for whether there is an HDMI OUT */
+    printf("pattern: %s%s%s%s\n", v < N_PATTERNS ? pattern_names[v] : "?",
+           v ? " (in the USB capture while an input is locked; " : "",
+           (v && (b & BLANK_HAS_OUT)) ? "HDMI OUT keeps the live picture; " : "",
+           v ? "off again after a replug)" : "");
+    return 0;
+}
+
+/*
+ * blank [off|on|COLOUR] [--out|--capture] [--mute]: a solid colour in place of the picture, on HDMI
+ * OUT and in the USB capture together unless one is named. Not saved: a stick always boots showing
+ * its input. With one side blanked the other is still live, and the output says so every time.
+ */
+static const char *const blank_colours[6] = { "off", "black", "white", "red", "green", "blue" };
+
+static int no_blank(void) {
+    fprintf(stderr, "Firmware has no blank setting (update the firmware)\n");
+    return 3;
+}
+
+static void print_blank(uint8_t v, uint8_t pattern) {
+    uint8_t c = v & BLANK_COLOUR;
+    int out = (v & BLANK_OUT) != 0, cap = (v & BLANK_CAPTURE) != 0, has_out = (v & BLANK_HAS_OUT) != 0;
+    const char *name = c < 6 ? blank_colours[c] : "?";
+    if (c == 0 || (!out && !cap)) {
+        if (pattern) printf("blank: off (the USB capture shows the test pattern%s)\n", has_out ? ", HDMI OUT the live picture" : "");
+        else printf("blank: off (%s the live picture)\n", has_out ? "HDMI OUT and the USB capture show" : "the USB capture shows");
+        return;
+    }
+    if (out && cap) printf("blank: %s on HDMI OUT and in the USB capture", name);
+    else if (out) printf("blank: %s on HDMI OUT only", name);
+    else printf("blank: %s in the USB capture%s", name, has_out ? " only" : "");
+    if (!(v & BLANK_MUTE)) printf(", audio still on\n");
+    else printf(", %saudio off too\n", (out && cap) ? "" : out ? "HDMI OUT " : has_out ? "capture " : "");
+    if (out && !cap) printf("WARNING: the USB capture still shows the %s.\n", pattern ? "test pattern" : "live picture");
+    if (cap && !out && has_out) printf("WARNING: HDMI OUT still shows the live picture.\n");
+    printf("Off again with \"blank off\" or a replug.\n");
+}
+
+static int blank_cmd(int argc, char **argv, int argi) {
+    int set = 0, r;
+    uint8_t v = 0, scope = 0, mute = 0, got = 0, pat = 0;
+    for (int i = argi; i < argc; i++) {
+        const char *a = strcmp(argv[i], "on") == 0 ? "black" : argv[i];
+        int k = 0;
+        if (strcmp(a, "--out") == 0) scope |= BLANK_OUT;
+        else if (strcmp(a, "--capture") == 0) scope |= BLANK_CAPTURE;
+        else if (strcmp(a, "--mute") == 0) mute = BLANK_MUTE;
+        else {
+            while (k < 6 && strcmp(a, blank_colours[k]) != 0) k++;
+            if (k == 6 || set) {
+                fprintf(stderr, "blank [off|on|black|white|red|green|blue] [--out|--capture] [--mute]\n");
+                return 3;
+            }
+            set = 1;
+            v = (uint8_t)k;
+        }
+    }
+    if (!set && (scope || mute)) {
+        fprintf(stderr, "blank: say what to show as well: on, off or a colour (for example \"blank on --mute\")\n");
+        return 3;
+    }
+    if (scope == (BLANK_OUT | BLANK_CAPTURE)) {
+        fprintf(stderr, "blank: --out or --capture, not both (without either, both are blanked)\n");
+        return 3;
+    }
+    if (set && !v && (scope || mute)) {
+        fprintf(stderr, "blank off takes no option: it ends the blank on HDMI OUT and in the USB capture, and the mute\n");
+        return 3;
+    }
+    if (set && v) v |= (uint8_t)(scope | mute);
+    if (scope == BLANK_OUT) {           /* ask first: a stick without HDMI OUT is sent nothing */
+        if ((r = config_op(CFG_BLANK, 0, 0, &got)) == 1) return no_blank();
+        if (r != 0) return r;
+        if (!(got & BLANK_HAS_OUT)) {
+            fprintf(stderr, "This stick has no HDMI OUT: nothing was changed\n");
+            return 3;
+        }
+    }
+    if ((r = config_op(CFG_BLANK, set, v, &got)) == 1) return no_blank();
+    if (r != 0) return r;
+    if (config_op(CFG_PATTERN, 0, 0, &pat) != 0) pat = 0;
+    print_blank(got, pat);
+    return 0;
 }
 
 static int jack_level_cmd(int argc, char **argv, int argi) {
@@ -577,7 +787,7 @@ static int jack_level_cmd(int argc, char **argv, int argi) {
         }
     }
     if ((r = config_op(CFG_OUT_LEVEL, set, v, &v)) == 1) {
-        fprintf(stderr, "No output jack level here (needs an MS2131 card with jacks and a build that has it)\n");
+        fprintf(stderr, "No output jack level here (needs an MS2131 or MS2131S card with jacks and a build that has it)\n");
         return 3;
     }
     if (r != 0) return r;
@@ -587,26 +797,145 @@ static int jack_level_cmd(int argc, char **argv, int argi) {
     return 0;
 }
 
-static int setting_cmd(uint8_t key, const char *on_word, const char *off_word, const char *on_desc,
-                       const char *off_desc, int argc, char **argv, int argi) {
-    const char *val = NULL;
-    int save = 0, r;
-    uint8_t v = 0, sv = SAVED_UNSET;
+static int no_setting(uint8_t key) {
+    fputs(key == CFG_HDR ? "Firmware has no HDR setting (MS2131 and MS2131S builds with HDR support only)\n"
+          : "This card's firmware does not have this setting (other board or older firmware)\n", stderr);
+    return 3;
+}
+
+/* Does the firmware know this? 0, or 3 after printing why not */
+static int need_proto(const status_t *s, uint8_t least, const char *what) {
+    if (s->proto >= least) return 0;
+    fprintf(stderr, "Firmware status protocol %u has no %s (needs >= %u)\n", s->proto, what, least);
+    return 3;
+}
+
+/* One of the words, --save, or both, in any order: *val = which word, -1 = none. 0, or 2 for anything else */
+static int parse_choice(int argc, char **argv, int argi, const char *const *words, int n, int *val, int *save) {
+    *val = -1;
+    *save = 0;
     for (int i = argi; i < argc; i++) {
-        if (strcmp(argv[i], "--save") == 0) save = 1;
-        else if (!val && (strcmp(argv[i], on_word) == 0 || strcmp(argv[i], off_word) == 0)) val = argv[i];
-        else return 2;
+        int k = 0;
+        if (strcmp(argv[i], "--save") == 0) { *save = 1; continue; }
+        while (k < n && strcmp(argv[i], words[k]) != 0) k++;
+        if (k == n || *val >= 0) return 2;
+        *val = k;
     }
-    if ((r = config_op(key, val != NULL, (uint8_t)(val && strcmp(val, on_word) == 0), &v)) != 0) return r;
-    if (save) {
-        if ((r = config_op((uint8_t)(key | CFG_SAVED), 1, v, &sv)) != 0) return r;
-    } else if ((r = config_op((uint8_t)(key | CFG_SAVED), 0, 0, &sv)) == 1) {
-        sv = SAVED_UNSET; /* firmware predates the settings store */
-    } else if (r != 0) {
-        return r;
+    return 0;
+}
+
+/* The boot default of a setting, after storing v there if asked to */
+static int saved_default(uint8_t key, int save, uint8_t v, uint8_t *sv) {
+    int r = save ? config_op((uint8_t)(key | CFG_SAVED), 1, v, sv) : config_op((uint8_t)(key | CFG_SAVED), 0, 0, sv);
+    if (r == 1 && !save) {
+        *sv = SAVED_UNSET;      /* firmware predates the settings store */
+        r = 0;
     }
-    printf("live : %s\n", v ? on_desc : off_desc);
-    printf("saved: %s\n", saved_name(sv, on_desc, off_desc));
+    return r;
+}
+
+#define FIT_ON_DESC "on (over-budget inputs are stored narrower: softer, but shown)"
+#define FIT_OFF_DESC "off (over-budget inputs show OUT OF RANGE)"
+#define FS_ON_DESC "on (282 MHz SDRAM clock at 2560x1440 with latency low, if the chip passed the boot test)"
+#define FS_OFF_DESC "off (up to 210 MHz unless latency is extreme; 273 for 2560x1440 at 60 fps)"
+#define FU_ON_DESC "on (320 MHz USB bus clock at 2560x1440 YUY2 with latency low)"
+#define FU_OFF_DESC "off (250 MHz unless latency is extreme; 309 for 2560x1440 at 60 fps)"
+#define FC_ON_DESC "on (finds the first copy of 30 fps games in 30 fps YUY2 with latency low)"
+#define FC_OFF_DESC "off (no search unless latency is extreme)"
+#define HPD_ON_DESC "on-stream (HPD only while a UVC/UAC stream is open, lowest idle power)"
+#define HPD_OFF_DESC "always (source always sees a display)"
+#define HDR_ON_DESC "on (the source sees the HDMI OUT monitor's HDR support)"
+#define HDR_OFF_DESC "off (HDR removed from the EDID, as stock)"
+#define LI_ON_DESC "on (mixed into the USB audio)"
+#define LI_OFF_DESC "off"
+
+/*
+ * The settings with two values. No value = show live and saved; a value sets the live setting; --save
+ * also stores it (or, with no value, the current live one) as the boot default.
+ */
+typedef struct {
+    const char *name;
+    uint8_t key;
+    const char *words[2];               /* off, on */
+    const char *off_desc, *on_desc;
+    uint8_t proto;                      /* status protocol it needs, 0 = the answer to the key says it */
+    const char *what;                   /* for need_proto() */
+    int latency;                        /* 1 = latency extreme forces it on */
+} setting_t;
+static const setting_t settings[] = {
+    { "hpd", CFG_HPD_ON_STREAM, { "always", "on-stream" }, HPD_OFF_DESC, HPD_ON_DESC, 10, "HPD policy", 0 },
+    { "fit", CFG_FIT, { "off", "on" }, FIT_OFF_DESC, FIT_ON_DESC, 11, "fit setting", 0 },
+    { "first-copy", CFG_FIRST_COPY, { "off", "on" }, FC_OFF_DESC, FC_ON_DESC, 15, "first-copy setting", 1 },
+    { "fast-sdram", CFG_FAST_SDRAM, { "off", "on" }, FS_OFF_DESC, FS_ON_DESC, 16, "fast-sdram setting", 1 },
+    { "fast-usb", CFG_FAST_USB, { "off", "on" }, FU_OFF_DESC, FU_ON_DESC, 20, "fast-usb setting", 1 },
+    { "hdr", CFG_HDR, { "off", "on" }, HDR_OFF_DESC, HDR_ON_DESC, 0, NULL, 0 },
+    { "line-in", CFG_LINE_IN, { "off", "on" }, LI_OFF_DESC, LI_ON_DESC, 0, NULL, 0 },
+};
+#define N_SETTINGS (sizeof settings / sizeof *settings)
+
+static int read_status(status_t *s);
+
+static int setting_cmd(const setting_t *c, int argc, char **argv, int argi) {
+    status_t s = { 0 };
+    int save, val, r;
+    uint8_t v = 0, sv = SAVED_UNSET;
+    if (c->proto && ((r = read_status(&s)) != 0 || (r = need_proto(&s, c->proto, c->what)) != 0)) return r;
+    if ((r = parse_choice(argc, argv, argi, c->words, 2, &val, &save)) != 0) return r;
+    if ((r = config_op(c->key, val >= 0, val == 1, &v)) != 0) return r == 1 ? no_setting(c->key) : r;
+    if ((r = saved_default(c->key, save, v, &sv)) != 0) return r;
+    printf("live : %s\n", v ? c->on_desc : c->off_desc);
+    printf("saved: %s\n", saved_name(sv, c->on_desc, c->off_desc));
+    /* These switches keep their own values even while extreme forces them on */
+    if (c->latency && s.extreme)
+        fprintf(stderr, "Latency extreme overrides this setting. To use the individual settings, run\n"
+                        "  open-ms2130-ctl latency low --save\n"
+                        "or choose latency tearfree --save, then reopen the stream.\n");
+    if (c->key == CFG_FAST_SDRAM && v && !(s.sdram_clock & SDRAM_TESTED))
+        printf("Not tested for 282 MHz yet, so it stays at 210. The test runs at boot: use --save and replug.\n");
+    return 0;
+}
+
+/* The same for the three values of the latency setting */
+static int latency_cmd(int argc, char **argv, int argi) {
+    static const char *const words[3] = { "tearfree", "low", "extreme" };
+    status_t s = { 0 };
+    int save, val, r;
+    uint8_t v = 0, sv = SAVED_UNSET;
+    if ((r = parse_choice(argc, argv, argi, words, 3, &val, &save)) != 0) return r;
+    if (val == 2 && ((r = read_status(&s)) != 0 || (r = need_proto(&s, 20, "extreme mode")) != 0)) return r;
+    r = config_op(CFG_LOW_LATENCY, val >= 0, (uint8_t)(val > 0 ? val : 0), &v);
+    if (r != 0) return r == 1 ? no_setting(CFG_LOW_LATENCY) : r;
+    if ((r = saved_default(CFG_LOW_LATENCY, save, v, &sv)) != 0) return r;
+    printf("live : %s\n", v == 2 ? LAT_EX_DESC : v ? LAT_LOW_DESC : LAT_TF_DESC);
+    printf("saved: %s\n", latency_saved(sv));
+    if (val == 2 && !(s.sdram_clock & SDRAM_TESTED))
+        printf("The SDRAM hasn't been tested for 282 MHz since the last start, so it stays at 210 MHz for now.\n"
+               "%s\n", save ? "The test runs at boot: restart the stick once (restart --reload, or replug)."
+                           : "The test runs at boot: use --save, then restart the stick (restart --reload, or replug).");
+    return 0;
+}
+
+/* pillarbox [on|off|native] [--save]: the picture's layout in the UVC frame (native: protocol >= 22) */
+static int pillarbox_cmd(int argc, char **argv, int argi) {
+    static const char *const words[3] = { "off", "on", "native" };
+    status_t s;
+    int save, val, r;
+    uint8_t v = 0, sv = SAVED_UNSET;
+    if ((r = parse_choice(argc, argv, argi, words, 3, &val, &save)) != 0) return r;
+    if (val == 2 && is_s_pid(dev_pid)) {
+        fprintf(stderr, "The MS2130S and MS2131S do not support native layout\n");
+        return 3;
+    }
+    if (val == 2 && ((r = read_status(&s)) != 0 || (r = need_proto(&s, 22, "native layout")) != 0)) return r;
+    r = config_op(CFG_PILLARBOX, val >= 0, (uint8_t)(val > 0 ? val : 0), &v);
+    if (r != 0) return r == 1 ? no_setting(CFG_PILLARBOX) : r;
+    if (val == 2 && v != 2) {
+        fprintf(stderr, "This board has no native layout (MS2130/MS2131 only); now: %s\n", layout_name(v));
+        return 3;
+    }
+    if ((r = saved_default(CFG_PILLARBOX, save, v, &sv)) != 0) return r;
+    printf("live : %s\n", v == 2 ? PB_NATIVE_DESC : v ? PB_ON_DESC : PB_OFF_DESC);
+    printf("saved: %s\n", pillarbox_saved(sv));
     return 0;
 }
 
@@ -614,6 +943,10 @@ static int setting_cmd(uint8_t key, const char *on_word, const char *off_word, c
  * usb2: force the stick to connect at USB 2.0 High-Speed (for testing the High-Speed path on
  * a USB 3.0 port). Saved in flash, applied at the next replug; "settings reset" clears it.
  */
+static const char *usb2_saved(uint8_t v) {
+    return saved_name(v, "on (force USB 2.0 High-Speed)", "off (SuperSpeed capable)");
+}
+
 static int usb2_cmd(int argc, char **argv, int argi) {
     uint8_t live = 0, sv = SAVED_UNSET;
     int r, set = -1;
@@ -631,8 +964,8 @@ static int usb2_cmd(int argc, char **argv, int argi) {
     }
     if ((r = config_op((uint8_t)(CFG_FORCE_USB2 | CFG_SAVED), set >= 0, (uint8_t)(set > 0), &sv)) != 0) return r;
     printf("this boot: %s\n", live ? "USB 2.0 High-Speed forced" : "USB 3.0 SuperSpeed capable");
-    printf("saved    : %s\n", saved_name(sv, "on (force USB 2.0 High-Speed)", "off (SuperSpeed capable)"));
-    if (set >= 0 && set != live) printf("Replug the stick to apply.\n");
+    printf("saved    : %s\n", usb2_saved(sv));
+    if (set >= 0 && set != live) printf("To apply: open-ms2130-ctl restart, or replug the stick.\n");
     return 0;
 }
 
@@ -645,12 +978,15 @@ static int usb2_cmd(int argc, char **argv, int argi) {
  * as a timeout or another program holding the device, is reported as it is: it says nothing
  * about a restart.
  */
+#define RESTART_BACK_STEPS 50   /* 5 s */
 static int restart_cmd(void) {
-    uint8_t cmd[8] = { 0xB6, 0xFF, 0xFF, 0x01 }, resp[8], d[6];
+    uint8_t cmd[8] = { OP_WRITE_XDATA, 0xFF, 0xFF, 0x01 }, resp[8], d[6];
     int r;
+    int roms;
     if ((r = read_page(0, d)) != 0) return r; /* also no reset after a reply that isn't ours */
+    host_awake();
     (void)hid_xfer(cmd, resp, 500); /* the card leaves USB: the answer never comes */
-    sleep_ms(500);
+    sleep_ms(S_LEAVE_MS);           /* and ask only once */
     if ((r = read_page(0, d)) >= 0) {
         fprintf(stderr, "The card still answers: it did not restart\n");
         return 3;
@@ -660,24 +996,118 @@ static int restart_cmd(void) {
         return 3;
     }
     printf("Restarting: the card is back in a few seconds, with its saved settings.\n"
-           "It runs the firmware it already had in memory: after a flash, replug it instead.\n");
+           "It runs the firmware it already had in memory: after a flash, use restart --reload\n"
+           "or replug it.\n");
+    fflush(stdout);
+#ifdef __linux__
+    /* host_awake() only lasts as long as this program: stay until the card is listed again */
+    for (r = 0; r < RESTART_BACK_STEPS && scan_cards(dev_serial, &roms) < 1; r++) sleep_ms(STEP_MS);
+#else
+    (void)roms;
+#endif
     return 0;
 }
 
-#define FIT_ON_DESC "on (over-budget inputs are stored narrower: softer, but shown)"
-#define FIT_OFF_DESC "off (over-budget inputs show OUT OF RANGE)"
-#define FS_ON_DESC "on (282 MHz SDRAM clock at 2560x1440 with latency low, if the chip passed the boot test)"
-#define FS_OFF_DESC "off (SDRAM never above 210 MHz)"
-#define FC_ON_DESC "on (finds the first copy of 30 fps games at 2560x1440 with latency low)"
-#define FC_OFF_DESC "off (no search, no torn search frames with 60 fps content)"
-#define HPD_ON_DESC "on-stream (HPD only while a UVC/UAC stream is open, lowest idle power)"
-#define HPD_OFF_DESC "always (source always sees a display)"
-#define HDR_ON_DESC "on (the source sees the HDMI OUT monitor's HDR support)"
-#define HDR_OFF_DESC "off (HDR removed from the EDID, as stock)"
+/*
+ * restart --reload: through the mask ROM's flash loader (HID op 0xA4), which loads the image in
+ * the flash again: what a replug does. The firmware checks the image before it agrees, then
+ * leaves once it has answered. While the loader reads the flash the card is still listed but
+ * does not answer; then it leaves USB and comes back about a second later, as itself with
+ * the new firmware, or as the ROM loader when the loader did not accept the image.
+ */
+#define RELOAD_READY_TRIES 20   /* 10 s */
+
+static int reload_cmd(void) {
+    uint8_t cmd[8] = { OP_RELOAD, 1, 'L', 'D' }, resp[8], d[6];
+    status_t s;
+    int r, same_before, roms_before, roms, i;
+    if ((r = read_status(&s)) != 0) return r;
+    if (s.proto < PROTO_RELOAD) {
+        fprintf(stderr, "Firmware status protocol %u cannot load the flash image again (needs >= %u).\n"
+                        "Unplug and replug the card to start a new image.\n", s.proto, PROTO_RELOAD);
+        return 3;
+    }
+    if (!(s.build_flags & BUILD_RELOAD)) {
+        fprintf(stderr, "This firmware cannot load the flash image again: this build has no reload.\n"
+                        "Unplug and replug the card to start a new image.\n");
+        return 3;
+    }
+    /* Cards without a flash UID share a fallback serial. Wait for the full count to return. */
+    same_before = scan_cards(dev_serial, &roms_before);
+    if (same_before < 1) {
+        fprintf(stderr, "Cannot locate the selected card before reload. Nothing was restarted.\n");
+        return 3;
+    }
+    host_awake();
+    /* An MS2130S refuses with 5 until it has written its flash header back, about 5 s after a start */
+    for (i = 0; i < RELOAD_READY_TRIES; i++) {
+        if ((r = hid_xfer(cmd, resp, 1000)) < 0) return r;
+        if (resp[0] != OP_RELOAD || resp[1] != 1) return 1;
+        if (!is_s_pid(dev_pid) || resp[2] != 5) break;
+        sleep_ms(500);
+    }
+    if (resp[2] != 0) {
+        fprintf(stderr, "%s\n",
+                resp[2] == 3 ? "Refused: the flash holds no firmware image (no header). Nothing was restarted.\n"
+                               "Write an image with open-ms2130-flash before you unplug the card."
+                : resp[2] == 4 ? "Refused: the image in the flash cannot be started this way (it lacks the code at\n"
+                                 "0xF6E3 that a reload needs, like releases before this feature).\n"
+                                 "Unplug and replug the card to start it."
+                : resp[2] == 5 && is_s_pid(dev_pid) ?
+                                 "Refused: the firmware has not finished writing its flash header back after its\n"
+                                 "start. Nothing was restarted. Leave the card plugged in and try again."
+                : resp[2] == 5 ? "Refused: the chip is not in the state for a reload (0xFF10 is not 2).\n"
+                                 "Unplug and replug the card."
+                : "Refused by the firmware. Unplug and replug the card to start a new image.");
+        return 3;
+    }
+    if (is_s_pid(dev_pid)) sleep_ms(S_LEAVE_MS);
+    for (i = 0, r = 0; i < LEAVE_STEPS && !hid_gone(r); i++) {
+        sleep_ms(STEP_MS);
+        r = read_page(0, d);
+    }
+    if (r >= 0) {
+        fprintf(stderr, "The card still answers: it did not reload\n");
+        return 3;
+    }
+    if (!hid_gone(r)) {
+        fprintf(stderr, "The card stopped answering but did not leave USB (%s).\nUnplug and replug it.\n", hid_strerror(r));
+        return 3;
+    }
+    for (i = 0; i < BACK_STEPS; i++) {
+        int same = scan_cards(dev_serial, &roms);
+        if (same >= same_before) {
+            printf("Reloaded: the card is back and runs the image from the flash, with its saved settings.\n");
+            return 0;
+        }
+        if (roms > roms_before) {
+            fprintf(stderr, "The card came back as the ROM loader (%04x:%04x): its loader did not accept the image\n"
+                            "in the flash (wrong checksum?). Write an image now with\n"
+                            "  open-ms2130-flash -b %s IMAGE\n"
+                            "No replug is needed for that.\n",
+                    is_s_pid(dev_pid) ? VID : VID_ROM, is_s_pid(dev_pid) ? PID_ROM_S : PID_ROM,
+                    board_arg(dev_pid));
+            return 3;
+        }
+        sleep_ms(STEP_MS);
+    }
+    fprintf(stderr, "The card did not come back within %d s. Unplug and replug it.\n",
+            BACK_STEPS * STEP_MS / 1000);
+    return 3;
+}
+
+/* One line of the saved defaults, if this firmware has the setting */
+static int print_saved(const char *name, uint8_t key, const char *(*text)(uint8_t)) {
+    uint8_t v;
+    int r = config_op((uint8_t)(key | CFG_SAVED), 0, 0, &v);
+    if (r == 0) printf("%-11s: %s\n", name, text(v));
+    return r < 0 ? r : 0;
+}
 
 static int settings_cmd(int argc, char **argv, int argi) {
     static const char *st[] = { "disabled (flash < 128 KB or unreadable)", "empty (built-in defaults)",
                                 "loaded" };
+    status_t s;
     uint8_t d[6], v;
     int r;
     if (argi < argc) {
@@ -686,47 +1116,30 @@ static int settings_cmd(int argc, char **argv, int argi) {
         printf("Saved defaults cleared; the next replug uses the built-in defaults.\n");
     }
     if ((r = read_page(4, d)) != 0) return r;
-    if (d[0] < 5) {
-        fprintf(stderr, "Firmware status protocol %u has no settings store (needs >= 5)\n", d[0]);
-        return 3;
-    }
+    s.proto = d[0];
+    if ((r = need_proto(&s, 5, "settings store")) != 0) return r;
     if ((r = read_page(12, d)) != 0) return r;
-    printf("Store      : %s, %u/256 records used, flash 2^%u bytes, at 0x010000\n",
+    printf("Store      : %s, %u/256 records used, flash 2^%u bytes\n",
            d[0] < 3 ? st[d[0]] : "?", le16(d + 1), d[5]);
-    printf("latency    : %s\n", saved_name(d[3], "low (single-buffer, can tear)", "tearfree (double-buffer)"));
-    printf("pillarbox  : %s\n", saved_name(d[4], "on (pillarbox/letterbox)", "off (stretch)"));
-    if ((r = config_op((uint8_t)(CFG_FORCE_USB2 | CFG_SAVED), 0, 0, &v)) == 0)
-        printf("usb2       : %s\n", saved_name(v, "on (force USB 2.0 High-Speed)", "off (SuperSpeed capable)"));
-    else if (r < 0) return r;
-    if ((r = config_op((uint8_t)(CFG_HPD_ON_STREAM | CFG_SAVED), 0, 0, &v)) == 0)
-        printf("hpd        : %s\n", saved_name(v, HPD_ON_DESC, HPD_OFF_DESC));
-    else if (r < 0) return r;
-    if ((r = config_op((uint8_t)(CFG_FIT | CFG_SAVED), 0, 0, &v)) == 0)
-        printf("fit        : %s\n", saved_name(v, FIT_ON_DESC, FIT_OFF_DESC));
-    else if (r < 0) return r;
-    if ((r = config_op((uint8_t)(CFG_FIRST_COPY | CFG_SAVED), 0, 0, &v)) == 0)
-        printf("first-copy : %s\n", saved_name(v, FC_ON_DESC, FC_OFF_DESC));
-    else if (r < 0) return r;
-    if ((r = config_op((uint8_t)(CFG_FAST_SDRAM | CFG_SAVED), 0, 0, &v)) == 0)
-        printf("fast-sdram : %s\n", saved_name(v, FS_ON_DESC, FS_OFF_DESC));
-    else if (r < 0) return r;
-    if ((r = config_op((uint8_t)(CFG_HDR | CFG_SAVED), 0, 0, &v)) == 0)
-        printf("hdr        : %s\n", saved_name(v, HDR_ON_DESC, HDR_OFF_DESC));
-    else if (r < 0) return r;
-    if ((r = config_op((uint8_t)(CFG_OUT_LEVEL | CFG_SAVED), 0, 0, &v)) == 0)
-        printf("jack-level : %s\n", level_name(v));
-    else if (r < 0) return r;
-    return 0;
+    printf("latency    : %s\n", latency_saved(d[3]));
+    printf("pillarbox  : %s\n", pillarbox_saved(d[4]));
+    if ((r = print_saved("usb2", CFG_FORCE_USB2, usb2_saved)) != 0) return r;
+    for (size_t i = 0; i < N_SETTINGS; i++) {
+        const setting_t *c = &settings[i];
+        if ((r = config_op((uint8_t)(c->key | CFG_SAVED), 0, 0, &v)) < 0) return r;
+        if (r == 0) printf("%-11s: %s\n", c->name, saved_name(v, c->on_desc, c->off_desc));
+    }
+    return print_saved("jack-level", CFG_OUT_LEVEL, level_name);
 }
 
 /* Read-only raw SPI transaction via debug op 0xDA: returns 7 bytes read after `skip` dummies */
 static int spi_raw(const uint8_t *out, uint8_t nout, uint8_t skip, uint8_t in[7]) {
-    uint8_t cmd[8] = { 0xDA, nout, 0, 0, 0, 0, skip };
+    uint8_t cmd[8] = { OP_DBG_SPI, nout, 0, 0, 0, 0, skip };
     uint8_t resp[8];
     memcpy(cmd + 2, out, nout);
     int r = hid_xfer(cmd, resp, CTRL_TIMEOUT_MS);
     if (r < 0) return r;
-    if (resp[0] != 0xDA) return 1;
+    if (resp[0] != OP_DBG_SPI) return 1;
     memcpy(in, resp + 1, 7);
     return 0;
 }
@@ -735,13 +1148,13 @@ static int spi_raw(const uint8_t *out, uint8_t nout, uint8_t skip, uint8_t in[7]
 static int flash_read(uint32_t addr, uint8_t *buf, uint32_t len) {
     while (len) {
         uint16_t n = len > 256 ? 256 : (uint16_t)len;
-        uint8_t cmd[8] = { 0xF7, 0x01, (uint8_t)(addr >> 16), (uint8_t)(addr >> 8), (uint8_t)addr,
+        uint8_t cmd[8] = { OP_FLASH_READ, 0x01, (uint8_t)(addr >> 16), (uint8_t)(addr >> 8), (uint8_t)addr,
                            (uint8_t)(n >> 8), (uint8_t)n };
         uint8_t resp[8];
         int r = hid_xfer(cmd, resp, CTRL_TIMEOUT_MS);
         if (r < 0) return r;
         for (uint16_t off = 0; off < n; off += 8) {
-            uint8_t c2[8] = { 0xF7, 0x00, 0, 0, 0, (uint8_t)(off >> 8), (uint8_t)off };
+            uint8_t c2[8] = { OP_FLASH_READ, 0x00, 0, 0, 0, (uint8_t)(off >> 8), (uint8_t)off };
             if ((r = hid_xfer(c2, resp, CTRL_TIMEOUT_MS)) < 0) return r;
             memcpy(buf + off, resp, (size_t)(n - off < 8 ? n - off : 8));
         }
@@ -833,8 +1246,8 @@ static int read_status(status_t *s) {
     int r;
     memset(s, 0, sizeof(*s));
     if ((r = read_page(4, d)) != 0) return r;
-    s->proto = d[0]; s->pages = d[1]; s->uid_valid = d[2];
-    if (s->proto >= 4) { s->low_latency = d[3] & 1; s->build_flags = d[4]; }
+    s->proto = d[0]; s->uid_valid = d[2];
+    if (s->proto >= 4) { s->low_latency = d[3] & 1; s->extreme = s->proto >= 20 && (d[3] & 2); s->build_flags = d[4]; }
     if (s->proto >= 6) s->edid_flags = d[5];
     if ((r = read_page(0, d)) != 0) return r;
     s->flags = d[0]; s->in_w = le16(d + 1); s->in_h = le16(d + 3); s->colorspace = d[5];
@@ -861,6 +1274,7 @@ static int read_status(status_t *s) {
         if ((r = read_page(9, d)) != 0) return r;
         s->jpeg_peak = le24(d);
         s->sdram_clock = d[3];
+        s->usb_fast = d[4];
     }
     if (s->proto >= 4) {
         if ((r = read_page(11, d)) != 0) return r;
@@ -886,8 +1300,14 @@ static int read_status(status_t *s) {
         if ((r = read_page(17, d)) != 0) return r;
         for (int i = 0; i < 3; i++) s->link_err[i] = le16(d + 2 * i);
     }
+    s->layout = (s->flags & ST_ASPECT) ? 1 : 0;
+    if (s->proto >= 22 && !is_s_pid(dev_pid)) {
+        if ((r = read_page(18, d)) != 0) return r;
+        s->disp_w = le16(d); s->disp_h = le16(d + 2); s->layout_flags = d[4]; s->layout = d[5];
+    }
     return 0;
 }
+
 
 static const char *cs_name(uint8_t cs) {
     static const char *n[] = { "RGB", "YCbCr 4:2:2", "YCbCr 4:4:4", "YCbCr 4:2:0" };
@@ -905,17 +1325,23 @@ static const char *cs_desc(const status_t *s) {
 }
 
 static void frame_dims(const status_t *s, unsigned *w, unsigned *h) {
-    /* protocol >= 9: stock's 11 sizes (>= 12: then 640x360, 384x216, 320x240; >= 14: 2560x1440);
+    /* protocol >= 9: stock's 11 sizes (>= 12: then 640x360, 384x216, 320x240; >= 14: 2560x1440 and the MS2130S sizes);
      * before: 1080p, 720p, 1024x768, 640x480 */
-    static const unsigned short sz9[15][2] = {
+    static const unsigned short sz9[20][2] = {
         {1920, 1080}, {1600, 1200}, {1360, 768}, {1280, 1024}, {1280, 960}, {1280, 720},
         {1024, 768}, {800, 600}, {720, 576}, {720, 480}, {640, 480},
-        {640, 360}, {384, 216}, {320, 240}, {2560, 1440}};
+        {640, 360}, {384, 216}, {320, 240}, {2560, 1440}, {3840, 2160}, {4096, 2160},
+        {2560, 1080}, {1920, 1200}, {1280, 800}};
     static const unsigned short sz8[4][2] = {{1920, 1080}, {1280, 720}, {1024, 768}, {640, 480}};
     unsigned i = s->frame_idx ? s->frame_idx - 1u : 0u;
-    unsigned n = s->proto >= 14 ? 15u : s->proto >= 12 ? 14u : 11u;
+    unsigned n = s->proto >= 14 ? 20u : s->proto >= 12 ? 14u : 11u;
     if (s->proto >= 9) { if (i >= n) i = 0; *w = sz9[i][0]; *h = sz9[i][1]; }
     else               { if (i >= 4) i = 0;  *w = sz8[i][0]; *h = sz8[i][1]; }
+}
+
+static const char *fmt_name(const status_t *s) {
+    static const char *const n[] = { "YUY2", "MJPEG", "NV12", "RGB24" };    /* the last two: MS2130S */
+    return n[(uint8_t)(s->fmt_idx - 1) & 3];
 }
 
 static double in_fps(const status_t *s) { return s->frame_ticks ? 24e6 / s->frame_ticks : 0.0; }
@@ -944,14 +1370,24 @@ static bw_t bandwidth(const status_t *s) {
     unsigned ow, oh;
     frame_dims(s, &ow, &oh);
     /* SuperSpeed: 5 Gbps after 8b/10b = 500 MB/s raw; High-Speed bulk max = 13 x 512 B per 125 us */
-    b.link_mbps = (s->flags & 0x20) ? 500.0 : 53.248;
+    b.link_mbps = (s->flags & ST_SUPERSPEED) ? 500.0 : 53.248;
     if (s->proto < 2 || !s->hw_live || !s->htot || !s->vtot) return b;
-    b.out_fps = 480e6 / (s->pclk_div + 1) / ((double)s->htot * s->vtot);
+    if (s->pclk_div) {
+        b.out_fps = 480e6 / (s->pclk_div + 1) / ((double)s->htot * s->vtot);
+    } else {
+        /* MS2130S: the pixel clock has its own PLL and no divider to report. The output follows
+         * the input, or every nth frame of it, when that is within 1 % of the committed rate. */
+        double fps = s->interval_100ns ? 1e7 / s->interval_100ns : 0.0, in = in_fps(s);
+        if (s->fmt_idx == 1 && ow == 3840 && fps > 25) fps = 25;    /* all that USB carries */
+        double n = fps > 0 ? (double)(long)(in / fps + 0.5) : 0;
+        b.out_fps = (n >= 1 && in / n > fps * 0.99 && in / n < fps * 1.01) ? in / n : fps;
+    }
+    if (s->fmt_idx == 2 && !s->pclk_div) return b;   /* the MS2130S doesn't measure JPEG sizes */
     if (s->fmt_idx == 2) {
         b.frame = s->jpeg_avg;
         b.peak = s->jpeg_peak;
     } else {
-        b.frame = b.peak = (double)ow * oh * 2;
+        b.frame = b.peak = (double)ow * oh * (s->fmt_idx == 3 ? 1.5 : s->fmt_idx == 4 ? 3 : 2);
     }
     b.mbps = with_headers(b.frame) * b.out_fps / 1e6;
     b.peak_mbps = with_headers(b.peak) * b.out_fps / 1e6;
@@ -961,13 +1397,14 @@ static bw_t bandwidth(const status_t *s) {
 
 static void print_build(const status_t *s) {
     if (s->proto < 4) printf("unknown (status protocol %u < 4)\n", s->proto);
-    else if (!(s->build_flags & 2)) printf("unknown (built outside git)\n");
+    else if (!(s->build_flags & BUILD_GIT)) printf("unknown (built outside git)\n");
     else printf("git %08x, commit #%u%s\n", s->git_hash, s->git_count,
-                (s->build_flags & 1) ? ", dirty (uncommitted changes)" : "");
+                (s->build_flags & BUILD_DIRTY) ? ", dirty (uncommitted changes)" : "");
 }
 
 static const char *latency_name(const status_t *s) {
     if (s->proto < 4) return "low-latency single-buffer (fixed, firmware predates the toggle)";
+    if (s->extreme) return "extreme: low-latency single-buffer (can tear), all latency options on";
     return s->low_latency ? "low-latency single-buffer (can tear)" : "tear-free double-buffer (+1 frame)";
 }
 
@@ -979,10 +1416,10 @@ static const char *in_state_name(uint8_t st) {
 static void print_status(const status_t *s) {
     unsigned ow, oh;
     frame_dims(s, &ow, &oh);
-    if ((s->flags & 0x01) && (s->fit_flags & 4)) {
+    if ((s->flags & ST_LOCKED) && (s->fit_flags & FIT_NO_FRAMES)) {
         printf("HDMI input : a %.2f MHz clock but no picture: a bad cable or connection, or a source above\n"
                "             340 MHz (e.g. 4K60), whose clock is a quarter of the link rate\n", tmds_mhz(s));
-    } else if (s->flags & 0x01) {
+    } else if (s->flags & ST_LOCKED) {
         unsigned iw = s->in_w, ih = s->in_h;
         if (s->proto >= 11 && !iw) { iw = s->raw_w; ih = s->raw_h; } /* unsupported size */
         printf("HDMI input : %ux%u @ %.3f Hz, %s, ", iw, ih, in_fps(s), cs_desc(s));
@@ -1009,22 +1446,27 @@ static void print_status(const status_t *s) {
             }
         }
         printf("HDMI audio : %u Hz%s%s\n", s->audio_rate,
-               s->audio_rate > 48000 ? " (unsupported: the MS2130 audio path only takes <= 48 kHz)"
+               s->audio_rate > 48000 && s->proto < 18 ? " (unsupported: this firmware only takes <= 48 kHz)"
+               : s->audio_rate > 96000 ? " (unsupported)"
                : s->audio_rate != 48000 ? " (ASRC -> 48000 Hz)" : "",
-               (s->aud_health & 1) ? ", RX audio FIFO stuck" : "");
+               (s->aud_health & AUD_WEDGED) ? ", RX audio FIFO stuck" : "");
     } else {
         printf("HDMI input : NO SIGNAL (+5V %s, TMDS clock %s)\n",
-               (s->flags & 0x02) ? "present" : "absent",
-               (s->flags & 0x04) ? "stable" : "not stable");
+               (s->flags & ST_5V) ? "present" : "absent",
+               (s->flags & ST_CLOCK) ? "stable" : "not stable");
     }
     printf("UVC output : %s %ux%u @ %.2f fps, %s%s\n",
-           s->fmt_idx == 2 ? "MJPEG" : "YUY2", ow, oh,
+           fmt_name(s), ow, oh,
            s->interval_100ns ? 1e7 / s->interval_100ns : 0.0,
-           (s->flags & 0x08) ? ((s->flags & 0x10) ? ((s->fit_flags & 2) ? "streaming OUT OF RANGE screen"
+           (s->flags & ST_STREAMING) ? ((s->flags & ST_SCREEN) ? ((s->fit_flags & FIT_OOR) ? "streaming OUT OF RANGE screen"
                                                                          : "streaming NO SIGNAL screen")
                                                   : "streaming live") : "idle",
-           (s->flags & 0x80) ? ", pillarbox" : ", stretch");
-    if (s->proto >= 11 && (s->flags & 0x01) && !(s->fit_flags & 4)) {
+           s->layout == 2 ? ", native" : s->layout ? ", pillarbox" : ", stretch");
+    if (s->proto >= 22 && (s->flags & ST_LOCKED) && s->disp_w)
+        printf("Picture    : %ux%u %s, %s\n", s->disp_w, s->disp_h,
+               (s->layout_flags & 1) ? "at (0, 0)" : "centred",
+               (s->layout_flags & 2) ? "1:1 (pixel-exact)" : "scaled");
+    if (s->proto >= 11 && (s->flags & ST_LOCKED) && !(s->fit_flags & FIT_NO_FRAMES)) {
         char load[48] = "";
         if (s->sdram_load) snprintf(load, sizeof load, ", SDRAM load %u Mpx/s", s->sdram_load);
         switch (s->in_state) {
@@ -1034,50 +1476,53 @@ static void print_status(const status_t *s) {
         case 3: printf("Input fit  : OUT OF RANGE, unsupported input size %ux%u (htot %u)\n",
                        s->raw_w, s->raw_h, s->in_htot); break;
         case 4: printf("Input fit  : OUT OF RANGE, too fast for this output mode%s%s\n", load,
-                       (s->fit_flags & 1) ? "" : " (fit off)"); break;
+                       (s->fit_flags & FIT_ON) ? "" : " (fit off)"); break;
         default: break;
         }
-        printf("Fit policy : %s\n", (s->fit_flags & 1) ? "fit (over-budget inputs stored narrower)"
+        printf("Fit policy : %s\n", (s->fit_flags & FIT_ON) ? "fit (over-budget inputs stored narrower)"
                                                        : "strict (over-budget inputs show OUT OF RANGE)");
     }
     bw_t b = bandwidth(s);
     if (b.valid) {
         printf("Bandwidth  : %.1f MB/s video (%.1f%% of %s), output %.3f fps\n", b.mbps,
-               100.0 * b.mbps / b.link_mbps, (s->flags & 0x20) ? "SuperSpeed" : "High-Speed bulk max",
+               100.0 * b.mbps / b.link_mbps, (s->flags & ST_SUPERSPEED) ? "SuperSpeed" : "High-Speed bulk max",
                b.out_fps);
         if (s->fmt_idx == 2)
             printf("MJPEG      : %.1f KB/frame avg, %.1f KB last, %.1f KB peak (%.1f MB/s peak, %.1f:1 vs YUY2)\n",
                    s->jpeg_avg / 1000.0, s->jpeg_last / 1000.0, s->jpeg_peak / 1000.0, b.peak_mbps,
                    s->jpeg_avg ? (double)ow * oh * 2 / s->jpeg_avg : 0.0);
-    } else if (s->proto >= 2 && (s->flags & 0x08)) {
+    } else if (s->proto >= 2 && (s->flags & ST_STREAMING)) {
         printf("Bandwidth  : NO SIGNAL screen (CPU-paced, negligible)\n");
     } else if (s->proto < 2) {
         printf("Bandwidth  : needs firmware with status protocol >= 2\n");
+    } else if (s->hw_live && s->fmt_idx == 2 && !s->pclk_div) {
+        printf("Bandwidth  : not measured for MJPEG on this board\n");
     }
     printf("FRC mode   : %s\n", latency_name(s));
-    if (s->proto >= 16) {
-        static const char *const mhz[4] = { "180", "210", "282", "?" };
-        printf("SDRAM      : %s MHz, %s\n", mhz[s->sdram_clock & 3u],
-               (s->sdram_clock & 0x80u) ? "282 MHz test at boot passed"
-               : (s->sdram_clock & 0x40u) ? "282 MHz test at boot failed (stays at 210)"
+    if (s->proto >= 16 && !is_s_pid(dev_pid)) {           /* that one has no choice of clocks */
+        printf("SDRAM      : %s MHz, %s\n", sdram_mhz[s->sdram_clock & 7u],
+               (s->sdram_clock & SDRAM_PASSED) ? "282 MHz test at boot passed"
+               : (s->sdram_clock & SDRAM_TESTED) ? "282 MHz test at boot failed (stays at 210)"
                                           : "not tested for 282 MHz (fast-sdram off at boot)");
     }
+    if (s->proto >= 20 && !is_s_pid(dev_pid))
+        printf("USB bus    : %s MHz\n", usb_mhz[s->usb_fast & 3u]);
     if (s->proto >= 6)
         printf("EDID       : %s%s%s\n", edid_src_name(s->edid_flags & 3),
-               (s->edid_flags & 4) ? ", custom saved for boot" : "",
-               (s->edid_flags & 8) ? ", HPD low (source re-reading)" : "");
+               (s->edid_flags & EDID_SAVED) ? ", custom saved for boot" : "",
+               (s->edid_flags & EDID_PULSE) ? ", HPD low (source re-reading)" : "");
     if (s->proto >= 10)
-        printf("HPD        : %s, %s\n", (s->edid_flags & 0x20) ? "high" : "low (source sees no display)",
-               (s->edid_flags & 0x10) ? "on-stream policy (high only while a UVC/UAC stream is open)"
+        printf("HPD        : %s, %s\n", (s->edid_flags & EDID_HPD_HIGH) ? "high" : "low (source sees no display)",
+               (s->edid_flags & EDID_ON_STREAM) ? "on-stream policy (high only while a UVC/UAC stream is open)"
                                       : "always-high policy");
-    printf("UAC audio  : %s%s", (s->flags & 0x40) ? "streaming (0.19 MB/s)" : (s->audio_alt ? "armed" : "idle"),
+    printf("UAC audio  : %s%s", (s->flags & ST_AUDIO) ? "streaming (0.19 MB/s)" : (s->audio_alt ? "armed" : "idle"),
            s->audio_mute ? ", muted" : "");
     if (s->proto >= 8) {
         printf(", volume %.0f dB", s->volume / 256.0);
         if (s->aud_recovers) printf(", %u RX FIFO recoveries", s->aud_recovers);
     }
     printf("\n");
-    printf("USB link   : %s\n", (s->flags & 0x20) ? "SuperSpeed (5 Gbps)" : "High-Speed (480 Mbps)");
+    printf("USB link   : %s\n", (s->flags & ST_SUPERSPEED) ? "SuperSpeed (5 Gbps)" : "High-Speed (480 Mbps)");
     printf("Flash UID  : ");
     if (s->uid_valid) {
         for (int i = 0; i < s->uid_len; i++) printf("%02X", s->uid[i]);
@@ -1099,22 +1544,25 @@ static void print_json(const status_t *s) {
            "\"volume_db\":%.2f,\"gain\":%u,\"rate_unsupported\":%s,\"fifo_stuck\":%s,\"fifo_recoveries\":%u,"
            "\"fifo_sts\":%u},"
            "\"output\":{\"format\":\"%s\",\"width\":%u,\"height\":%u,\"fps\":%.3f,"
-           "\"streaming\":%s,\"nosignal_screen\":%s,\"pillarbox\":%s},"
+           "\"streaming\":%s,\"nosignal_screen\":%s,\"pillarbox\":%s,\"layout\":\"%s\"},"
            "\"usb_superspeed\":%s,",
-           s->proto, (s->flags & 1) ? "true" : "false", (s->flags & 2) ? "true" : "false",
-           (s->flags & 4) ? "true" : "false", s->in_w, s->in_h, in_fps(s), s->frame_ticks,
+           s->proto, (s->flags & ST_LOCKED) ? "true" : "false", (s->flags & ST_5V) ? "true" : "false",
+           (s->flags & ST_CLOCK) ? "true" : "false", s->in_w, s->in_h, in_fps(s), s->frame_ticks,
            cs_name(s->colorspace), s->proto < 7 ? "unknown" : s->rgb_full ? "full" : "limited",
            s->proto < 7 || s->avi_q == 0xFF ? -1 : (int)s->avi_q, s->avi_vic, s->proto < 7 ? 8u : s->bpc, tmds_mhz(s),
            s->proto < 17 || s->link_err[0] == 0xFFFF ? -1 : (int)s->link_err[0],
            s->proto < 17 || s->link_err[1] == 0xFFFF ? -1 : (int)s->link_err[1],
            s->proto < 17 || s->link_err[2] == 0xFFFF ? -1 : (int)s->link_err[2], s->audio_rate,
-           (s->flags & 0x40) ? "true" : "false", s->audio_alt, s->audio_mute ? "true" : "false",
-           s->volume / 256.0, s->aud_gain, (s->aud_health & 2) ? "true" : "false",
-           (s->aud_health & 1) ? "true" : "false", s->aud_recovers, s->aud_fifo_sts,
-           s->fmt_idx == 2 ? "MJPEG" : "YUY2", ow, oh,
+           (s->flags & ST_AUDIO) ? "true" : "false", s->audio_alt, s->audio_mute ? "true" : "false",
+           s->volume / 256.0, s->aud_gain, (s->aud_health & AUD_BAD_RATE) ? "true" : "false",
+           (s->aud_health & AUD_WEDGED) ? "true" : "false", s->aud_recovers, s->aud_fifo_sts,
+           fmt_name(s), ow, oh,
            s->interval_100ns ? 1e7 / s->interval_100ns : 0.0,
-           (s->flags & 0x08) ? "true" : "false", (s->flags & 0x10) ? "true" : "false",
-           (s->flags & 0x80) ? "true" : "false", (s->flags & 0x20) ? "true" : "false");
+           (s->flags & ST_STREAMING) ? "true" : "false", (s->flags & ST_SCREEN) ? "true" : "false",
+           (s->flags & ST_ASPECT) ? "true" : "false", layout_name(s->layout), (s->flags & ST_SUPERSPEED) ? "true" : "false");
+    if (s->proto >= 22 && s->disp_w)
+        printf("\"picture\":{\"width\":%u,\"height\":%u,\"top_left\":%s,\"one_to_one\":%s},",
+               s->disp_w, s->disp_h, (s->layout_flags & 1) ? "true" : "false", (s->layout_flags & 2) ? "true" : "false");
     bw_t b = bandwidth(s);
     if (b.valid)
         printf("\"bandwidth\":{\"video_mb_s\":%.3f,\"video_peak_mb_s\":%.3f,\"link_mb_s\":%.3f,"
@@ -1124,26 +1572,29 @@ static void print_json(const status_t *s) {
     else
         printf("\"bandwidth\":null,");
     if (s->proto >= 4)
-        printf("\"low_latency\":%s,\"build\":{\"git\":\"%08x\",\"count\":%u,\"dirty\":%s,\"valid\":%s},",
+        printf("\"latency\":\"%s\",\"low_latency\":%s,\"build\":{\"git\":\"%08x\",\"count\":%u,\"dirty\":%s,\"valid\":%s},",
+               s->extreme ? "extreme" : s->low_latency ? "low" : "tearfree",
                s->low_latency ? "true" : "false", s->git_hash, s->git_count,
-               (s->build_flags & 1) ? "true" : "false", (s->build_flags & 2) ? "true" : "false");
+               (s->build_flags & BUILD_DIRTY) ? "true" : "false", (s->build_flags & BUILD_GIT) ? "true" : "false");
     if (s->proto >= 16)
         printf("\"sdram_mhz\":%s,\"sdram_282_tested\":%s,\"sdram_282_ok\":%s,",
-               (const char *[]){ "180", "210", "282", "null" }[s->sdram_clock & 3u],   /* null: PLL2 not locked */
-               (s->sdram_clock & 0x40u) ? "true" : "false",
-               (s->sdram_clock & 0x80u) ? "true" : "false");
+               sdram_mhz[s->sdram_clock & 7u][0] == '?' ? "null" : sdram_mhz[s->sdram_clock & 7u],
+               (s->sdram_clock & SDRAM_TESTED) ? "true" : "false",
+               (s->sdram_clock & SDRAM_PASSED) ? "true" : "false");
+    if (s->proto >= 20 && !is_s_pid(dev_pid))
+        printf("\"usb_bus_mhz\":%s,", s->usb_fast < 3u ? usb_mhz[s->usb_fast] : "null");
     if (s->proto >= 6)
         printf("\"edid\":{\"live\":\"%s\",\"saved\":%s,\"hpd_pulse\":%s},",
                (const char *[]){ "builtin", "uploaded", "saved", "monitor" }[s->edid_flags & 3],
-               (s->edid_flags & 4) ? "true" : "false", (s->edid_flags & 8) ? "true" : "false");
+               (s->edid_flags & EDID_SAVED) ? "true" : "false", (s->edid_flags & EDID_PULSE) ? "true" : "false");
     if (s->proto >= 10)
         printf("\"hpd\":{\"policy\":\"%s\",\"high\":%s},",
-               (s->edid_flags & 0x10) ? "on-stream" : "always", (s->edid_flags & 0x20) ? "true" : "false");
+               (s->edid_flags & EDID_ON_STREAM) ? "on-stream" : "always", (s->edid_flags & EDID_HPD_HIGH) ? "true" : "false");
     if (s->proto >= 11)
         printf("\"fit\":{\"state\":\"%s\",\"policy\":\"%s\",\"oor_screen\":%s,\"no_frames\":%s,\"stored_width\":%u,"
                "\"sdram_load_mpx_s\":%u,\"raw_width\":%u,\"raw_height\":%u,\"input_htot\":%u},",
-               in_state_name(s->in_state), (s->fit_flags & 1) ? "fit" : "strict",
-               (s->fit_flags & 2) ? "true" : "false", (s->fit_flags & 4) ? "true" : "false",
+               in_state_name(s->in_state), (s->fit_flags & FIT_ON) ? "fit" : "strict",
+               (s->fit_flags & FIT_OOR) ? "true" : "false", (s->fit_flags & FIT_NO_FRAMES) ? "true" : "false",
                s->mem_w, s->sdram_load, s->raw_w, s->raw_h,
                s->in_htot);
     printf("\"uid\":");
@@ -1176,6 +1627,7 @@ typedef struct {
 static const timing_t T_1440P30 = { 120750, 2560, 160, 48, 32, 1440, 41, 3, 5, 1, 0 }; /* CVT-RB, built-in DTD #5 */
 static const timing_t T_1080P60 = { 148500, 1920, 280, 88, 44, 1080, 45, 4, 5, 1, 1 };
 static const timing_t T_720P60  = {  74250, 1280, 370, 110, 40, 720, 30, 5, 5, 1, 1 };
+static const timing_t T_1080P120 = { 297000, 1920, 280, 88, 44, 1080, 45, 4, 5, 1, 1 };
 static const timing_t T_720P120 = { 148500, 1280, 370, 110, 40, 720, 30, 5, 5, 1, 1 };
 static const timing_t T_1024X768 = { 65000, 1024, 320, 24, 136, 768, 38, 3, 6, 0, 0 };
 static const timing_t T_800X600  = { 40000,  800, 256, 40, 128, 600, 28, 1, 4, 1, 1 };
@@ -1210,6 +1662,11 @@ static const preset_t presets[] = {
       "OMS 1440p30", 7, 600, 340, 0x20, 0x00, { STD_UNUSED },
       { &T_1440P30, NULL }, 24, 60, 30, 45, 13,
       { 1 }, 1, 0, 33, 0 },
+    { "1080p120", "1080p120 and 1080p60, 1080p60 preferred (consoles with a 120 Hz option); captured at up to "
+                  "60 fps, softer at 120 Hz",
+      "OMS 1080p120", 8, 600, 340, 0x21, 0x08, { STD_UNUSED },
+      { &T_1080P60, &T_1080P120 }, 24, 121, 30, 136, 30,
+      { 16, 63, 4, 1 }, 4, 1, 60, 0 },
     { "720p120", "720p120 preferred (high-frame-rate capture), 720p60 fallback, nothing larger",
       "OMS 720p120", 4, 600, 340, 0x20, 0x00, { STD_UNUSED },
       { &T_720P120, &T_720P60 }, 48, 121, 30, 95, 15,
@@ -1354,7 +1811,7 @@ static int edid_apply_op(uint8_t flags) {
     static const char *err[] = { "ok", "no flash store (flash smaller than 128 KB?)",
                                  "flash write/verify failed", "?", "not a valid EDID (bad header or > 1 extension)" };
     uint8_t cmd[8] = { OP_EDID, 0x03, flags }, resp[8];
-    int r = hid_xfer(cmd, resp, (flags & EDID_APPLY_SAVE) ? 3000 : CTRL_TIMEOUT_MS);
+    int r = hid_xfer(cmd, resp, (flags & EDID_APPLY_SAVE) ? SAVE_TIMEOUT_MS : CTRL_TIMEOUT_MS);
     if (r < 0) return r;
     if (resp[0] != OP_EDID || resp[1] != 0x03) return 1;
     if (resp[2] != 0) {
@@ -1393,7 +1850,10 @@ static int write_file(const char *path, const uint8_t *buf, size_t n) {
         if (f) fclose(f);
         return 3;
     }
-    fclose(f);
+    if (fclose(f) != 0) {       /* the last bytes are only written here: a full disk */
+        fprintf(stderr, "Cannot write %s\n", path);
+        return 3;
+    }
     return 0;
 }
 
@@ -1433,9 +1893,23 @@ static int edid_cmd(int argc, char **argv, int argi) {
     const char *sub = argi < argc ? argv[argi] : "info";
     uint8_t e[256], info[8];
     int r, save = 0;
+    int n = argc - argi - 1; /* arguments after the subcommand */
 
-    for (int i = argi + 1; i < argc; i++)
-        if (strcmp(argv[i], "--save") == 0) save = 1;
+    /* Every subcommand takes exactly what the usage text says; checked before anything is sent */
+    if (strcmp(sub, "info") == 0) {
+        if (n > 0) return 2;
+    } else if (strcmp(sub, "get") == 0) {
+        if (n > 1 || (n == 1 && argv[argi + 1][0] == '-')) return 2;
+    } else if (strcmp(sub, "set") == 0 || strcmp(sub, "default") == 0) {
+        if (strcmp(sub, "set") == 0) {
+            if (n < 1 || argv[argi + 1][0] == '-') return 2;
+            n--;
+        }
+        if (n > 1 || (n == 1 && strcmp(argv[argc - 1], "--save") != 0)) return 2;
+        save = n;
+    } else {
+        return 2;
+    }
 
     if ((r = edid_info(info)) != 0) {
         if (r == 1) fprintf(stderr, "Firmware has no live EDID op (needs status protocol >= 6)\n");
@@ -1464,7 +1938,6 @@ static int edid_cmd(int argc, char **argv, int argi) {
         const char *what = "built-in";
         uint8_t flags = save ? EDID_APPLY_SAVE : 0;
         if (strcmp(sub, "set") == 0) {
-            if (argi + 1 >= argc || strcmp(argv[argi + 1], "--save") == 0) return 2;
             if ((r = load_edid_arg(argv[argi + 1], e, &what)) != 0) return r;
             if ((r = edid_upload(e)) != 0) return r;
         } else {
@@ -1495,7 +1968,8 @@ static int edid_offline_cmd(int argc, char **argv, int argi) {
         for (size_t i = 0; i < NUM_PRESETS; i++) printf("%-10s %s\n", presets[i].name, presets[i].desc);
         return 0;
     }
-    if (argi + 2 < argc && strcmp(argv[argi], "export") == 0) {
+    if (argi < argc && strcmp(argv[argi], "export") == 0) {
+        if (argi + 3 != argc || argv[argi + 2][0] == '-') return 2;
         const preset_t *pr = find_preset(argv[argi + 1]);
         uint8_t e[256];
         if (!pr) {
@@ -1509,25 +1983,41 @@ static int edid_offline_cmd(int argc, char **argv, int argi) {
     return -100; /* not an offline command */
 }
 
+/* A hexadecimal number and nothing else */
+static int hex_arg(const char *arg, unsigned long *v) {
+    char *end;
+    if (arg[0] == '-' || arg[0] == '+') return 0;
+    *v = strtoul(arg, &end, 16);
+    return end != arg && *end == '\0';
+}
+
 static void usage(const char *p) {
     fprintf(stderr,
         "Usage: %s [-s SERIAL | -i INDEX] [command]\n"
         "  status        Print live HDMI input / UVC output / audio telemetry (default)\n"
         "  json          Same as status, as one JSON object\n"
         "  watch [ms]    Re-print status every ms milliseconds (default 1000, min 100)\n"
+        "                -s and -i go before the command\n"
         "  list          List connected sticks with their serial numbers\n"
+        "                With several sticks, only status, json, watch, flash and version work\n"
+        "                without -s or -i (on the first stick)\n"
         "  flash         Read the SPI flash JEDEC ID and Unique ID live (debug op 0xDA)\n"
         "  version       Print the firmware git build ID\n"
         "  backup FILE   Save two matching reads of the complete SPI flash to a new file\n"
         "  flashread ADDR LEN\n"
-        "                Hex-dump SPI flash (both hex) via the 0xF7 op; repeated lines print '*'\n"
-        "  latency [low|tearfree] [--save]\n"
+        "                Hex-dump SPI flash (both hex, LEN up to 100000) via the 0xF7 op; repeated\n"
+        "                lines print '*'\n"
+        "  latency [low|tearfree|extreme] [--save]\n"
         "                Show or set the FRC buffer mode: low = single-buffer (~1 frame less\n"
         "                latency, can tear), tearfree = double-buffer (built-in default).\n"
         "                At 2560x1440: low = newest input frame and the first copy of 30 fps\n"
-        "                games (YUY2), tearfree = one input frame older\n"
-        "  pillarbox [on|off] [--save]\n"
-        "                Show or set aspect-preserving pillarbox/letterbox (built-in default: on)\n"
+        "                games (YUY2), tearfree = one input frame older. extreme = low with every\n"
+        "                other latency option on (first-copy, fast-sdram, fast-usb), whatever their own\n"
+        "                settings say. It overclocks the stick, see there. Use --save and restart the\n"
+        "                stick once: fast-sdram needs its test at boot\n"
+        "  pillarbox [on|off|native] [--save]\n"
+        "                Show or set aspect-preserving pillarbox/letterbox (built-in default: on);\n"
+        "                native puts the input 1:1 in the top-left corner (MS2130/MS2131)\n"
         "                --save also stores the (new or current) value in SPI flash as the boot default\n"
         "  usb2 [on|off]  Show or save forcing USB 2.0 High-Speed at boot (testing; needs a replug)\n"
         "  fit [on|off] [--save]\n"
@@ -1535,32 +2025,53 @@ static void usage(const char *p) {
         "                1080p60): on = store them narrower and show them, a bit softer (built-in\n"
         "                default); off = show the OUT OF RANGE screen instead\n"
         "  first-copy [on|off] [--save]\n"
-        "                At 2560x1440 with latency low: search for the first copy of a 30 fps game\n"
-        "                (built-in default: on). off avoids the search frames, whose bottom lines can\n"
-        "                be one input frame newer with 60 fps content\n"
+        "                With latency low, 30 fps YUY2 from a 60 Hz source: search for the first copy of\n"
+        "                a 30 fps game (built-in default: on). off avoids the search frames, whose bottom lines can\n"
+        "                be one input frame newer with 60 fps content. extreme forces the search on\n"
         "  fast-sdram [on|off] [--save]\n"
         "                At 2560x1440 with latency low: run the SDRAM at 282 MHz instead of 210, for\n"
         "                ~6 ms less latency. An overclock (stock: 180), so off by default. To turn it\n"
         "                on, save it and replug: the stick then tests its chip at every boot, and only\n"
-        "                uses 282 MHz if that passes (see 'status'). off works from the next stream start\n"
+        "                uses 282 MHz if that passes (see 'status'). extreme overrides off\n"
+        "  fast-usb [on|off] [--save]\n"
+        "                At 2560x1440 YUY2 with latency low on USB 3.0: run the bus of the USB core at\n"
+        "                320 MHz instead of 250 while the stream runs, for ~3 ms less latency together\n"
+        "                with fast-sdram on. An overclock, so off by default; works from the next stream\n"
+        "                start. extreme overrides off. If USB fails, close the capture app, replug and\n"
+        "                run latency low --save, fast-usb off --save and fast-sdram off --save\n"
+        "                before reopening the stream\n"
         "  hdr [on|off] [--save]\n"
-        "                MS2131: on = the source sees the HDR support of the monitor on HDMI OUT and\n"
+        "                MS2131, MS2131S: on = the source sees the HDR support of the monitor on HDMI OUT and\n"
         "                can send HDR, which the monitor then gets with its metadata; the capture\n"
         "                shows HDR video washed out. off = HDR removed, as stock (built-in default)\n"
         "  jack-level [DB|mute] [--save]\n"
-        "                MS2131 cards with jacks: show or set the level of the 3.5 mm output,\n"
+        "                MS2131 and MS2131S cards with jacks: show or set the level of the 3.5 mm output,\n"
         "                -73 to +6 dB (built-in default: +6, as stock). Only the jack: the USB audio\n"
         "                and HDMI OUT stay as they are\n"
+        "  line-in [on|off] [--save]\n"
+        "                MS2131S cards with jacks: on = mix the line-in jack into the USB audio\n"
+        "                (built-in default: off). A microphone is mixed in by itself while it is plugged in\n"
+        "  pattern [off|bars|grid|hgrey|...]\n"
+        "                Test pattern in the USB capture only (HDMI OUT keeps the live picture). Not\n"
+        "                saved; a capture blank goes over it\n"
+        "  blank [off|on|black|white|red|green|blue] [--out|--capture] [--mute]\n"
+        "                A solid colour in place of the picture, on HDMI OUT and in the USB capture\n"
+        "                (--out / --capture: only that one, the other stays live). --mute: their audio\n"
+        "                too. Not saved: off again after a replug\n"
         "  hpd [always|on-stream] [--save]\n"
         "                Show or set the HPD policy: always = source always sees a display (built-in\n"
         "                default); on-stream = like stock, HPD only while a UVC/UAC stream is open\n"
         "                (lowest idle power; the source re-modesets at each stream start)\n"
-        "  restart       Restart the firmware without a replug (not after a flash: that needs a replug)\n"
+        "  restart [--reload]\n"
+        "                Restart the firmware without a replug. It starts the firmware that is in\n"
+        "                memory, not a newly flashed one. --reload: load the image from the\n"
+        "                flash again first, as a replug does, and wait until the card is back\n"
         "  settings [reset]\n"
         "                Show the saved boot defaults (and saved EDID), or clear them all\n"
         "  edid [info]   Show the live EDID source and preferred mode\n"
         "  edid get [FILE]\n"
         "                Hex-dump the live EDID, or save it as a binary file (for edid-decode)\n"
+        "                A FILE of edid get, set or export must not start with '-' (write ./-name)\n"
         "  edid set PRESET|FILE [--save]\n"
         "                Load a preset or a 128/256-byte EDID file live and pulse HPD so the\n"
         "                source re-reads it; --save also makes it the boot EDID\n"
@@ -1569,28 +2080,173 @@ static void usage(const char *p) {
         "  edid presets  List presets          edid export PRESET FILE   Write a preset to a file\n", p);
 }
 
+/* Checked before a stick is opened */
+static long watch_ms = 1000;
+static unsigned long fr_addr, fr_len;
+
+static int status_cmd(int argc, char **argv, int argi) {
+    status_t s;
+    int r = read_status(&s);
+    (void)argc; (void)argv; (void)argi;
+    if (r == 0) print_status(&s);
+    return r;
+}
+
+static int json_cmd(int argc, char **argv, int argi) {
+    status_t s;
+    int r = read_status(&s);
+    (void)argc; (void)argv; (void)argi;
+    if (r == 0) print_json(&s);
+    return r;
+}
+
+static int version_cmd(int argc, char **argv, int argi) {
+    status_t s;
+    int r = read_status(&s);
+    (void)argc; (void)argv; (void)argi;
+    if (r == 0) print_build(&s);
+    return r;
+}
+
+static int flash_cmd(int argc, char **argv, int argi) {
+    (void)argc; (void)argv; (void)argi;
+    return print_flash();
+}
+
+static int flashread_cmd(int argc, char **argv, int argi) {
+    (void)argc; (void)argv; (void)argi;
+    return print_flashread((uint32_t)fr_addr, (uint32_t)fr_len);
+}
+
+static int backup_cmd(int argc, char **argv, int argi) {
+    return argi + 1 == argc ? backup_flash(argv[argi]) : 2;
+}
+
+static int restart_or_reload_cmd(int argc, char **argv, int argi) {
+    if (argi == argc) return restart_cmd();
+    return argi + 1 == argc && strcmp(argv[argi], "--reload") == 0 ? reload_cmd() : 2;
+}
+
+static int watch_cmd(int argc, char **argv, int argi) {
+    status_t s;
+    int r;
+    (void)argc; (void)argv; (void)argi;
+    long ms = watch_ms;
+    if (ms < 100) ms = 100; /* never hammer EP0/HID */
+#ifdef _WIN32
+    /* conhost/cmd need this for the clear-screen escape below (Windows 10 and later) */
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD mode;
+    if (GetConsoleMode(out, &mode)) SetConsoleMode(out, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+#endif
+    /* Hold IF 4 only while reading, so llmon / ms2130_reg / a second ctl can use it in between */
+    hid_release();
+    for (;;) {
+        if ((r = hid_claim()) < 0) {
+            if (!retry_claim(r)) break;
+            sleep_ms(ms); /* someone else is mid-transaction; try next tick */
+            continue;
+        }
+        r = read_status(&s);
+        hid_release();
+#ifdef _WIN32
+        if (r == HID_ERR_BUSY) {
+            sleep_ms(ms);
+            continue;
+        }
+#endif
+        if (r != 0) break;
+        printf("\033[H\033[2J");
+        print_status(&s);
+        fflush(stdout);
+        sleep_ms(ms);
+    }
+    return r;
+}
+
+/* The commands besides settings[]. Each gets the arguments after its name. They return 0, 1 = the firmware doesn't
+ * know the request, 2 = wrong arguments, 3 = failed and the message is printed, or a transport error < 0 */
+#define CMD_NO_ARGS   1     /* else "status -s SERIAL" would ignore the choice and show the first stick */
+/* Several sticks and none chosen: the first one, as listed, only for the commands that can
+ * change nothing on it. The others must not reach a stick the user did not mean, so they
+ * keep index < 0: the only stick of the listing it is opened from, or none. */
+#define CMD_ANY_STICK 2
+/* The replies are raw bytes, which can't be told apart from another program's reply, so on Windows nobody else may
+ * use the interface meanwhile */
+#define CMD_EXCLUSIVE 4
+typedef struct {
+    const char *name;
+    int flags;
+    int (*run)(int argc, char **argv, int argi);
+} command_t;
+static const command_t commands[] = {
+    { "status", CMD_NO_ARGS | CMD_ANY_STICK, status_cmd },
+    { "json", CMD_NO_ARGS | CMD_ANY_STICK, json_cmd },
+    { "version", CMD_NO_ARGS | CMD_ANY_STICK, version_cmd },
+    { "flash", CMD_NO_ARGS | CMD_ANY_STICK, flash_cmd },
+    { "watch", CMD_ANY_STICK, watch_cmd },
+    { "list", CMD_NO_ARGS, NULL },          /* opens no stick */
+    { "flashread", CMD_EXCLUSIVE, flashread_cmd },
+    { "backup", CMD_EXCLUSIVE, backup_cmd },
+    { "latency", 0, latency_cmd },
+    { "pillarbox", 0, pillarbox_cmd },
+    { "settings", 0, settings_cmd },
+    { "jack-level", 0, jack_level_cmd },
+    { "restart", 0, restart_or_reload_cmd },
+    { "pattern", 0, pattern_cmd },
+    { "blank", 0, blank_cmd },
+    { "usb2", 0, usb2_cmd },
+    { "edid", 0, edid_cmd },
+};
+#define N_COMMANDS (sizeof commands / sizeof *commands)
+
 int main(int argc, char **argv) {
     const char *serial = NULL;
-    int index = 0, argi = 1, ret = 0;
+    int index = -1, argi = 1, ret = 0;
     while (argi + 1 < argc && argv[argi][0] == '-') {
         if (strcmp(argv[argi], "-s") == 0) serial = argv[argi + 1];
-        else if (strcmp(argv[argi], "-i") == 0) index = atoi(argv[argi + 1]);
-        else { usage(argv[0]); return 1; }
+        else if (strcmp(argv[argi], "-i") == 0) {
+            char *end;
+            long v = strtol(argv[argi + 1], &end, 10);
+            if (end == argv[argi + 1] || *end != '\0' || v < 0 || v != (int)v) { usage(argv[0]); return 1; }
+            index = (int)v;
+        } else { usage(argv[0]); return 1; }
         argi += 2;
     }
+    if (serial && (!*serial || index >= 0)) { usage(argv[0]); return 1; }
     const char *cmd = argi < argc ? argv[argi] : "status";
-    if (strcmp(cmd, "status") && strcmp(cmd, "json") && strcmp(cmd, "watch") && strcmp(cmd, "list")
-        && strcmp(cmd, "flash") && strcmp(cmd, "version") && strcmp(cmd, "latency")
-        && strcmp(cmd, "backup") && strcmp(cmd, "flashread") && strcmp(cmd, "pillarbox") && strcmp(cmd, "settings")
-        && strcmp(cmd, "edid") && strcmp(cmd, "usb2") && strcmp(cmd, "hpd") && strcmp(cmd, "fit")
-        && strcmp(cmd, "first-copy") && strcmp(cmd, "fast-sdram") && strcmp(cmd, "hdr") && strcmp(cmd, "jack-level")
-        && strcmp(cmd, "restart")) {
+    const command_t *c = NULL;
+    const setting_t *set = NULL;
+    for (size_t i = 0; i < N_COMMANDS; i++) if (strcmp(cmd, commands[i].name) == 0) c = &commands[i];
+    for (size_t i = 0; i < N_SETTINGS; i++) if (strcmp(cmd, settings[i].name) == 0) set = &settings[i];
+    int flags = c ? c->flags : 0;
+    if ((!c && !set) || ((flags & CMD_NO_ARGS) && argi + 1 < argc)) {
         usage(argv[0]);
         return 1;
     }
+    if (strcmp(cmd, "watch") == 0 && argi + 1 < argc) {
+        char *end;
+        watch_ms = strtol(argv[argi + 1], &end, 10);
+        if (argi + 2 != argc || end == argv[argi + 1] || *end != '\0' || watch_ms < 0 || watch_ms > 3600000L) {
+            usage(argv[0]);
+            return 1;
+        }
+    }
     if (strcmp(cmd, "edid") == 0) {
         int o = edid_offline_cmd(argc, argv, argi + 1);
+        if (o == 2) usage(argv[0]);
         if (o != -100) return o ? 1 : 0;
+    }
+    if (strcmp(cmd, "flashread") == 0) {
+        if (argi + 3 != argc || !hex_arg(argv[argi + 1], &fr_addr) || !hex_arg(argv[argi + 2], &fr_len)) {
+            usage(argv[0]);
+            return 1;
+        }
+        if (fr_len == 0 || fr_len > FLASHREAD_MAX || fr_addr >= FLASH_ADDR_END || fr_len > FLASH_ADDR_END - fr_addr) {
+            fprintf(stderr, "flashread: ADDR + LEN must end at or below 0x%lX, with LEN from 1 to 0x%lX\n",
+                    FLASH_ADDR_END, FLASHREAD_MAX);
+            return 1;
+        }
     }
     if (hid_init() < 0) return 1;
     if (strcmp(cmd, "list") == 0) {
@@ -1598,119 +2254,22 @@ int main(int argc, char **argv) {
         hid_exit();
         return ret;
     }
-    /* flashread: the 0xF7 replies are raw bytes, which can't be told apart from another program's
-       reply, so on Windows nobody else may use the interface meanwhile */
-    if (open_device(serial, index, 0, strcmp(cmd, "flashread") == 0) < 0) {
+    if (!serial && index < 0 && (flags & CMD_ANY_STICK)) index = 0;
+    if ((ret = open_device(serial, index, 0, (flags & CMD_EXCLUSIVE) != 0)) < 0) {
+        if (ret == -2)
+            fprintf(stderr, "Several sticks are connected. Choose one with -s SERIAL or -i INDEX (see 'list').\n");
+        if (ret == -3)
+            fprintf(stderr, "Several sticks have the serial number %s. Choose one with -i INDEX (see 'list').\n", serial);
+        if (ret == -4)
+            fprintf(stderr, "Another stick could not be read, and it may have the serial number %s too.\n"
+                            "Choose one with -i INDEX (see 'list').\n", serial);
         hid_exit();
         return 1;
     }
 
-    status_t s;
-    int r;
-    if (strcmp(cmd, "flash") == 0) {
-        r = print_flash();
-    } else if (strcmp(cmd, "backup") == 0) {
-        r = argi + 2 == argc ? backup_flash(argv[argi + 1]) : 2;
-    } else if (strcmp(cmd, "flashread") == 0) {
-        if (argi + 2 >= argc) r = 2;
-        else r = print_flashread((uint32_t)strtoul(argv[argi + 1], NULL, 16),
-                                 (uint32_t)strtoul(argv[argi + 2], NULL, 16));
-    } else if (strcmp(cmd, "version") == 0) {
-        if ((r = read_status(&s)) == 0) print_build(&s);
-    } else if (strcmp(cmd, "latency") == 0) {
-        r = setting_cmd(CFG_LOW_LATENCY, "low", "tearfree", "low (single-buffer, can tear)",
-                        "tearfree (double-buffer)", argc, argv, argi + 1);
-    } else if (strcmp(cmd, "pillarbox") == 0) {
-        r = setting_cmd(CFG_PILLARBOX, "on", "off", "on (pillarbox/letterbox)", "off (stretch)",
-                        argc, argv, argi + 1);
-    } else if (strcmp(cmd, "settings") == 0) {
-        r = settings_cmd(argc, argv, argi + 1);
-    } else if (strcmp(cmd, "hpd") == 0) {
-        if ((r = read_status(&s)) == 0 && s.proto < 10) {
-            fprintf(stderr, "Firmware status protocol %u has no HPD policy (needs >= 10)\n", s.proto);
-            r = 3;
-        } else if (r == 0) {
-            r = setting_cmd(CFG_HPD_ON_STREAM, "on-stream", "always", HPD_ON_DESC, HPD_OFF_DESC,
-                            argc, argv, argi + 1);
-        }
-    } else if (strcmp(cmd, "fit") == 0) {
-        if ((r = read_status(&s)) == 0 && s.proto < 11) {
-            fprintf(stderr, "Firmware status protocol %u has no fit setting (needs >= 11)\n", s.proto);
-            r = 3;
-        } else if (r == 0) {
-            r = setting_cmd(CFG_FIT, "on", "off", FIT_ON_DESC, FIT_OFF_DESC, argc, argv, argi + 1);
-        }
-    } else if (strcmp(cmd, "first-copy") == 0) {
-        if ((r = read_status(&s)) == 0 && s.proto < 15) {
-            fprintf(stderr, "Firmware status protocol %u has no first-copy setting (needs >= 15)\n", s.proto);
-            r = 3;
-        } else if (r == 0) {
-            r = setting_cmd(CFG_FIRST_COPY, "on", "off", FC_ON_DESC, FC_OFF_DESC, argc, argv, argi + 1);
-        }
-    } else if (strcmp(cmd, "fast-sdram") == 0) {
-        if ((r = read_status(&s)) == 0 && s.proto < 16) {
-            fprintf(stderr, "Firmware status protocol %u has no fast-sdram setting (needs >= 16)\n", s.proto);
-            r = 3;
-        } else if (r == 0) {
-            r = setting_cmd(CFG_FAST_SDRAM, "on", "off", FS_ON_DESC, FS_OFF_DESC, argc, argv, argi + 1);
-            uint8_t v = 0;
-            if (r == 0 && !(s.sdram_clock & 0x40u) && config_op(CFG_FAST_SDRAM, 0, 0, &v) == 0 && v)
-                printf("Not tested for 282 MHz yet, so it stays at 210. The test runs at boot: use --save and replug.\n");
-        }
-    } else if (strcmp(cmd, "hdr") == 0) {
-        r = setting_cmd(CFG_HDR, "on", "off", HDR_ON_DESC, HDR_OFF_DESC, argc, argv, argi + 1);
-        if (r == 1) {
-            fprintf(stderr, "Firmware has no HDR setting (MS2131 builds with HDR support only)\n");
-            r = 3;
-        }
-    } else if (strcmp(cmd, "jack-level") == 0) {
-        r = jack_level_cmd(argc, argv, argi + 1);
-    } else if (strcmp(cmd, "restart") == 0) {
-        r = argi + 1 < argc ? 2 : restart_cmd();
-    } else if (strcmp(cmd, "usb2") == 0) {
-        r = usb2_cmd(argc, argv, argi + 1);
-    } else if (strcmp(cmd, "edid") == 0) {
-        r = edid_cmd(argc, argv, argi + 1);
-    } else if (strcmp(cmd, "watch") == 0) {
-        long ms = argi + 1 < argc ? atol(argv[argi + 1]) : 1000;
-        if (ms < 100) ms = 100; /* never hammer EP0/HID */
-#ifdef _WIN32
-        /* conhost/cmd need this for the clear-screen escape below (Windows 10 and later) */
-        HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
-        DWORD mode;
-        if (GetConsoleMode(out, &mode)) SetConsoleMode(out, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
-#endif
-        /* Hold IF 4 only while reading, so llmon / ms2130_reg / a second ctl can use it in between */
-        hid_release();
-        for (;;) {
-            if ((r = hid_claim()) < 0) {
-                if (!retry_claim(r)) break;
-                sleep_ms(ms); /* someone else is mid-transaction; try next tick */
-                continue;
-            }
-            r = read_status(&s);
-            hid_release();
-#ifdef _WIN32
-            if (r == HID_ERR_BUSY) {
-                sleep_ms(ms);
-                continue;
-            }
-#endif
-            if (r != 0) break;
-            printf("\033[H\033[2J");
-            print_status(&s);
-            fflush(stdout);
-            sleep_ms(ms);
-        }
-    } else {
-        r = read_status(&s);
-        if (r == 0) {
-            if (strcmp(cmd, "json") == 0) print_json(&s);
-            else print_status(&s);
-        }
-    }
+    int r = set ? setting_cmd(set, argc, argv, argi + 1) : c->run(argc, argv, argi + 1);
     if (r == 1) {
-        fprintf(stderr, "Device does not answer this open-ms2130 HID op (stock or older firmware?)\n");
+        fprintf(stderr, "Device does not answer this open-ms213x HID op (stock or older firmware?)\n");
         ret = 1;
     } else if (r == 2) {
         usage(argv[0]);

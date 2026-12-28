@@ -5,8 +5,8 @@ source's native resolution, so any stretch or squash in a capture is obvious.
 
     python3 tools/test_chart.py 1024 768 chart_1024x768.png
 
-Used for the README pillarbox/letterbox captures (see CLAUDE.md, "Raspberry Pi test
-source"). Needs Pillow; uses Noto Sans if installed, else Pillow's default font.
+Used for the README pillarbox/letterbox captures (README.md, a Raspberry Pi shows
+it as the source). Needs Pillow; uses Noto Sans if installed, else Pillow's default font.
 """
 import sys
 from PIL import Image, ImageDraw, ImageFont

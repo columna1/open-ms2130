@@ -7,7 +7,7 @@
 /*
  * Pre-rendered DWC3 SRAM "NO SIGNAL" screen with subtle animated live indicator.
  *
- * Pre-populates DWC3 SRAM (0x0000..0xEFFF) once (~25 ms) with:
+ * Pre-populates DWC3 SRAM (0x0000..0xE1BF) once (~25 ms) with:
  *   - Deep slate background chunk (4 rows, reused via TRBs)
  *   - 7 unique bitmap-font rows for centered "NO SIGNAL"
  *   - 4 animated indicator bar phases (traveling cyan pill on muted slate)
@@ -18,7 +18,8 @@
 
 void    nosig_init(void);
 void    nosig_invalidate_sram(void);
-void    nosig_stream_start(uint16_t width, uint16_t height, uint8_t is_mjpeg, uint32_t frame_interval_100ns);
+/* fmt: VID_FMT_* (video.h) */
+void    nosig_stream_start(uint16_t width, uint16_t height, uint8_t fmt, uint32_t frame_interval_100ns);
 void    nosig_poll(void);
 void    nosig_stream_stop(void);
 /* End the CPU-drawn stream at the next frame boundary: nosig_on_xfer_complete() then returns 1

@@ -2,7 +2,9 @@
 #ifndef EDID_H
 #define EDID_H
 
+#include "board.h"
 #include <stdint.h>
+#include "settings.h"
 
 /*
  * Live / persistent EDID (HID op 0xA3). The host stages a 256-byte EDID in XDATA, then
@@ -10,7 +12,7 @@
  * re-reads it. Optionally it is also saved to SPI flash (EDID_FLASH_ADDR) and loaded at
  * boot instead of the built-in table. Presets live in the host tool, not here.
  */
-#define EDID_FLASH_ADDR    0x011000uL /* 4 KB sector after the settings store */
+#define EDID_FLASH_ADDR    (SETTINGS_FLASH_ADDR + 0x1000uL) /* 4 KB sector after the settings store */
 #define EDID_LEN           256u
 
 /* edid_live_source() */
@@ -37,7 +39,7 @@ void    edid_stage(uint8_t off, const __xdata uint8_t *src, uint8_t n); /* clamp
 uint8_t edid_staged_byte(uint8_t off);
 uint8_t edid_apply(uint8_t flags);
 uint8_t edid_clear_saved(void);
-#ifdef BOARD_MS2131
+#ifdef HAS_HDMI_OUT
 /* Use src as the live EDID, unless the host chose one (uploaded or saved) */
 void    edid_apply_monitor(const __xdata uint8_t *src);
 #endif

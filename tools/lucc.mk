@@ -3,7 +3,8 @@
 # with its library (startup, multiplication and division helpers).
 LUCC ?= ../lucc
 LUA ?= lua
-LUCC_CC = $(LUA) $(LUCC)/lucc.lua --target mcs51 -Isrc -I$(B)
+# __SDCC: the firmware's assembly is behind #ifdef __SDCC (host tests leave it out), and LUCC takes it as SDCC does.
+LUCC_CC = $(LUA) $(LUCC)/lucc.lua --target mcs51 -D__SDCC -Isrc -I$(B)
 .PHONY: lucc
 lucc:
 	$(MAKE) B=$(B)/lucc USE_LUCC=1 all
@@ -11,6 +12,8 @@ lucc:
 ifeq ($(USE_LUCC),1)
 LUCC_DEPS := tools/lucc.mk $(wildcard $(LUCC)/targets/mcs51/*.lua $(LUCC)/frontend/*.lua $(LUCC)/ir/*.lua) $(LUCC)/lucc.lua
 RELS := $(B)/firmware.rel
+# One program, so no file goes into the gap between the reload pieces (RLDGAP): it stays empty
+LDFLAGS := $(filter-out -Wl-bRLDGAP=%,$(LDFLAGS))
 
 $(B)/firmware.rel: $(SRCS) $(wildcard src/*.h) $(B)/fw_version.h $(LUCC_DEPS) Makefile tools/outline.py | $(B)
 	$(LUCC_CC) $(BOARD_FLAGS) $(SRCS) -o $(B)/firmware.asm
@@ -22,7 +25,7 @@ endif
 # The reconstruction checkout provides peripherals but omits its sibling CPU.
 # Pin upstream emu8051 and fix stack accesses to use indirect RAM above 0x7f.
 EMU_DIR = build/lucc/emu8051
-MODEL_DIR ?= build/openms213x/emulator
+MODEL_DIR ?= ../openms213x/emulator
 $(EMU_DIR)/opcodes-stack.c:
 	mkdir -p $(EMU_DIR)
 	git -C $(EMU_DIR) init -q
