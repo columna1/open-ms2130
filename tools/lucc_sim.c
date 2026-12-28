@@ -385,13 +385,17 @@ int main(int argc, char **argv) {
         "_hdmirx_read_avi", "_hdmirx_rgb_full_range", "_hdmirx_read_dc",
         "_hdmi_dbg_avi_q", "_hdmi_dbg_avi_vic", "s_LUCC", "l_LUCC"};
     enum { count = sizeof names / sizeof *names, avi = count-7, saved = avi-1, first_poll = saved-5 };
-    unsigned addr[count] = {0}, value, edid_table = 0;
+    unsigned addr[count] = {0}, value, edid_table = 0, edid_end = 0x10000, code_syms[8192], ncode = 0;
     char line[512], sym[128];
-    while (fgets(line,sizeof line,map))
+    while (fgets(line,sizeof line,map)) {
+        if (sscanf(line,"C: %x %127s",&value,sym) == 2 && ncode < 8192) code_syms[ncode++] = value;
         if (sscanf(line,"%*[CD]: %x %127s",&value,sym) == 2 || sscanf(line," %x %127s",&value,sym) == 2) {
             for (int j=0;j<count;j++) if (same_symbol(sym,names[j])) addr[j]=value;
             if (same_symbol(sym,"_open_ms2130_edid")) edid_table = value;
         }
+    }
+    // The built-in EDID is stored without its padding: it ends where the next CODE symbol starts
+    for (unsigned j=0;j<ncode;j++) if (code_syms[j] > edid_table && code_syms[j] < edid_end) edid_end = code_syms[j];
     // The HDMI decoders are static: LUCC may inline them, and then they have no address.
     int decoders = addr[avi] && addr[avi+1] && addr[avi+2];
     for (int j=0;j<count;j++)
@@ -405,7 +409,7 @@ int main(int argc, char **argv) {
     printf("LUCC code: %u bytes at %04x..%04x\n", native_end-native_begin,native_begin,native_end-1);
     power_cycle();
     unsigned next = 4, loops = 0;
-    for (unsigned t=0;t<100000000;t++) {
+    for (unsigned t=0;t<400000000;t++) {   // boot alone takes ~100M: video_init waits in real time
         if (cpu.mPC >= n-52) break;
         if (cpu.mPC == addr[next]) {
             if (next == first_poll && !loops) {
@@ -441,14 +445,16 @@ int main(int argc, char **argv) {
                 if (has_edid)
                     require_test(!memcmp(m.xdata+0xf900,flash+0x11000,256), "boot EDID RAM");
                 else if (edid_table) {
-                    // The built-in EDID, read from CODE, with each block's checksum recomputed
+                    // The built-in EDID, read from CODE, padded with 0 to 256 bytes, with each block's checksum recomputed
                     uint8_t sum = 0;
-                    for (int i=0;i<256;i++) {
-                        uint8_t b = (i & 0x7f) == 0x7f ? (uint8_t)-sum : code[edid_table+i];
+                    unsigned len = edid_end - edid_table;
+                    require_test(len > 128 && len < 256, "built-in EDID table length");
+                    for (unsigned i=0;i<256;i++) {
+                        uint8_t b = (i & 0x7f) == 0x7f ? (uint8_t)-sum : i < len ? code[edid_table+i] : 0;
                         require_test(m.xdata[0xf900+i] == b, "boot EDID RAM from the built-in table");
                         sum = (i & 0x7f) == 0x7f ? 0 : (uint8_t)(sum + b);
                     }
-                    puts("Built-in EDID loaded from CODE");
+                    printf("Built-in EDID loaded from CODE (%u bytes stored)\n", len);
                 }
                 test_hid();
                 test_edid();

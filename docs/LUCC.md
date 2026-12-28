@@ -22,10 +22,9 @@ original locations. Use `LUCC=/path/to/lucc` to override the sibling path.
   Python 3, GNU Make and Git. Tested with Lua 5.5.1 and SDCC 4.6.0.
   Set SDCC_INCLUDE if the compiler's search paths use a custom layout.
 - For simulation, a host C compiler and the local openms213x peripheral
-  sources under `build/openms213x/emulator`. These sources are outside
-  version control in this checkout. Set MODEL_DIR to use another copy.
-  **Avoid make clean here** because it deletes the whole build directory,
-  including the local peripheral sources.
+  sources in `../openms213x/emulator`, next to this checkout and outside
+  `build/`, so a clean build keeps them. They are outside version control.
+  Set MODEL_DIR to use another copy.
 - The first simulation fetches a pinned emu8051 revision into build/lucc.
   The Make rule generates a corrected copy of opcodes.c so stack accesses
   use indirect internal RAM above 0x7f. The upstream direct accesses would
@@ -84,9 +83,10 @@ that LUCC calls. Nothing is compiled by SDCC.
   and UVC buffers from XDATA, so each has a `__code1` copy. A cast to a
   `__code` pointer, such as the HID CODE-read command's
   `((const __code uint8_t *)0)[addr]`, reads code memory. A pointer that
-  can address either space at run time, such as `hdmirx_load_edid`'s, which
-  reads the built-in EDID from CODE or an uploaded one from XDATA, carries a
-  byte that says which, and each read through it tests that byte. LUCC
+  can address either space at run time carries a byte that says which, and
+  each read through it tests that byte. Upstream's `hdmirx_load_edid` used
+  one until it began reading the built-in EDID by index; the firmware has
+  none now. LUCC
   rejects a store through such a pointer or passing one on, and a CODE
   address stored to memory or returned, rather than use the wrong space.
 - **Other SDCC features.** `__bit` and `__data` variables become XDATA
@@ -109,12 +109,18 @@ outliner reads, warns about constants truncated to 16 bits: before outlining
 the LUCC area is longer than 64 KiB. The second assembly and the link
 check the final code.
 
-| Board | SDCC image | LUCC image | LUCC free |
-|---|---|---|---|
-| MS2130 | 54,548 B | 57,961 B | 6,603 B |
-| MS2131 | 58,252 B | 62,553 B | 2,011 B |
+Upstream places two pieces of reload code at the fixed addresses 0xF20B and
+0xF6E3 (`#pragma codeseg RLDSW`, `RLDCATCH`), which LUCC puts in those areas.
+The firmware has to end below 0xF20B. The SDCC build also fills the gap
+between the two pieces (RLDGAP, 1,203 B) with three files; the LUCC build
+compiles one program, so the gap stays empty.
 
-(Upstream main 8ade09c, 2026-12-25.)
+| Board | SDCC: free below 0xF20B | LUCC: code | LUCC: free below 0xF20B |
+|---|---|---|---|
+| MS2130 | 7,047 B | 60,693 B | 1,270 B |
+| MS2131 | 3,136 B | about 65,500 B | does not fit, about 3,600 B over |
+
+(Upstream main 3d2f156, 2026-12-28.)
 
 ## Simulation scope
 
@@ -125,7 +131,8 @@ write across 0xffff. It uses instantaneous SPI transfers, modeled register
 readiness and a synthetic 5E 32 13 flash chip. It also uploads an EDID over
 HID, checks both repaired checksums and the contents of DDC RAM and flash,
 and clears the saved EDID. Without a saved EDID it checks that boot loaded
-the built-in table, read from CODE, with its checksums. It injects a bad settings CRC, fills the last
+the built-in table, read from CODE and padded with zeros (the table ends
+at the next CODE symbol in the map), with its checksums. It injects a bad settings CRC, fills the last
 slot, repeats an unchanged save, and tests rollover, reboot and reset. All
 simulated NOR writes are in memory.
 
