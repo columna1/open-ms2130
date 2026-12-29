@@ -383,3 +383,27 @@ with 1-3 outliers and 3-8 late output events per run; the earlier LUCC image
 had 25-41 outliers and 16-28 late output events. Outliers now match SDCC,
 late output events remain higher, and the first tear-free run's burst did
 not recur in four more runs.
+
+### Upstream b1308db on the stick (2026-12-29)
+
+`recovery/ms2130-lucc-b1308db-d0c366d9.bin` (lucc-main a3232c7, lucc
+5144e3b), written with upstream's open-ms2130-flash over the firmware it
+replaced, which restarted into it without a replug. The full-chip readback
+matched the image; settings and the saved EDID were unchanged. A second
+write from the LUCC firmware itself verified too; that time the card came
+back after the tool's 10 s wait (it re-enumerated on its own).
+
+- Boot: USB 3 (5 Gbps), flash-UID serial, status and version over HID.
+- Video, with the Pi 5 as source: 1024x768, 1080p60, 720p120 and 1440p30
+  inputs gave complete YUY2 and MJPEG captures at the requested rates
+  (720p120 output in YUY2 at 118.5 fps; MJPEG at that size goes to 60).
+- Audio: a 32 s 1 kHz tone at a 720p120 input, no slips (largest phase step
+  0.43 samples, no frequency offset); five one-second captures had 48,000
+  frames each.
+- NO SIGNAL: MJPEG at 1920x1080 and 640x480 at the requested rate, YUY2 at
+  1920x1080 at 16.8 fps (below the rate, as the README says). 600 MJPEG
+  frames through two plug-ins and an unplug during one stream all ended with
+  an EOI marker.
+- Tear test (upstream's tests/tearfree.py, Pi KMS counter at 1440p60,
+  2560x1440 YUY2, tear-free): 0 of 3,600 frames torn in 40 starts, and 0 of
+  1,080 in 12 starts with --stress.
