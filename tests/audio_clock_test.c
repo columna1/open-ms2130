@@ -20,6 +20,7 @@ static uint8_t *xreg_at(uint16_t a) { if (wlog_on) wlog_add(a); return &regs[a];
 #define XREG(a)   (*xreg_at(a))
 #define XREG16(a) (*(uint16_t *)(void *)&regs[(a)])
 #include "../src/ms2130_regs.h"
+#include "../src/board.h"
 
 /* --- the simulated world; t in seconds of the crystal --- */
 static unsigned pkt_state_now(void);
@@ -70,10 +71,14 @@ void dwc3_ep_isoch_in_prepare_hw_ring(void) { trb[0] = trb[1] = 192; }
 void dwc3_ep_isoch_in_kick_hw_ring(uint16_t u) { (void)u; active = 1; }
 void dwc3_ep_isoch_in_stop(void) { active = 0; }
 void dwc3_ep_isoch_in_on_xfer_complete(void) { active = 0; }
+uint8_t dwc3_ep_isoch_in_before_start(uint16_t uf) { (void)uf; return 0; }
 void dwc3_ep_cmd0(uint8_t e, uint8_t c) { (void)e; (void)c; }
 uint8_t usb_hid_audio_alt(void) { return 1; }
 
 #include "../src/hw.h"
+#if CPU_X > 1u
+uint8_t cpu_x = 1;
+#endif
 #include "../src/audio.c"
 static unsigned pkt_state_now(void) { return pkt_state; }
 void run_table(const regop_t *p) { (void)p; regs[0xF084] = 64; regs[0xF085] = 0x71; regs[0xF086] = 2; }
@@ -93,7 +98,7 @@ static void step(double dt) {                  /* the hardware, between two main
     }
     if (at_edge()) in_edge += t - last;
     last = t;
-    t0_ticks = (uint32_t)(t * 24e6 / 11265);
+    t0_ticks = (uint32_t)(t * 24e6 * cpu_x / ((regs[0xF052] + 1) * 1024 + 1));
     while (active && t >= next_pkt) {
         trb[trb_i ^= 1] = regs[0xF106]; sent += regs[0xF106] / 4;
         next_pkt += 1e-3 / (1 + host_ppm * 1e-6);
@@ -262,6 +267,16 @@ static void pll_test(void) {
 int main(void) {
     srand(1);
     audio_init(); CHECK(!(regs[0xF841] & 8));
+#if CPU_X > 1u
+    /* The 8051 starts at 24 MHz and changes to 48 with the first video stream, here while the audio runs already */
+    CHECK(regs[0xF052] == 10 && aclk_dbg_per == 22530);
+    mode(148500, 2200, 1125, 1, 6144, 148500, 35, 60);         locks("1080p60, CPU at 24 MHz", 120, 3e-4);
+    cpu_x = CPU_X; audio_cpu_clock_changed();
+    CHECK(regs[0xF051] == 1 && regs[0xF052] == 21 && aclk_dbg_per == 22529 && src_dbg_lock);
+    locks("... and changed to 48 MHz", 60, 3e-4);
+    audio_stream_stop(); src_reset();
+    pkt_dbg_long = pkt_dbg_short = 0;
+#endif
     pll_test();
     mode(65000, 1344, 806, 1, 6144, 65000, -30.6, -36);        locks("1024x768, Pi 5", 120, 3e-4);
     mode(148500, 2200, 1125, 1, 6144, 148500, 35, 60);         locks("1080p60", 120, 3e-4);

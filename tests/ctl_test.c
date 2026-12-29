@@ -526,7 +526,7 @@ static void test_pillarbox_native(void) {
 /* What status and json say of the latency: low and extreme are two bits of status page 4, and low alone is
  * not extreme */
 static void test_latency_status(void) {
-    static const char *const frc[3] = { "FRC mode   : tear-free", "FRC mode   : low-latency", "FRC mode   : extreme" };
+    static const char *const frc[3] = { "FRC mode   : tearfree (", "FRC mode   : low (", "FRC mode   : extreme:" };
     static const char *const json[3] = { "\"latency\":\"tearfree\",\"low_latency\":false",
                                          "\"latency\":\"low\",\"low_latency\":true",
                                          "\"latency\":\"extreme\",\"low_latency\":true" };

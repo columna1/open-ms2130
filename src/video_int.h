@@ -16,6 +16,7 @@ extern __xdata uint8_t  cur_is_120hz;
 extern __xdata uint16_t cur_out_w, cur_out_h;
 extern __xdata uint8_t  wd_frame_ticks;     /* watchdog ticks per output frame (>= 1) */
 void video_bridge_restart(void);
+void video_bridge_hold(void);      /* in reset until video_bridge_restart() */
 extern __xdata uint8_t  wd_dbg_force;       /* 2 = start the stream again at the next watchdog tick */
 
 /* --- video_clock.c: clocks and SDRAM --------------------------------------------------- */
@@ -51,6 +52,7 @@ void    video_frc_apply_buffers(void);
 
 /* --- video_want.c: clocks for a mode -------------------------------------------------- */
 void    video_want_fast(uint16_t out_w);    /* sets sd_level and usb_level */
+uint8_t video_wants_210(uint16_t out_w);
 uint8_t video_is_60(void);                  /* 2560x1440 at the input's rate */
 
 /* --- video_timing.c: output timing, input fit, scaler ---------------------------------- */
@@ -92,7 +94,8 @@ void    video_timing_forget(void);          /* compute it the next time, even if
 uint8_t video_big_fast_base(void);
 void    video_configure_scaler(void);
 void    video_latch(void);
-void    video_apply_frc_drop(void);
+void    video_apply_frc_drop(void);           /* and where the buffers are, for the latency setting and the timing */
+uint8_t video_one_buffer(void);
 
 /* --- genlock.c ------------------------------------------------------------------------- */
 extern __xdata uint8_t  gl_dbg_state;       /* 0 off, 1 waiting for an input event, 2 locked */

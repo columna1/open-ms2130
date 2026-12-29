@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "ms2130_regs.h"
 #include "spi_flash.h"
+#include "hw.h"
 #ifdef BOARD_MS2130S
 #include "flash_update.h"
 #include "restart.h"
@@ -81,18 +82,16 @@ static void xinit_fixup(void) __naked {
 
 #ifdef BOARD_MS2131
 /* The three LEDs, as the stock firmware drives them: a pin low lights its LED. The two by the HDMI
- * ports show a locked HDMI input and a monitor on HDMI OUT, the one by the USB port an open video
- * stream. Colours differ by board, and on U166-C-V1_2 the USB one is always on. P3.x = 0 makes the
- * P2 pin an output. */
-__sbit __at(0xA6) LED_OUT;   /* P2.6 */
+ * ports show a locked HDMI input and a monitor on HDMI OUT (see hdmitx_led_poll()), the one by the USB
+ * port an open video stream. Colours differ by board, on U166-C-V1_2 the USB one is always on, and on a
+ * board with an MS7126 and MS7127 the two by the HDMI ports are swapped. P3.x = 0 makes the P2 pin an output. */
 __sbit __at(0xA7) LED_IN;    /* P2.7 */
-__sbit __at(0xB6) LED_OUT_D; /* P3.6 */
 __sbit __at(0xB7) LED_IN_D;  /* P3.7 */
 #define LED_CAPTURE P2_0
 
 static void led_poll(void) {
     LED_IN = !hdmirx_is_locked();
-    LED_OUT = !hdmitx_has_monitor();
+    hdmitx_led_poll();
     LED_CAPTURE = !uvc_is_streaming();
 }
 #endif
@@ -145,9 +144,11 @@ void main(void) {
     P3_DIR |= 0x02;
 #ifdef BOARD_MS2131
     LED_IN = 1;      /* LEDs off until led_poll() */
-    LED_OUT = 1;
     LED_IN_D = 0;
-    LED_OUT_D = 0;
+#endif
+
+#if CPU_X > 1u
+    cpu_clock_init();
 #endif
 
     /* 1. Bring up hardware SPI & USB DWC3 / HID flasher interface FIRST */

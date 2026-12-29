@@ -51,6 +51,7 @@ extern __xdata uint8_t aud_dbg_recovers;
 
 /* Timer0 overflow ISR (crystal time base for the audio clock servo); must be visible in main.c */
 void aclk_t0_isr(void) __interrupt(1) __naked;
+void audio_cpu_clock_changed(void);  /* after cpu_clock_fast(), MS2130 only */
 uint32_t audio_get_rate(void);     /* detected HDMI ACR sample rate (Hz) fed to the ASRC */
 uint8_t audio_is_streaming(void);  /* 1 while the 0xF100 / EP 5 Isoch IN stream is armed */
 

@@ -63,6 +63,7 @@ static uint8_t *simreg(unsigned addr) {
 static uint16_t r16(unsigned a) { hardware(); return regs[a] | regs[a + 1] << 8; }
 
 static uint16_t in_vtot = 806;
+static uint8_t interlaced;
 uint32_t dwc_hdmi_read32(uint16_t a) {
     if (a == 0xE194) return 36;             /* vertical back porch and sync */
     if (a == 0xE190) return 5uL << 16;
@@ -70,6 +71,7 @@ uint32_t dwc_hdmi_read32(uint16_t a) {
     return ticks;
 }
 uint16_t hdmirx_get_input_vtot(void) { return in_vtot; }
+uint8_t hdmirx_is_interlaced(void) { return interlaced; }
 uint8_t hdmirx_is_locked(void) { return locked; }
 uint8_t hdmirx_get_input_size(uint16_t *w, uint16_t *h) { *w = in_w; *h = in_h; return locked && in_w >= 320; }
 uint16_t uvc_max_payload(void) { return ss ? 0x7400 : 0x3C00; }
@@ -119,7 +121,7 @@ int main(void) {
     CHECK(regs[0xF586] == 2 && regs[0xF5BE] == 41 && regs[0xF5A4] == 0x12);
     CHECK((regs[0xF632] & 0x82) == 0x82 && (regs[0xF633] & 0x82) == 0x82);
     CHECK(!(regs[0xF607] & 3) && !(regs[0xF634] & 7) && !(regs[0xF635] & 7) && video_get_mem_w() == 640);
-    CHECK((regs[0xF604] & 0x3C) == 8 && (regs[0xF605] & 0xF0) == 0 && (regs[0xF581] & 0x21) == 0x21 && regs[0xF58B] == 0x80);
+    CHECK((regs[0xF604] & 0x3C) == 0x10 && (regs[0xF605] & 0xF0) == 0 && (regs[0xF581] & 0x21) == 0x21 && regs[0xF58B] == 0x80);
 
     /* blank and pattern: a blank before a pattern before the black of an input change; the live picture last */
 #define SHOWS(code) ((regs[0xFCB9] & 1) && (regs[0xFCBA] & 0x1F) == (code))
@@ -201,6 +203,16 @@ int main(void) {
     start(1024, 768, 166666);
     CHECK(r16(0xF628) == 768 && r16(0xF646) == 786 && !video_aspect_changed());
     video_stream_stop(); video_set_pillarbox(1);
+    static const struct { uint16_t w, h; uint8_t i; uint16_t ow, oh, dw, dh; } field[] = {   /* 1080i fills the frame, 480i is 3:2 */
+        { 1920, 540, 1, 1920, 1080, 1920, 1080 }, { 1920, 540, 1, 640, 480, 640, 360 }, { 1920, 540, 0, 1920, 1080, 1920, 540 },
+        { 1440, 240, 1, 1920, 1080, 1620, 1080 }, { 2880, 288, 1, 1920, 1080, 1348, 1080 } };
+    for (unsigned i = 0; i < sizeof(field) / sizeof(field[0]); i++) {
+        in_w = field[i].w; in_h = field[i].h; interlaced = field[i].i;
+        start(field[i].ow, field[i].oh, 166666);
+        CHECK(want_w == field[i].dw && want_h == field[i].dh && r16(0xF628) == field[i].dh && r16(0xF612) == in_h);
+        video_stream_stop();
+    }
+    interlaced = 0;
     in_w = 1280; in_h = 720;                                /* enlarged */
     start(1600, 1200, 333333);
     CHECK(r16(0xF616) == 720 && r16(0xF628) == 900 && r16(0xF646) == 920 && (regs[0xF634] & 7) == 1);
@@ -319,7 +331,7 @@ int main(void) {
         CHECK(!(regs[0xFE81] & 1) == (fmt != VID_FMT_NV12));
         CHECK(!(regs[0xF581] & 1) == !!(vid_dbg_mode & 0x2C) && !(regs[0xF861] & 1) == !(vid_dbg_mode & 0x0C));
         CHECK(!(regs[0xF04C] & 4) == !(vid_dbg_mode & 0x0C) && !(regs[0xF04C] & 2) == (fmt != VID_FMT_MJPEG));
-        CHECK((regs[0xF06D] & 0x20) == (fmt == VID_FMT_RGB24 ? 0 : 0x20) && (regs[0xF136] & 0xC) == (fmt == VID_FMT_RGB24 ? 8 : 0));
+        CHECK((regs[0xF06D] & 0x20) == (fmt == VID_FMT_RGB24 ? 0 : 0x20) && (regs[0xF136] & 0xC) == (fmt != VID_FMT_RGB24 ? 0 : vid_dbg_mode == 0x20 ? 0xC : 8));
         CHECK(!(regs[0xF06C] & 1) == !(vid_dbg_mode & 0x20));
         CHECK(!(regs[0xF065] & 1) == !(vid_dbg_mode & 0x40) && jpeg_on == (fmt == VID_FMT_MJPEG));
         if (vid_dbg_mode & 0x0C) CHECK((r16(0xF141) | r16(0xF143) << 16) == 1000000 / p[i].fps * 150);
@@ -366,6 +378,19 @@ int main(void) {
     video_set_input_colorspace(HDMI_CS_RGB, 0);
     start(1920, 1080, 166666);
     CHECK(regs[0xFC90] == (uint8_t)-18 && regs[0xFC91] == 149 && regs[0xFC92] == 151);
+    /* bit for bit from full range, but not with a picture control, a pattern, a blank or a scaled picture */
+#define EXACT(on) ((regs[0xF130] & 0x13) == ((on) ? 0x11 : 0) && (regs[0xF131] & 0x38) == ((on) ? 8 : 0x18) && (regs[0xF136] & 0xC) == ((on) ? 0xC : 8) \
+                   && regs[0xFC8E] == ((on) ? 0x11 : 0) && regs[0xFC8F] == ((on) ? 0x11 : 0))
+    CHECK((regs[0xF136] & 0xC) == 8 && !regs[0xFC8E]);
+    video_set_input_colorspace(HDMI_CS_RGB, 1); CHECK(EXACT(1));
+    video_set_bcsh(1, 128, 128, 0); CHECK(EXACT(0)); video_set_bcsh(0, 129, 128, 0); CHECK(EXACT(0));
+    video_set_bcsh(0, 128, 127, 0); CHECK(EXACT(0)); video_set_bcsh(0, 128, 128, -1); CHECK(EXACT(0));
+    video_set_bcsh(0, 128, 128, 0); CHECK(EXACT(1));
+    video_set_pattern(2); CHECK(EXACT(0)); video_set_pattern(0); CHECK(EXACT(1));
+    video_blank(1); CHECK(EXACT(0)); video_blank(0); CHECK(EXACT(1));
+    video_stream_stop();
+    start(1280, 720, 166666); CHECK(EXACT(0)); video_stream_stop();
+    video_set_input_colorspace(HDMI_CS_RGB, 0);
     video_stream_stop();
     fmt = VID_FMT_YUY2;
     start(1920, 1080, 166666);

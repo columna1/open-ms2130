@@ -32,7 +32,7 @@ void video_want_fast(uint16_t out_w) {
     sd_level = SDRAM_180;
     usb_level = 0u;
     if (vid_dbg_pll2_mode == 1u) return;
-    if (vid_dbg_pll2_mode == 2u || out_w > 1920u) sd_level = SDRAM_210;
+    if (video_wants_210(out_w)) sd_level = SDRAM_210;
     if (out_w <= 1920u) return;
     if (video_is_60() && sdram_dbg_cal[SDRAM_273].win >= SDRAM_WIN_MIN) {   /* passed, or not tested yet */
         sd_level = SDRAM_273;

@@ -457,7 +457,6 @@ void dwc3_ep_isoch_in_prepare_hw_ring(void) {
     trb_ring(DWC3_DMA_AUDIO_BUF, DWC3_DMA_AUDIO_BUF1, AUDIO_PKT_LEN);
 }
 
-#ifdef BOARD_MS2130S
 static __xdata uint16_t isoch_first;     /* microframe the running transfer starts at */
 
 /* 1 = microframe uf is shortly before the running transfer's first one. The start is 16 microframes after the
@@ -465,7 +464,6 @@ static __xdata uint16_t isoch_first;     /* microframe the running transfer star
 uint8_t dwc3_ep_isoch_in_before_start(uint16_t uf) {
     return (isoch.active && (uint16_t)(isoch_first - 1u - uf) < 16u + 64u * 8u) ? 1u : 0u;
 }
-#endif
 
 void dwc3_ep_isoch_in_kick_hw_ring(uint16_t cur_uframe) {
     uint16_t target_uf = (uint16_t)((cur_uframe + 16u) & 0xFFF8u);
@@ -473,13 +471,13 @@ void dwc3_ep_isoch_in_kick_hw_ring(uint16_t cur_uframe) {
 
     if (isoch.ending || isoch.active) return;
 
-    /* Retry on CMDSTS == 3 (Bus Expiry) by advancing target microframe */
+    /* An event that waited in the queue names a microframe that is over by now: try the ones after it */
     do {
         sts = ep_start(&isoch, DWC3_EP_ISOCH_IN_PHYS, target_uf, DWC3_DMA_AUDIO_TRB);
 #ifdef BOARD_MS2130S
         if (sts == CMDSTS_STUCK) return;        /* the watchdog poll tries again */
-        isoch_first = target_uf;
 #endif
+        isoch_first = target_uf;
         target_uf += 8u;
     } while (sts == DWC3_CMDSTS_BUS_EXPIRY && --tries);
 
@@ -602,7 +600,7 @@ static void ms2130s_usb_clock_init(void) {
  */
 #define PLL1_N_LOW   0x01u               /* 0xD112 */
 #define PLL1_N_250   0x2Eu               /* 0xD113 */
-static const __code uint8_t pll1_cfg[6] = { 0x02, PLL1_N_LOW, PLL1_N_250, 0xF2, 0x02, 0x00 };
+static const __code uint8_t pll1_cfg[8] = { 0x02, PLL1_N_LOW, PLL1_N_250, 0xF2, 0x02, 0x00, 0x10, 0x04 };
 /* 0xD113 of the clocks (usb_level): MHz = 16 x (n + 1) / 3. 309 MHz: 2560x1440 at 60 fps (video_is_60) */
 __xdata uint8_t usb_dbg_pll1_n[3] = { PLL1_N_250, 0x3Bu, 0x39u };
 
@@ -622,6 +620,7 @@ void dwc3_bus_clock(uint8_t level) {
 
 #ifdef BOARD_MS2130S
 __xdata uint32_t usb_dbg_pipectl;   /* GUSB3PIPECTL after the core reset, before our change */
+#endif
 __xdata uint8_t usb_dbg_halted;
 
 void dwc3_stop(void) {
@@ -646,7 +645,6 @@ void dwc3_leave(void) {
     dwc3_disconnect();
     for (uint8_t n = 5u; n; n--) delay_ms(200u);
 }
-#endif
 
 void dwc3_core_init(void) {
     uint32_t r;

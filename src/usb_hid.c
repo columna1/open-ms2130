@@ -2,6 +2,7 @@
 #include "usb_hid.h"
 #include "dwc3.h"
 #include "ms2130_regs.h"
+#include "board.h"
 #include "hid_cmd.h"
 #include "uvc.h"
 #include "audio.h"
@@ -322,6 +323,12 @@ void ep0_no_data(void) {
     ep0_state = EP0_STATUS2_IN_WAIT;
 }
 
+/* The host starts EP 0x83 from scratch: it sends sequence number 0 next, and so must we */
+static void video_ep_reset(void) {
+    uvc_stream_stop();
+    dwc3_ep_bulk_in_clear_halt();
+}
+
 /* Standard requests. Returns 0 to stall. */
 static uint8_t ep0_std_request(void) {
     uint8_t  value  = ep0_setup[2];                 /* wValue, low byte */
@@ -388,8 +395,7 @@ static uint8_t ep0_std_request(void) {
                 && ep != USB_EP_VIDEO_IN && ep != USB_EP_AUDIO_IN) return 0u;
 #endif
             if (ep == USB_EP_VIDEO_IN) {
-                uvc_stream_stop();
-                dwc3_ep_bulk_in_clear_halt();
+                video_ep_reset();
             } else if (ep == USB_EP_AUDIO_IN) {
                 audio_stream_stop();
                 /* Never issue a command while the async End Transfer is pending;
@@ -403,10 +409,12 @@ static uint8_t ep0_std_request(void) {
             }
             break;
         case USB_REQ_SET_INTERFACE:
-#ifdef BOARD_MS2130S
             if (wIndex > USB_IF_HID || LE16(&ep0_setup[2]) > (wIndex == USB_IF_UAC_AS ? 1u : 0u)) return 0u;
-#endif
-            if (wIndex == USB_IF_UAC_AS) {
+            if (wIndex == USB_IF_UVC_VS) {
+                /* A program over libusb that ends without clearing the halt leaves this as the only sign. Ignored,
+                 * the next stream got nothing but errors (-71 on Linux) */
+                video_ep_reset();
+            } else if (wIndex == USB_IF_UAC_AS) {
                 audio_alt = value;
 #ifdef BOARD_MS2130S
                 ep5_wants_start = 0u;
@@ -983,7 +991,15 @@ void usb_hid_poll(void) {
     }
     /* HID_OP_RELOAD: the host has read the answer and that transfer's status stage is through */
     if (hid_reload_now && ep0_state == EP0_SETUP) {
-        dwc3_bus_clock(0u);                  /* the loader expects the normal clock */
+        audio_stream_stop();
+        uvc_stream_stop();
+        dwc3_bus_clock(0u);                  /* the loader expects the normal clocks */
+        /* Off the bus first, as on the MS2130S (above). The loader leaves the USB core as it is, so the host saw a
+         * card that went silent, and once the new firmware got no address any more (error -71) until a replug */
+        dwc3_leave();
+#if CPU_X > 1u
+        XREG(REG_CPU_CLK) = 0u;
+#endif
         reload_go();
     }
     in_usb_poll = 0u;

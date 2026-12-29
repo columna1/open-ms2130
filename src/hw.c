@@ -28,12 +28,15 @@ uint32_t u32_abs_diff(uint32_t a, uint32_t b) {
  * and flags, and tools/outline.py finds nothing to share in it. A counter or a counted-down parameter in XDATA
  * would be written back on every pass.
  */
-#define LOOPS_10US 60u      /* 54 are 9.3 us on an MS2130, measured over 1 ms steps */
+#define LOOPS_10US 60u      /* at 24 MHz: 54 are 9.3 us on an MS2130, measured over 1 ms steps */
 
 void delay_10us(uint8_t n) {
-    __data uint8_t i, left = n;
+    __data uint8_t i, left = n, loops = LOOPS_10US;
+#if CPU_X > 1u
+    if (cpu_x != 1u) loops = LOOPS_10US * CPU_X;
+#endif
     do {
-        i = LOOPS_10US;
+        i = loops;
         do {
             __asm__("nop");
         } while (--i);
@@ -71,8 +74,8 @@ void pll_start(uint16_t base, uint8_t bit, uint8_t gate, const __code uint8_t *c
     XREG(base) &= (uint8_t)~0x01;
     REG_PLL_GATE &= (uint8_t)~gate;
     for (i = 1u; i <= 6u; i++) XREG(base + i) = *cfg++;
-    XREG(base + 9u)  = 0x10;
-    XREG(base + 10u) = 0x04;
+    XREG(base + 9u)  = *cfg++;
+    XREG(base + 10u) = *cfg;
 
     XREG(base) |= 0x01;
     delay_ms(4u);

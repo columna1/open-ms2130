@@ -44,6 +44,8 @@ void pll_start(uint16_t base, uint8_t bit, uint8_t gate, const uint8_t *cfg) { (
 
 /* --- stand-ins for the neighbours --- */
 uint8_t cur_is_mjpeg, vid_dbg_frc_big;
+static uint8_t one_buffer;                      /* the choice itself is in video_timing_test.c */
+uint8_t video_one_buffer(void) { return one_buffer; }
 match_in_t match_in;
 uint32_t cur_ival;
 /* the HDMI input: its frame period in 24 MHz ticks and its pixel clock in kHz x 64 / 375 */
@@ -51,6 +53,8 @@ static uint32_t in_ticks;
 static uint16_t in_raw;
 uint32_t hdmirx_get_frame_ticks(void) { return in_ticks; }
 uint16_t hdmirx_get_pixclk_raw(void) { return in_raw; }
+static uint8_t wide;                            /* an input that needs it for a smaller output: see video_timing_test.c */
+uint8_t video_wants_210(uint16_t out_w) { return out_w > 1920u || vid_dbg_pll2_mode == 2u || wide; }
 static uint8_t saved[SETTINGS_NUM_FIELDS];
 uint8_t settings_get(uint8_t field) { return saved[field]; }
 static uint8_t superspeed, bus_fast;
@@ -108,6 +112,34 @@ static void test_fast_sdram_streams(void) {
     fastest(); sdram_turbo = 0; lat_extreme = 1; video_want_fast(2560); CHECK(sd_level == SDRAM_282);
     fastest(); sdram_dbg_cal[SDRAM_282].tap = 0xFF; video_want_fast(2560); CHECK(sd_level == SDRAM_210);
     fastest(); lat_extreme = 1; sdram_dbg_cal[SDRAM_282].tap = 0xFF; video_want_fast(2560); CHECK(sd_level == SDRAM_210);
+}
+
+/* Smaller outputs get 210 MHz for an input that is wider (which ones: video_timing_test.c), and nothing else */
+static void test_wide_input_sdram(void) {
+    fastest(); wide = 1; video_want_fast(1920);         CHECK(sd_level == SDRAM_210 && usb_level == 0u);
+    vid_dbg_pll2_mode = 1; video_want_fast(1920);       CHECK(sd_level == SDRAM_180);   /* 1 = never */
+    fastest(); wide = 1; video_want_fast(2560);         CHECK(sd_level == SDRAM_282 && usb_level == 1u);
+    wide = 0;
+}
+
+/* The clock of the payload headers follows the USB clock the mode would get, and asking changes nothing */
+static void test_header_clock(void) {
+    fastest(); match_in.w = 1234; cur_ival = 5; cur_is_mjpeg = 1; sd_level = SDRAM_210; usb_level = 0;
+    CHECK(video_header_clock(2560, IVAL(30), 0) == 160000000u);              /* fast-usb */
+    CHECK(video_header_clock(2560, IVAL(30), 1) == 125333333u);
+    CHECK(video_header_clock(1920, IVAL(60), 0) == 125333333u);
+    usb_turbo = 0;
+    CHECK(video_header_clock(2560, IVAL(60), 0) == 154666667u);
+    CHECK(video_header_clock(2560, IVAL(30), 0) == 125333333u);
+    CHECK(match_in.w == 1234 && cur_ival == 5 && cur_is_mjpeg == 1 && sd_level == SDRAM_210 && usb_level == 0);
+    /* The host was too slow for 60 fps: the running stream stays at 30, but the next one tries 60 again */
+    usb_turbo = 0; big_60_off = 1;
+    CHECK(video_header_clock(2560, IVAL(60), 0) == 154666667u && big_60_off == 1);
+    video_allow_60(); match_in.w = 2560; cur_ival = IVAL(60); cur_is_mjpeg = 0; video_want_fast(2560);
+    CHECK(usb_level == 2u);
+    /* half of the bus clock: 24 MHz / 3 x N / 3 with N = 2 x 0xD113 + 2 */
+    CHECK(8000000u * (2u * 0x2E + 2u) / 3u / 2u == 125333333u && 8000000u * (2u * 0x3B + 2u) / 3u / 2u == 160000000u
+          && 8000000u * (2u * 0x39 + 2u) / 3u / 2u + 1u == 154666667u);
 }
 
 /* --- video_is_60(): 2560x1440 at the input's rate --- */
@@ -327,22 +359,22 @@ static void test_tap_for_clock(void) {
 static uint32_t buf1_start(void) { return ((uint32_t)REG_SDRAM_BUF1_START_HI << 16) | ((uint32_t)xreg[0xF595] << 8) | xreg[0xF594]; }
 static uint32_t buf1_end(void) { return ((uint32_t)REG_SDRAM_BUF1_END_HI << 16) | ((uint32_t)xreg[0xF588] << 8) | xreg[0xF587]; }
 static void test_frame_buffers(void) {
-    /* tearfree: the stock layout, one half of the SDRAM each */
-    vid_dbg_frc_big = 0; frc_low_latency = 0;
+    /* two buffers: the stock layout, one half of the SDRAM each */
+    vid_dbg_frc_big = 0; one_buffer = 0;
     video_frc_apply_buffers();
     CHECK(xreg[0xF586] == 0x0Fu && buf1_start() == 0x100000uL && buf1_end() == 0x1FFFFFuL);
-    /* low latency: buffer 1 is buffer 0, so the output reads what the input is writing */
-    frc_low_latency = 1;
+    /* one: buffer 1 is buffer 0, so the output reads what the input is writing */
+    one_buffer = 1;
     video_frc_apply_buffers();
     CHECK(xreg[0xF586] == 0x0Fu && buf1_start() == 0x000000uL && buf1_end() == 0x0FFFFFuL);
-    frc_low_latency = 0;
+    one_buffer = 0;
     video_frc_apply_buffers();
     CHECK(xreg[0xF586] == 0x0Fu && buf1_start() == 0x100000uL && buf1_end() == 0x1FFFFFuL);
-    /* over 1080p a frame needs more than a half: both are the whole SDRAM, with either setting */
+    /* over 1080p a frame needs more than a half: both are the whole SDRAM, either way */
     vid_dbg_frc_big = 1;
     video_frc_apply_buffers();
     CHECK(xreg[0xF586] == 0x1Fu && buf1_start() == 0x000000uL && buf1_end() == 0x1FFFFFuL);
-    frc_low_latency = 1;
+    one_buffer = 1;
     video_frc_apply_buffers();
     CHECK(xreg[0xF586] == 0x1Fu && buf1_start() == 0x000000uL && buf1_end() == 0x1FFFFFuL);
     /* and back to a stream up to 1080p */
@@ -354,6 +386,8 @@ static void test_frame_buffers(void) {
 int main(void) {
     test_fast_usb_streams();
     test_fast_sdram_streams();
+    test_wide_input_sdram();
+    test_header_clock();
     test_is_60();
     test_60_streams();
     test_power_down_gives_bus_clock_back();

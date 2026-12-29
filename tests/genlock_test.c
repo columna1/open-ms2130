@@ -33,8 +33,7 @@ static unsigned frc_applied, new_framerate;
 void video_update_framerate(void) { new_framerate++; }
 uint32_t div_round(uint32_t a, uint32_t b) { return (a + (b >> 1)) / b; }
 uint8_t video_big_fast_base(void) { return 0; }
-void video_frc_apply_buffers(void) { frc_applied++; }
-void video_apply_frc_drop(void) {}
+void video_apply_frc_drop(void) { frc_applied++; }
 void video_timing_forget(void) {}
 void delay_10us(uint8_t n) { (void)n; }
 void usb_hid_drain(void) {}
@@ -372,8 +371,9 @@ static uint16_t vsync(int16_t phase) {
 /* ... `lines` output lines after the target (+ = late). In fours, which are a whole number of time units */
 static uint16_t vsync_late(int16_t lines) { return vsync(gl_dbg_tgt + lines / 4 * (int16_t)gl_line4); }
 
-/* Half of the error per frame. A frame gets at most 16 lines longer, and shorter only as far as the blanking
- * allows: vtot below the picture, the lines in front of it and 4 more stops the output */
+/* Half of the error per frame. A frame gets shorter only as far as the blanking allows: vtot below the picture, the lines
+ * in front of it and 4 more stops the output. An output that is early by more than 0.3 ms (up to 1080p, low latency) or 16 lines
+ * (above) gets the whole error at once: near the start of the input frame it would tear */
 static void test_steps(void) {
     defaults(&M_1080P60); match_n = 1; locked(&IN_1080P60);
     CHECK(gl_room() == 1113 - 1080 - 20 - 4);
@@ -383,8 +383,14 @@ static void test_steps(void) {
     CHECK(vsync_late(16) == 1113u - 8u);
     CHECK(vsync_late(20) == 1113u - 9u);                    /* the room */
     CHECK(vsync_late(400) == 1113u - 9u);
-    CHECK(vsync_late(-32) == 1113u + 16u);
-    CHECK(vsync_late(-400) == 1113u + 16u && !gl_dbg_jumps); /* two buffers or a read as fast as the write: no hurry */
+    CHECK(vsync_late(-16) == 1113u + 8u && !gl_dbg_jumps);
+    CHECK(vsync_late(-32) == 1113u + 32u && gl_dbg_jumps == 1u);
+    CHECK(vsync_late(0) == 1113u && vsync_late(0) == 1113u);            /* settling */
+    CHECK(vsync_late(-400) == 1113u + 400u && gl_dbg_jumps == 2u);
+    CHECK(vsync_late(0) == 1113u && vsync_late(0) == 1113u);
+    frc_low_latency = 0;                                    /* tearfree is whole there too: no hurry */
+    CHECK(vsync_late(-400) == 1113u + 16u && gl_dbg_jumps == 2u);
+    frc_low_latency = 1;
     /* the blanking of 2560x1440 at 60 fps: 6 lines in front */
     defaults(&M_1440P60); match_n = 1; match_in.low = MATCH_60; vid_dbg_frc_big = 1; vid_top = 6;
     locked(&IN_1440P60);

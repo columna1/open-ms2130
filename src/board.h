@@ -8,4 +8,16 @@
 #define HAS_CODEC               /* codec.c: 3.5 mm jacks, if the card has them */
 #endif
 
+/*
+ * The 8051's fastest clock in units of the 24 MHz crystal. An MS2130 runs from PLL0 from the first video stream on
+ * (cpu_clock_fast()): a status read at 24 MHz keeps the main loop from the genlock for so long that frames come late.
+ * One card also ran at 24 to 240 MHz, and stopped at 264. Not tried on an MS2131.
+ * Limits and the audio clock are made for this clock, waits follow the one that runs (cpu_x).
+ */
+#if defined(BOARD_MS2131) || defined(BOARD_MS2130S)
+#define CPU_X 1u
+#else
+#define CPU_X 2u
+#endif
+
 #endif /* BOARD_H */

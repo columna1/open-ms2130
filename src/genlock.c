@@ -974,6 +974,7 @@ __xdata uint8_t  gl_dbg_slips;       /* frames given up, - 1 per 16 frames (~4 a
  * are seen after 0.4..0.6 ms, and ignoring those let the output fall behind. Early by that much is no harm */
 #define GL_LATE_60   6u
 #define GL_FAST      (match_in.low & MATCH_60)
+#define GL_EARLY     150                     /* 0.3 ms before the target, which is 0.5 behind the input frame */
 
 /*
  * m output frames in m + 1 input periods (match_cad; 60 Hz -> 50 fps: 5 in 6). The phase grows by 1/m of an input period
@@ -1027,6 +1028,9 @@ static void gl_on_output(void) {
                 return;
             }
         }
+        /* Up to 1080p with low latency an early output is close to the start of the input frame, where it tears, or shows
+         * an older frame. In small steps it stayed there for many frames (30 of 960 torn with audio and status reads) */
+        if (frc_low_latency && !vid_dbg_frc_big && !par_slide && !match_cad && gl_e < -GL_EARLY) gl_first = 1u;
         gl_last = gl_e;
         /* Not a slide, and over 1080p only a frame that is read in two speeds or fast */
         if (par_dbg_ok && !gl_first && !par_slide && (!GL_BIG || rd_state == RD_RUNS)) {
@@ -1279,7 +1283,6 @@ static void video_low_apply(uint8_t enabled) {
     gl_cnt = 0u;
     if (!enabled) rd_dbg_ok = 0u;            /* no fast read after a late VSYNC (rd_start_late) */
     frc_low_latency = enabled;
-    video_frc_apply_buffers();
     video_apply_frc_drop();
     if (!vid_dbg_frc_big) low_retime = 1u;   /* maybe another read speed or a cadence; done by the ~10 Hz poll */
 }

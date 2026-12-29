@@ -3,6 +3,7 @@
 #include "hw.h"
 #include "edid.h"
 #include "hdmirx.h"
+#include "codec.h"
 #include "ms2130_regs.h"
 #include "settings.h"
 
@@ -93,8 +94,14 @@ static __xdata uint8_t  tx_avi;
 
 static __xdata uint16_t tx_crc;      /* CRC-16 of the monitor EDID last passed on */
 static __xdata uint8_t  tx_sad;      /* hdmitx_limit_edid(): the audio block is written */
+#ifdef BOARD_MS2130S
+static __xdata uint8_t  tx_420;      /* hdmitx_limit_edid(): bit n = the monitor takes vic_420[n] as 4:2:0 */
+static __xdata uint8_t  tx_svds;     /* video modes listed so far, and where vic_420[] are among them (0xFF = not) */
+static __xdata uint8_t  tx_svd_at[4];
+#endif
 static __xdata uint8_t  tx_hdr;      /* 1 = pass the monitor's HDR support on to the source */
 static __xdata uint8_t  tx_stale;    /* the EDID passed on was made with the other tx_hdr */
+static __xdata uint8_t  tx_dvi;      /* the monitor has no extension block: DVI */
 static __xdata uint8_t  tx_held;     /* hdmitx_edid holds the monitor's EDID, limited */
 static __xdata uint8_t  tx_drm[DRM_LEN + 1u]; /* PB0..PB26 of the last DRM InfoFrame read */
 static __xdata uint8_t  rx_drm_left; /* ticks the last DRM InfoFrame still counts */
@@ -193,19 +200,29 @@ static void packet_begin(uint8_t en, uint8_t type, uint8_t ver, uint8_t len) {
     XREG(TX_PACKET + 2u) = len;
 }
 
+static uint8_t rx_avi_sum(void) {
+    (void)XREG(HDMI_PDEC_AVI_HB);           /* byte 0 latches the word */
+    return XREG(HDMI_PDEC_AVI_HB + 2u);
+}
+
+/* 1 = the monitor gets DVI: that is what the source sends, or all the monitor takes */
+static uint8_t out_dvi(void) {
+    return (tx_dvi || hdmirx_is_dvi()) ? 1u : 0u;
+}
+
 /* Pass on the source's AVI InfoFrame as it is (payload bytes in order, for the read latch), and
  * send one for 2-channel audio. A DVI source sends none, so the monitor gets DVI too. */
 static void send_infoframes(void) {
-    uint8_t i, ver = XREG(HDMI_PDEC_AVI_HB) & 0x7F;
+    uint8_t i;
 
-    tx_avi = XREG(HDMI_PDEC_AVI_HB + 2u);
-    if (ver == 0u) {
+    tx_avi = rx_avi_sum();
+    if (out_dvi()) {
         XREG(TX_PACKET_EN) &= (uint8_t)~0x60;
         XREG(TX_MODE) |= TX_MODE_DVI;
         return;
     }
     XREG(TX_MODE) &= (uint8_t)~TX_MODE_DVI;
-    packet_begin(0x40, 0x82, ver, 13u);
+    packet_begin(0x40, 0x82, XREG(HDMI_PDEC_AVI_HB) & 0x7F, 13u);
     XREG(TX_PACKET_DATA) = tx_avi;
     for (i = 0u; i < 13u; i++) XREG(TX_PACKET_DATA) = XREG(HDMI_PDEC_AVI_PB + i);
     packet_begin(0x20, 0x84, 1u, 10u);
@@ -227,7 +244,10 @@ static void out_tick(void) {
     uint16_t clk = hdmirx_get_clk_raw();
     uint8_t cs = hdmirx_get_colorspace();
     uint8_t bpc = hdmirx_get_bpc();
-    uint8_t want = (tx_monitor && hdmirx_is_locked() && clk <= CLK_MAX && cs != HDMI_CS_YCBCR420) ? 1u : 0u;
+    uint8_t want = (tx_monitor && hdmirx_is_locked() && clk <= CLK_MAX) ? 1u : 0u;
+#ifndef BOARD_MS2130S
+    if (cs == HDMI_CS_YCBCR420) want = 0u;            /* not tried there */
+#endif
 
     if (hdmitx_dbg_out != OUT_OFF) {
         /* Input lost, monitor gone, or a new mode (3 MHz covers the jitter of the count) */
@@ -254,8 +274,7 @@ static void out_tick(void) {
             run_table(off_table);
             hdmitx_dbg_out = OUT_OFF;
             hdmitx_dbg_resyncs++;
-        } else if (XREG(HDMI_PDEC_AVI_HB) != 0u
-                   && (XREG(HDMI_PDEC_AVI_HB + 2u) != tx_avi || (XREG(TX_MODE) & TX_MODE_DVI))) {
+        } else if (rx_avi_sum() != tx_avi || (XREG(TX_MODE) & TX_MODE_DVI) != out_dvi()) {
             send_infoframes(); /* changed, or the first one came after the start */
         }
         return;
@@ -266,9 +285,9 @@ static void out_tick(void) {
     tx_bpc = bpc;
     run_table(off_table);
     run_table(clock_table);
-    /* Colour format in and out of the video path, 2 bits each: 0 = RGB, 1 = 4:4:4, 2 = 4:2:2 */
+    /* Colour format in and out of the video path, 2 bits each: 0 = RGB (and 4:2:0), 1 = 4:4:4, 2 = 4:2:2 */
     XREG(0xF03C) = (cs == HDMI_CS_YCBCR422) ? 0x0A : (cs == HDMI_CS_YCBCR444) ? 0x05 : 0x00;
-    XREG(0xFB08) = (uint8_t)((XREG(0xFB08) & 0xF8) | ((bpc == 10u) ? 0x05 : (bpc == 12u) ? 0x06 : 0x00));
+    XREG(0xFB08) = (uint8_t)((XREG(0xFB08) & 0x38) | ((cs == HDMI_CS_YCBCR420) ? 0xC0 : 0x00) | ((bpc == 10u) ? 0x05 : (bpc == 12u) ? 0x06 : 0x00));
     phy_setup(clk);
     XREG(TX_PHY_CONF) &= (uint8_t)~0x03;
     hdmitx_dbg_out = OUT_POWERING;
@@ -320,6 +339,9 @@ void hdmitx_init(void) {
     tx_held = 0u;
     hdmitx_dbg_reads = 0u;
     hdmitx_dbg_errors = 0u;
+#ifdef BOARD_MS2131
+    hdmitx_dbg_led_low = 0u;
+#endif
 
     hdmitx_dbg_out = OUT_OFF;
     hdmitx_dbg_starts = 0u;
@@ -331,6 +353,36 @@ void hdmitx_init(void) {
 uint8_t hdmitx_has_monitor(void) {
     return tx_monitor;
 }
+
+#ifdef BOARD_MS2131
+/*
+ * The LED for a monitor on HDMI OUT is on P2.6, lit by a low pin. On boards with an MS7124 as the audio chip the
+ * pin is an input instead: the plug detection of the 3.5 mm output, high with a plug in and low without one.
+ * So it is never driven high: dark = an input, which an LED pulls up. If it reads low then, it is not an LED,
+ * and is left alone until the next start. Where the codec answers, it is the LED for certain.
+ */
+#ifndef LED_LOW /* tests/hdmitx_test.c simulates the pin */
+__sbit __at(0xA6) LED_OUT;   /* P2.6 */
+__sbit __at(0xB6) LED_OUT_D; /* P3.6: 0 = P2.6 is an output */
+#define LED_LOW()     do { LED_OUT = 0; LED_OUT_D = 0; } while (0)
+#define LED_RELEASE() (LED_OUT_D = 1)
+#define LED_LINE()    LED_OUT
+#endif
+#define LED_LOW_POLLS 250u          /* main loop passes in a row: the LED takes a while to pull the pin up */
+__xdata uint8_t hdmitx_dbg_led_low; /* passes so far; LED_LOW_POLLS = P2.6 is not an LED */
+
+void hdmitx_led_poll(void) {
+    if (hdmitx_dbg_led_low == LED_LOW_POLLS) return;
+    if (tx_monitor) {
+        hdmitx_dbg_led_low = 0u;
+        LED_LOW();
+        return;
+    }
+    LED_RELEASE();
+    if (codec_dbg_present || LED_LINE()) hdmitx_dbg_led_low = 0u;
+    else hdmitx_dbg_led_low++;
+}
+#endif
 
 /*
  * HDR off only takes things out of the EDID, so it needs no monitor: limit the EDID kept from
@@ -350,7 +402,8 @@ static void hdr_off_now(void) {
 }
 
 /* Blank: a solid colour on HDMI OUT in place of the picture. Live only: a card always boots with its
- * output showing. Colours are R, G, B: the output is always RGB here. The fill colour is what the
+ * output showing. The fill is what the link carries, so the colours are
+ * in the format of the source. The fill colour is what the
  * transmitter sends while its picture mute (TX_MUTE_VIDEO) is set: the enable bit alone changes
  * nothing, and the mute alone gives black (checked on an MS2131, Dell G2724D).
  * TX_MUTE_AUDIO is taken to be the audio mute of HDMI OUT, which is NOT checked here: it is only
@@ -362,18 +415,24 @@ static __xdata uint8_t tx_blank_mute;       /* 1 = no audio either while blanked
 static const __code uint8_t fill_rgb[5][3] = {
     { 0x00, 0x00, 0x00 }, { 0xFF, 0xFF, 0xFF }, { 0xFF, 0x00, 0x00 }, { 0x00, 0xFF, 0x00 }, { 0x00, 0x00, 0xFF }
 };
+/* The same as Cr, Y, Cb (BT.709). In 4:2:2 the first byte is both Cr and Cb: only black and white are
+ * possible, and the colours are shown as black. The same in 4:2:0, where the order is Y, Y, Cb or Cr. */
+static const __code uint8_t fill_ycc[5][3] = {
+    { 0x80, 0x10, 0x80 }, { 0x80, 0xEB, 0x80 }, { 0xF0, 0x3F, 0x66 }, { 0x1A, 0xAD, 0x2A }, { 0x76, 0x20, 0xF0 }
+};
 
 /* starting = 1 from the output start, as its last step: it releases the two mutes (either
  * bit set = black output), or keeps them set for a blank, so that a restart of the output never shows
  * a live frame in between. An output that is off or still powering up keeps its mutes as they are:
  * the start comes through here again. */
 static void blank_apply(uint8_t starting) {
-    uint8_t m;
+    uint8_t m, i, c;
 
     if (tx_blank) {
-        XREG(TX_FILL_RGB) = fill_rgb[tx_blank - 1u][0];
-        XREG(TX_FILL_RGB + 1u) = fill_rgb[tx_blank - 1u][1];
-        XREG(TX_FILL_RGB + 2u) = fill_rgb[tx_blank - 1u][2];
+        c = tx_blank - 1u;
+        if ((tx_cs == HDMI_CS_YCBCR422 || tx_cs == HDMI_CS_YCBCR420) && c > 1u) c = 0u;
+        for (i = 0u; i < 3u; i++) XREG(TX_FILL_RGB + i) = (tx_cs == HDMI_CS_RGB) ? fill_rgb[c][i] : fill_ycc[c][i];
+        if (tx_cs == HDMI_CS_YCBCR420) XREG(TX_FILL_RGB) = fill_ycc[c][1];
         XREG(TX_FILL_EN) |= 0x01;
     } else {
         XREG(TX_FILL_EN) &= (uint8_t)~0x01;
@@ -469,6 +528,7 @@ void hdmitx_poll(void) {
             uint16_t crc = settings_crc16(0xFFFFu, hdmitx_edid, 255u);
             tx_reading = 0u;
             tx_tries = 0u;
+            tx_dvi = hdmitx_edid[126] ? 0u : 1u;
             if (!hdmitx_limit_edid()) return;
             tx_held = 1u;
             /* Same monitor again (e.g. it woke up): don't make the source reconnect */
@@ -505,6 +565,34 @@ static uint8_t vic_too_fast(uint8_t v) {
     return (v >= 96u && v <= 107u && (uint8_t)(v - 96u) % 5u < 2u) ? 1u : 0u; /* 4K50/60 */
 }
 
+#ifdef BOARD_MS2130S
+/* 3840x2160 and 4096x2160 at 60 and 50 Hz, as in the built-in EDID */
+static const __code uint8_t vic_420[4] = { 97u, 96u, 102u, 101u };
+
+/* What the monitor takes as 4:2:0: video data block (tag 2), or extended tag 14 = modes only as 4:2:0,
+ * 15 = map of the listed modes that can also be 4:2:0 (no map = all) */
+/* The capability map only counts after the video data block it refers to. With the map first, 4K60 is not offered. */
+static void note_420(uint8_t kind, uint8_t p, uint8_t n) {
+    uint8_t i, k, at;
+
+    for (k = 0u; k < 4u; k++) {
+        if (kind == 15u) {
+            at = tx_svd_at[k];
+            if (at == 0xFFu) continue;
+            i = (uint8_t)(at >> 3) + 1u;
+            if (n == 1u || (i < n && (hdmitx_edid[(uint8_t)(p + i)] & (uint8_t)(1u << (at & 7u))))) tx_420 |= (uint8_t)(1u << k);
+            continue;
+        }
+        for (i = (kind == 14u) ? 1u : 0u; i < n; i++) {
+            if (hdmitx_edid[(uint8_t)(p + i)] != vic_420[k]) continue;
+            if (kind == 14u) tx_420 |= (uint8_t)(1u << k);
+            else tx_svd_at[k] = (uint8_t)(tx_svds + i);
+        }
+    }
+    if (kind == 2u) tx_svds += n;
+}
+#endif
+
 /*
  * Data block at r (n payload bytes): edit it, and return the payload bytes to keep or 0xFF to
  * drop the block.
@@ -512,7 +600,8 @@ static uint8_t vic_too_fast(uint8_t v) {
  *     built-in EDID has: what the capture side takes. The basic audio flag alone isn't enough
  *     for every source (Linux on Intel graphics sends no sound without a format listed).
  *   - speakers: dropped, 2 channels need no speaker list
- *   - HDMI 2.x, 4:2:0, VRR and Dolby Vision blocks: beyond the 300 MHz link or the capture side
+ *   - 4:2:0 modes (MS2131S): 4K60 and 4K50 fit into 300 MHz as 4:2:0. hdmitx_limit_edid() lists them again
+ *   - HDMI 2.x, VRR and Dolby Vision blocks: beyond the 300 MHz link or the capture side
  *   - HDR static metadata and 10-bit deep colour: only with hdmitx_set_hdr(1). The transmitter
  *     then passes on the source's DRM InfoFrame, but the capture gets the HDR video as it is
  *     (washed out), so it's off by default and dropped as stock does. HDR10+ / Dolby Vision
@@ -529,6 +618,10 @@ static uint8_t limit_block(uint8_t r, uint8_t n) {
         tx_sad = 1u;
         return 3u;
     }
+#ifdef BOARD_MS2130S
+    if (tag == 2u) note_420(2u, p, n);
+    if (tag == 7u && n && (hdmitx_edid[p] == 14u || hdmitx_edid[p] == 15u)) note_420(hdmitx_edid[p], p, n);
+#endif
     if (tag == 2u) {
         for (i = 0u, k = 0u; i < n; i++) {
             uint8_t v = hdmitx_edid[(uint8_t)(p + i)];
@@ -548,6 +641,22 @@ static uint8_t limit_block(uint8_t r, uint8_t n) {
     return 0xFFu;
 }
 
+/* Extension block for a monitor whose own we don't have: a DVI monitor, or the CTA block comes after the
+ * two blocks we read. Without one the source sends DVI and no sound, so the capture would be silent too.
+ * hdmitx_limit_edid() adds the audio block. */
+static const __code uint8_t plain_cta[] = {
+    0x02, 0x03, 4u + 8u + 3u, 0xC0,             /* basic audio, IT timings underscanned, RGB only */
+    0x67, 0x03, 0x0C, 0x00, 0x10, 0x00, 0x00, 165u / 5u, /* HDMI 1.4, 165 MHz: single link DVI */
+    0xE2, 0x00, 0x4A                            /* RGB range selectable, underscanned */
+};
+
+/* Data blocks end at d, the timings after them at w: move the timings up for n more bytes. 0 = no room */
+static uint8_t make_room(uint8_t d, uint8_t w, uint8_t n) {
+    if (w > (uint8_t)(255u - n)) return 0u;
+    for (; w > d; w--) hdmitx_edid[(uint8_t)(w - 1u + n)] = hdmitx_edid[(uint8_t)(w - 1u)];
+    return 1u;
+}
+
 uint8_t hdmitx_limit_edid(void) {
     uint8_t r, w, i, n, k, end, d;
 
@@ -556,14 +665,21 @@ uint8_t hdmitx_limit_edid(void) {
 
     end = (uint8_t)(128u + hdmitx_edid[130]);
     if (hdmitx_edid[126] == 0u || hdmitx_edid[128] != 0x02 || end < 132u || end == 255u) {
-        hdmitx_edid[126] = 0u; /* DVI monitor, or an extension we don't know: base block only */
-        return 1u;
+        for (i = 0u; i < 128u; i++) hdmitx_edid[(uint8_t)(128u + i)] = (i < sizeof(plain_cta)) ? plain_cta[i] : 0u;
+        end = (uint8_t)(128u + sizeof(plain_cta));
+        /* A source keeps to 165 MHz for a DVI display, but not for an HDMI one: the block has to say so */
+        if (!tx_dvi) hdmitx_edid[139] = TMDS_MAX_5MHZ;
     }
     hdmitx_edid[126] = 1u;
     hdmitx_edid[131] |= 0x40; /* basic audio, for the capture and the 3.5 mm jack */
 
     /* Both lists only ever shrink, so they can be packed in place */
     tx_sad = 0u;
+#ifdef BOARD_MS2130S
+    tx_420 = 0u;
+    tx_svds = 0u;
+    for (i = 0u; i < 4u; i++) tx_svd_at[i] = 0xFFu;
+#endif
     for (r = 132u, w = 132u; r < end; r = (uint8_t)(r + n + 1u)) {
         n = hdmitx_edid[r] & 0x1F;
         if (n >= (uint8_t)(end - r)) break;
@@ -577,10 +693,9 @@ uint8_t hdmitx_limit_edid(void) {
         limit_dtd(r);
         for (i = 0u; i < 18u; i++) hdmitx_edid[w++] = hdmitx_edid[(uint8_t)(r + i)];
     }
-    if (!tx_sad && w <= 251u) {
+    if (!tx_sad && make_room(d, w, 4u)) {
         /* A monitor without an audio block (no speakers): add the one above after the others,
          * moving the timings up. If they fill the block, the basic audio flag has to do. */
-        for (r = w; r > d; r--) hdmitx_edid[(uint8_t)(r + 3u)] = hdmitx_edid[(uint8_t)(r - 1u)];
         hdmitx_edid[d] = 0x23;
         hdmitx_edid[(uint8_t)(d + 1u)] = SAD_0;
         hdmitx_edid[(uint8_t)(d + 2u)] = SAD_1;
@@ -588,6 +703,15 @@ uint8_t hdmitx_limit_edid(void) {
         d += 4u;
         w += 4u;
     }
+#ifdef BOARD_MS2130S
+    for (i = 0u, n = 0u; i < 4u; i++) n += (tx_420 >> i) & 1u;
+    if (n && make_room(d, w, n + 2u)) {
+        w += n + 2u;
+        hdmitx_edid[d++] = 0xE1u + n;
+        hdmitx_edid[d++] = 14u;
+        for (i = 0u; i < 4u; i++) if (tx_420 & (uint8_t)(1u << i)) hdmitx_edid[d++] = vic_420[i];
+    }
+#endif
     hdmitx_edid[130] = (uint8_t)(d - 128u);
     while (w < 255u) hdmitx_edid[w++] = 0u;
     return 1u;

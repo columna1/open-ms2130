@@ -59,6 +59,10 @@ void     hdmirx_get_link_errors(__xdata uint16_t *e); /* 3 channels, see hdmirx.
 uint16_t hdmirx_get_input_htot(void);
 /* Detected total lines per frame (0xE170), active + blanking */
 uint16_t hdmirx_get_input_vtot(void);
+/* Not 0 = the input's frames are fields, half as high as the picture */
+uint8_t  hdmirx_is_interlaced(void);
+/* 1 = the source sends DVI: no InfoFrames, no sound */
+uint8_t  hdmirx_is_dvi(void);
 /* 1 when locked with a size hdmirx_get_input_size() rejects for ~0.5 s, or without frames (OUT OF RANGE) */
 uint8_t  hdmirx_input_unsupported(void);
 #ifdef BOARD_MS2130S

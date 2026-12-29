@@ -47,6 +47,7 @@ static __xdata uint8_t  in_encoding;
 static __xdata uint8_t  pic_contrast = 128u;
 static __xdata uint8_t  pic_brightness;
 static __xdata uint8_t  pic_saturation = 128u;
+static __xdata uint8_t  pic_hue;
 static __xdata uint8_t  out_fmt = VID_FMT_YUY2;
 static __xdata uint8_t  out_half;         /* 1 = the output runs with two pixels per clock */
 static __xdata uint8_t  h_extra;          /* columns stored beyond the output width */
@@ -241,14 +242,18 @@ static const __code regop_t processing_table[] = {
  * before a test pattern (video_common.c), and both before the black of video_blank(). */
 static __xdata uint8_t pic_hidden;          /* video_blank() */
 
+static void input_format(void);
+
 static void pic_apply(void) {
     uint8_t code = video_pattern_code();
     if (code) {
         code--;
     } else if (!pic_hidden) {
         clr8(0xFCB9u, 0x01u);
+        input_format();
         return;
     }
+    input_format();                 /* the generator makes YCbCr: no rgb_exact() for it */
     mod8(0xFCBAu, 0x1Fu, code);
     set8(0xFCB9u, 0x01u);
 }
@@ -600,7 +605,9 @@ static void pipeline_configure(uint16_t out_w, uint16_t out_h, uint8_t fps) {
     }
     put16(0xF11Cu, mem_w);
     q = (uint8_t)((src_w - 1u) / mem_w);
-    mod8(0xF604u, 0x3Cu, !q ? 0x04u : (q < 2u) ? 0x08u : (q < 4u) ? 0x10u : (q < 8u) ? 0x20u : 0x30u);
+    /* Stock has 0x08 below 2x, whose edges overshoot by 12 % of the step: a dark and a bright line beside
+     * every edge. 0x10 has 2.6 % there, is as sharp, and keeps 1 pixel stripes free of patterns */
+    mod8(0xF604u, 0x3Cu, !q ? 0x04u : (q < 4u) ? 0x10u : (q < 8u) ? 0x20u : 0x30u);
     q = (uint8_t)((src_h - 1u) / mem_h);
     mod8(0xF605u, 0xF0u, !q ? 0x30u : (q < 4u) ? 0u : 0x40u);
     mod8(0xF606u, 0xFCu, (q < 4u) ? 0u : (q < 8u) ? 0x08u : 0x10u);
@@ -807,7 +814,6 @@ static void timing_configure(const __code vmode_t *m, uint8_t fps) {
     if (out_fmt == VID_FMT_RGB24) {
         clr8(0xF06Du, 0x20u);
         mod8(0xF06Eu, 0x07u, 0x02u);
-        mod8(0xF136u, 0x0Cu, 0x08u);
     }
     clr8(0xFC80u, 0x01u);          /* no sharpening (stock turns it on): 1:1 is pixel-exact */
     clr8(0xFC85u, 0x02u);
@@ -859,9 +865,26 @@ static uint8_t full_scale(uint8_t v, uint8_t k) {
     return (r > 255u) ? 255u : (uint8_t)r;
 }
 
+/* RGB24 straight from the input, bit for bit: only without scaling, for a full range source (a limited one
+ * would come out as 16..235) and with nothing for the picture controls and the pattern generator to do */
+static uint8_t rgb_exact(void) {
+    return (out_fmt == VID_FMT_RGB24 && vid_dbg_mode == PIPE_DIRECT && in_encoding == IN_RGB && in_rgb_full
+            && !pic_hidden && !video_pattern_code()
+            && !pic_brightness && pic_contrast == 128u && pic_saturation == 128u && !pic_hue) ? 1u : 0u;
+}
+
 /* 0xF130: 1:0 input encoding, 4 = BT.709 instead of BT.601 for RGB (as the MS2130 driver, BT.601).
  * 0xF131: 4 = full-range RGB in, limited-range YCbCr out. Measured with exact patches. */
 static void input_format(void) {
+    uint8_t exact = rgb_exact();
+    XREG(0xFC8E) = exact ? 0x11u : 0u;
+    XREG(0xFC8F) = exact ? 0x11u : 0u;
+    if (out_fmt == VID_FMT_RGB24) mod8(0xF136u, 0x0Cu, exact ? 0x0Cu : 0x08u);
+    if (exact) {
+        mod8(0xF130u, 0x13u, 0x11u);
+        clr8(0xF131u, 0x30u);
+        return;
+    }
     mod8(0xF131u, 0x20u, (in_encoding == IN_YUV420) ? 0x20u : 0u);
     mod8(0xF130u, 0x13u, in_encoding);
     mod8(0xF131u, 0x10u, (in_encoding == IN_RGB && in_rgb_full) ? 0x10u : 0u);
@@ -954,12 +977,17 @@ uint8_t video_stream_start(uint16_t width, uint16_t height, uint32_t frame_inter
     }
     src_w = in_full_w = width;
     src_h = in_full_h = height;
+    /* Interlaced: the size is that of a field (1080i: 1920x540), and each is shown as a frame of the full
+     * height. 480i and 576i come with every pixel sent twice, or four times */
+    if (hdmirx_is_interlaced()) {
+        in_full_h <<= 1;
+        if (in_full_w >= 1440u && in_full_h <= 576u) in_full_w = 720u;
+    }
     cur_mode = i;
     aspect_size();
     disp_w = want_w;
     disp_h = want_h;
     usb_hid_drain();
-    input_format();
     /* NV12 comes out at the input's rate at most. Read 4 times as fast as it is written (240 fps from
      * 60 Hz) it tore, twice was clean */
     if (fmt == VID_FMT_NV12) {
@@ -967,6 +995,7 @@ uint8_t video_stream_start(uint16_t width, uint16_t height, uint32_t frame_inter
         if (width && fps > width / 40u) fps = (uint8_t)((width + 25u) / 50u);
     }
     pipeline_configure(vmodes[i].w, vmodes[i].h, fps);
+    input_format();                         /* depends on the path */
     usb_hid_drain();
     timing_configure(&vmodes[i], fps);
     usb_hid_drain();
@@ -990,6 +1019,7 @@ void video_set_bcsh(int8_t brightness, uint8_t contrast, uint8_t saturation, int
     pic_brightness = (uint8_t)brightness;
     pic_contrast = contrast;
     pic_saturation = saturation;
+    pic_hue = (uint8_t)hue;
     input_format();
     XREG(0xFC93) = (uint8_t)hue;
 }

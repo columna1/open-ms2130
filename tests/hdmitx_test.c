@@ -15,6 +15,15 @@ static uint8_t *simreg(unsigned addr);
 #define REG_PLL_PWR1 XREG(0xF027)
 #define REG_PLL_RST  XREG(0xF028)
 #include "../src/hw.c"
+
+#ifdef BOARD_MS2131
+/* P2.6: our latch and direction against what the board does with the pin */
+uint8_t codec_dbg_present;
+static int led_driven, led_board_high;      /* driven = low, the only way the code can drive it */
+#define LED_LOW()     (led_driven = 1)
+#define LED_RELEASE() (led_driven = 0)
+#define LED_LINE()    (led_driven ? 0 : led_board_high)
+#endif
 #include "../src/hdmitx.c"
 
 /* --- stand-ins for edid.c / settings.c --- */
@@ -32,10 +41,11 @@ uint16_t settings_crc16(uint16_t crc, const uint8_t *p, uint8_t n) {
 }
 
 /* --- stand-ins for hdmirx.c --- */
-static uint8_t locked, cs_now, bpc_now = 8;
+static uint8_t locked, cs_now, dvi_now, bpc_now = 8;
 static uint16_t clk_now;
 static void sim_write32(unsigned addr, uint32_t v);
 void dwc_hdmi_write32(uint16_t addr, uint32_t v) { sim_write32(addr, v); }
+uint8_t hdmirx_is_dvi(void) { return dvi_now || !regs[HDMI_PDEC_AVI_HB]; }
 uint8_t hdmirx_is_locked(void) { return locked; }
 uint8_t hdmirx_get_colorspace(void) { return cs_now; }
 uint8_t hdmirx_get_bpc(void) { return bpc_now; }
@@ -80,7 +90,15 @@ static void hardware(void) {
     regs[TX_DDC_STAT] = 2;
 }
 
-static uint8_t *simreg(unsigned addr) { hardware(); last_addr = addr; return &regs[addr]; }
+/* Reading byte 0 of a receiver register latches the word, the other bytes come from the latch */
+static uint8_t *simreg(unsigned addr) {
+    static uint8_t latch[4];
+    hardware();
+    last_addr = addr;
+    if (addr < HDMI_PDEC_AVI_HB || addr >= HDMI_PDEC_AVI_HB + 20) return &regs[addr];
+    if (!(addr & 3)) memcpy(latch, &regs[addr], 4);
+    return &latch[addr & 3];
+}
 static void sim_write32(unsigned addr, uint32_t v) { for (unsigned i = 0; i < 4; i++) XREG(addr + i) = (uint8_t)(v >> (8 * i)); }
 
 static void run(int ticks) {
@@ -225,9 +243,54 @@ static void test_audio_block(void) {
     CHECK(hdmitx_edid[131] & 0x40);                                                 /* basic audio */
 }
 
+static void source(uint16_t clk, const char *hb, const char *pb) {
+    memset(&regs[HDMI_PDEC_AVI_HB], 0, 20);
+    put(&regs[HDMI_PDEC_AVI_HB], hb); put(&regs[HDMI_PDEC_AVI_PB], pb);
+    clk_now = clk; locked = clk != 0;
+}
+#define AVI_1440P60 "02 0d cd", "12 08 88 00 00 00 00 00 00 00 00 00 00" /* as sent by a laptop */
+#define RAW(khz) ((uint16_t)((khz) * 64L / 375))
+
+static int plain_cta_with_audio(uint8_t max_tmds) {
+    const uint8_t want[] = { 2, 3, 19, 0xC0, 0x67, 3, 0x0C, 0, 0x10, 0, 0, max_tmds, 0xE2, 0, 0x4A, 0x23, 9, 7, 1, 0, 0 };
+    return applied[126] == 1 && !memcmp(&applied[128], want, sizeof want);
+}
+
+/* 4K60 as 4:2:0 fits into 300 MHz: offered if the monitor takes it, and passed on. MS2131S only */
+static void test_420(void) {
+#ifdef BOARD_MS2130S
+    static const struct { const char *blocks, *want; int dtds; } m[] = {
+        { "45 90 61 60 66 04 e2 0f 06", "42 90 04 23 09 07 01 e3 0e 61 60", 2 },             /* map: 97 and 96, not 102 */
+        { "43 90 61 04 e1 0f", "42 90 04 23 09 07 01 e2 0e 61", 1 },                         /* map without bits: all */
+        { "49 90 04 1f 13 05 14 02 03 61 e3 0f 00 01", "48 90 04 1f 13 05 14 02 03 23 09 07 01 e2 0e 61", 1 }, /* bit 8 */
+        { "41 90 42 04 65 e2 0f 04", "41 90 41 04 23 09 07 01 e2 0e 65", 1 },                /* two video blocks */
+        { "42 90 04 e4 0e 60 5f 66", "42 90 04 23 09 07 01 e3 0e 60 66", 1 },                /* only as 4:2:0 */
+        { "43 90 61 04", "42 90 04 23 09 07 01", 1 },                                        /* not at all */
+        { "42 90 61 e1 0f 67 03 0c 00 10 00 80 3c", "41 90 67 03 0c 00 10 00 80 3c 23 09 07 01", 6 } }; /* no room */
+    for (unsigned i = 0; i < sizeof m / sizeof *m; i++) {
+        filter_cta(m[i].blocks, m[i].dtds);
+        CHECK(audio_blocks(m[i].dtds, m[i].want) == 1 && hdmitx_edid[130] == 4 + (strlen(m[i].want) + 1) / 3);
+        uint8_t once[256]; memcpy(once, hdmitx_edid, 256);                /* again, as "hdr off" does */
+        CHECK(hdmitx_limit_edid() && !memcmp(once, hdmitx_edid, 256));
+    }
+    reset(); make_monitor(); plug(1); run(6); cs_now = HDMI_CS_YCBCR420; source(RAW(297000), AVI_1440P60); run(4);
+    CHECK(hdmitx_dbg_out == OUT_ON && regs[0xF03C] == 0 && (regs[0xFB08] & 0xC7) == 0xC0);
+    hdmitx_set_blank(1, 0); CHECK(regs[0xFB10] == 0x10 && regs[0xFB11] == 0x10 && regs[0xFB12] == 0x80);   /* Y, Y, C */
+    hdmitx_set_blank(2, 0); CHECK(regs[0xFB10] == 0xEB && regs[0xFB11] == 0xEB && regs[0xFB12] == 0x80); hdmitx_set_blank(0, 0);
+    cs_now = HDMI_CS_RGB; run(4); CHECK(hdmitx_dbg_out == OUT_ON && !(regs[0xFB08] & 0xC0));
+#endif
+}
+
 static void test_simple_monitors(void) {
     reset(); make_monitor(); monitor[126] = 0; memset(&monitor[128], 0xFF, 128); fix_sums(monitor); monitor[255] = 0; plug(1); run(6);
-    CHECK(applies == 1 && applied[126] == 0);                       /* DVI: base block only */
+    CHECK(applies == 1 && plain_cta_with_audio(33));                  /* DVI: the source sends sound, the monitor gets DVI */
+    source(RAW(148500), AVI_1440P60); run(3);
+    CHECK(hdmitx_dbg_out == OUT_ON && (regs[0xFB03] & 1) && !(regs[0xFB0E] & 0x60));
+    plug(0); run(5); make_monitor(); plug(1); run(8);               /* then an HDMI one */
+    CHECK(applies == 2 && hdmitx_dbg_out == OUT_ON && !(regs[0xFB03] & 1) && (regs[0xFB0E] & 0x60) == 0x60);
+    reset(); make_monitor(); monitor[126] = 3; put(&monitor[128], "f0 02 02 02"); fix_sums(monitor); plug(1); run(6);
+    CHECK(applies == 1 && plain_cta_with_audio(60));                  /* block map: the CTA block is out of reach */
+    source(RAW(148500), AVI_1440P60); run(3); CHECK(hdmitx_dbg_out == OUT_ON && !(regs[0xFB03] & 1));
     reset(); make_monitor(); monitor[126] = 3; fix_sums(monitor); plug(1); run(6);
     CHECK(applies == 1 && applied[126] == 1);
     reset(); make_monitor(); monitor[1] = 0; fix_sums(monitor); plug(1); run(6);
@@ -260,14 +323,6 @@ static void test_random(void) {
         CHECK(audio || r + 4 > 255);                                  /* missing only if it can't fit */
     }
 }
-
-static void source(uint16_t clk, const char *hb, const char *pb) {
-    memset(&regs[HDMI_PDEC_AVI_HB], 0, 20);
-    put(&regs[HDMI_PDEC_AVI_HB], hb); put(&regs[HDMI_PDEC_AVI_PB], pb);
-    clk_now = clk; locked = clk != 0;
-}
-#define AVI_1440P60 "02 0d cd", "12 08 88 00 00 00 00 00 00 00 00 00 00" /* as sent by a laptop */
-#define RAW(khz) ((uint16_t)((khz) * 64L / 375))
 
 /* Register values read from an MS2131 with stock firmware and a picture on HDMI OUT */
 static void check_running(const char *name, uint16_t p06, uint16_t p10, uint16_t p15) {
@@ -310,6 +365,15 @@ static void test_blank(void) {
     CHECK(hdmitx_dbg_out == OUT_ON && (regs[0xFB13] & 0x01) && (regs[0xFB07] & 0x06) == 0x06 && regs[0xFB10] == 0xFF && regs[0xFB12] == 0xFF);
     hdmitx_set_blank(9, 0); CHECK(tx_blank == 1); hdmitx_set_blank(0, 0);
     CHECK(!(regs[0xFB07] & 0x06));
+    /* YCbCr source: Cr, Y, Cb. The blank stays when the source changes its format */
+    hdmitx_set_blank(1, 0); cs_now = HDMI_CS_YCBCR444; run(4);
+    CHECK(hdmitx_dbg_out == OUT_ON && regs[0xFB10] == 0x80 && regs[0xFB11] == 0x10 && regs[0xFB12] == 0x80);
+    hdmitx_set_blank(3, 0); CHECK(regs[0xFB10] == 0xF0 && regs[0xFB11] == 0x3F && regs[0xFB12] == 0x66);
+    cs_now = HDMI_CS_YCBCR422; run(4);                                       /* no red there */
+    CHECK(hdmitx_dbg_out == OUT_ON && regs[0xFB10] == 0x80 && regs[0xFB11] == 0x10);
+    hdmitx_set_blank(2, 0); CHECK(regs[0xFB10] == 0x80 && regs[0xFB11] == 0xEB);
+    cs_now = HDMI_CS_RGB; run(4); CHECK(regs[0xFB10] == 0xFF && regs[0xFB12] == 0xFF); hdmitx_set_blank(0, 0);
+    CHECK(!(regs[0xFB07] & 0x06));
 }
 
 static int is_off(void) { return hdmitx_dbg_out == OUT_OFF && !(regs[0xFD00] & 5) && !(regs[0xFD01] & 3) && (regs[0xFD04] & 7) == 5 && !(regs[0xFB0E] & 0x60); }
@@ -346,13 +410,20 @@ static void test_output_changes(void) {
     source(RAW(148500), AVI_1440P60); run(1); CHECK(is_off()); run(2); check_running("1080p60", 0x00A0, 0x0410, 0x000A);
     CHECK(hdmitx_dbg_starts == starts + 1);
     cs_now = HDMI_CS_YCBCR444; run(3); check_running("444", 0x00A0, 0x0410, 0x000A); CHECK(regs[0xF03C] == 5);
-    cs_now = HDMI_CS_YCBCR422; run(3); CHECK(regs[0xF03C] == 0x0A); cs_now = HDMI_CS_YCBCR420; run(3); CHECK(is_off());
+    cs_now = HDMI_CS_YCBCR422; run(3); CHECK(regs[0xF03C] == 0x0A); cs_now = HDMI_CS_YCBCR420; run(3);
+#ifdef BOARD_MS2130S
+    CHECK(hdmitx_dbg_out == OUT_ON && regs[0xF03C] == 0 && (regs[0xFB08] & 0xC0) == 0xC0);
+#else
+    CHECK(is_off());
+#endif
     cs_now = 0; run(3); CHECK(hdmitx_dbg_out == OUT_ON);
     source(RAW(340000), AVI_1440P60); run(3); CHECK(is_off());              /* too fast for the link */
     source(RAW(148500), "00", "00"); run(3);                                /* DVI source */
     CHECK(hdmitx_dbg_out == OUT_ON && (regs[0xFB03] & 1) && !(regs[0xFB0E] & 0x60));
     source(RAW(148500), "02 0d 00", "12 08 88 00"); run(1);                 /* AVI after the start, checksum 0 */
     CHECK(!(regs[0xFB03] & 1) && (regs[0xFB0E] & 0x60) == 0x60);
+    dvi_now = 1; run(1); CHECK((regs[0xFB03] & 1) && !(regs[0xFB0E] & 0x60));      /* DVI, the old AVI still in the registers */
+    dvi_now = 0; run(1); CHECK(!(regs[0xFB03] & 1) && (regs[0xFB0E] & 0x60) == 0x60);
     locked = 0; run(1); CHECK(is_off()); locked = 1; run(3); CHECK(hdmitx_dbg_out == OUT_ON);
     plug(0); run(5); CHECK(is_off());
     memset(phy, 0, sizeof phy);
@@ -517,6 +588,25 @@ static void show(const char *name, const uint8_t *e) {
     printf("\n");
 }
 
+#ifdef BOARD_MS2131
+static void led_polls(int n) { while (n--) hdmitx_led_poll(); }
+#endif
+static void test_led(void) {
+#ifdef BOARD_MS2131
+    tx_monitor = 0; led_board_high = 1; led_polls(1000); CHECK(!led_driven);        /* an LED: dark, lit, dark */
+    tx_monitor = 1; led_polls(1000); CHECK(led_driven);
+    tx_monitor = 0; led_polls(1); CHECK(!led_driven);
+    led_board_high = 0; led_polls(100); led_board_high = 1; led_polls(1);           /* slow to rise after it was lit */
+    tx_monitor = 1; led_polls(1); CHECK(led_driven);
+    tx_monitor = 0; led_board_high = 0; led_polls(300);                             /* plug detection, no plug */
+    tx_monitor = 1; led_polls(1000); CHECK(!led_driven);
+    led_board_high = 1; tx_monitor = 0; led_polls(1000); tx_monitor = 1; led_polls(1); CHECK(!led_driven);  /* a plug goes in */
+    tx_monitor = 0; hdmitx_dbg_led_low = 0; codec_dbg_present = 1; led_board_high = 0; led_polls(1000);  /* codec: always the LED */
+    tx_monitor = 1; led_polls(1); CHECK(led_driven); codec_dbg_present = 0; hdmitx_dbg_led_low = 9;
+    hdmitx_init(); CHECK(hdmitx_dbg_led_low == 0);                                  /* until the next start */
+#endif
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) {
         for (int a = 1; a < argc && a < 3; a++) {
@@ -529,7 +619,7 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
-    test_forward(); test_bad_links(); test_replug(); test_simple_monitors(); test_audio_block(); test_random(); test_output();
+    test_forward(); test_bad_links(); test_replug(); test_simple_monitors(); test_420(); test_audio_block(); test_random(); test_output(); test_led();
     test_output_changes(); test_blank();
     test_hdr_edid(); test_hdr_off_sticks(); test_drm(); test_drm_mode_change();
     printf("hdmitx: all tests passed\n");

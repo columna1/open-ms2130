@@ -886,7 +886,7 @@ static int start_image(const struct image *m, uint16_t pid) {
     if (hid_set((uint8_t[8]){ OP_RELOAD, 1, 'L', 'D' }, TIMEOUT) || hid_get(v) || v[0] != OP_RELOAD || v[1] != 1 || v[2] != 0)
         return 1;
     if (s) sleep_ms(S_LEAVE_MS);
-    /* It leaves once it has answered: silent while the loader reads the flash, then off USB */
+    /* It leaves USB once it has answered. Older firmware is silent first, while the loader reads the flash */
     for (int i = 0; i < LEAVE_STEPS && !card_gone(r); i++) {
         sleep_ms(STEP_MS);
         r = hid_set((uint8_t[8]){ OP_STATUS, 0 }, STEP_TIMEOUT);

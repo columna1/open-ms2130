@@ -220,9 +220,13 @@ static void video_bridge_enable(uint8_t is_mjpeg) {
     XREG(0xF04D) |= 0x60;
 }
 
+void video_bridge_hold(void) {
+    run_table(&bridge_stop_table[BRIDGE_RESET]);
+}
+
 /* After a stall or a pixel clock change: the current stream goes on with a clean bridge and encoder */
 void video_bridge_restart(void) {
-    run_table(&bridge_stop_table[BRIDGE_RESET]);
+    video_bridge_hold();
     delay_ms(1u);
     video_bridge_enable(cur_is_mjpeg);
 }

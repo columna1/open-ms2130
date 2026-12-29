@@ -24,6 +24,15 @@
  *   IF 4:    HID Vendor interface (ms213x_flash / register access)
  */
 
+/* dwClockFrequency: the clock of the time stamps in the payload headers. It is half the USB bus clock, so the probe
+ * has the value for the mode (video_header_clock()) and this is the normal one: 125.33 MHz, measured 125.35 on an
+ * MS2130. MS2130S: not measured, still the 48 MHz that were always here */
+#ifdef BOARD_MS2130S
+#define UVC_HEADER_CLOCK 0x00, 0x6C, 0xDC, 0x02
+#else
+#define UVC_HEADER_CLOCK 0x55, 0x6F, 0x78, 0x07
+#endif
+
 #define UVC_COMMON_VC_AND_VS_IF \
     /* IAD: Video Interface Collection (IF 0..1) (8 B) */ \
     8, 0x0B, 0, 2, 0x0E, 0x03, 0x00, 0, \
@@ -31,7 +40,7 @@
     9, 0x04, 0, 0, 0, 0x0E, 0x01, 0x00, 0, \
     /* CS_INTERFACE: VC_HEADER (13 B; wTotalLength = 13+8+12+9 = 42) */ \
     13, 0x24, 0x01, 0x10, 0x01, 42, 0, \
-    0x00, 0x6C, 0xDC, 0x02, /* dwClockFrequency = 48,000,000 Hz */ \
+    UVC_HEADER_CLOCK, \
     1, 1,                   /* bInCollection = 1, baInterfaceNr(1) = 1 */ \
     /* CS_INTERFACE: VC_INPUT_TERMINAL (8 B; ID=1, External 0x0200) */ \
     8, 0x24, 0x02, 1, 0x00, 0x02, 0, 0, \
@@ -553,6 +562,9 @@ void uvc_fill_probe(__xdata uint8_t *buf, uint8_t req_code, uint8_t is_commit) {
     buf[0] = 0x01; /* bmHint = dwFrameInterval */
     LE32(buf + 18) = fr_bytes(m->format_index);
     LE32(buf + 22) = uvc_max_payload();
+#ifndef BOARD_MS2130S
+    LE32(buf + 26) = video_header_clock(fr_w, m->frame_interval, m->format_index != 1u); /* UVC 1.1: dwClockFrequency */
+#endif
 }
 
 void uvc_apply_probe(__xdata uint8_t *buf, uint8_t is_commit) {
@@ -672,6 +684,9 @@ void uvc_stream_start(void) {
     if (stream_active) return;
     /* Committed without a probe, or the link speed changed the lists: resolve against them */
     uvc_resolve(&uvc_state);
+#if CPU_X > 1u
+    if (cpu_clock_fast()) audio_cpu_clock_changed();
+#endif
     stream_active = 1u;
     switch_to_nosig = 0u;
 #ifndef BOARD_MS2130S

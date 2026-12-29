@@ -57,6 +57,8 @@ __xdata __at(0xF008) volatile uint8_t REG_CLK_SYS0;
 __xdata __at(0xF00B) volatile uint8_t REG_CLK_USB1;
 __xdata __at(0xF00E) volatile uint8_t REG_PLL_GATE;
 __xdata __at(0xF01F) volatile uint8_t REG_SPI_MUX;
+#define REG_CPU_CLK             0xFF13u  /* bit 0: 8051 clock, 0 = 24 MHz crystal, 1 = PLL0 (hangs if that doesn't run) */
+#define REG_CPU_RESET           0xFFFFu  /* 1 = reset the 8051 */
 __xdata __at(0xF026) volatile uint8_t REG_PLL_PWR0;
 __xdata __at(0xF027) volatile uint8_t REG_PLL_PWR1;
 __xdata __at(0xF028) volatile uint8_t REG_PLL_RST;
@@ -116,6 +118,7 @@ __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
 #define HDMI_ISTS3_I2CMP        0x70u    /* bits 30:28 = arbitration lost, no ACK, done */
 #define HDMI_MD_HCTRL1          0xE330u
 #define HDMI_MD_VCTRL           0xE33Cu
+#define HDMI_PDEC_STS           0xE360u /* bit 28: the link carries DVI, see hdmirx_link_stalled() */
 #define HDMI_PDEC_AUD_STS       0xE364u  /* bit 7 = audio sample packets arriving */
 #define HDMI_PDEC_ACR_CTS       0xE390u  /* 20-bit ACR CTS */
 #define HDMI_PDEC_ACR_N         0xE394u  /* 20-bit ACR N */
@@ -123,6 +126,7 @@ __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
 #define HDMI_PDEC_AVI_PB        0xE3A4u  /* AVI InfoFrame PB1..PB4 (Y/C/Q/VIC) */
 #define HDMI_ERROR_PROTECT      0xE084u
 #define HDMI_MD_STS             0xE180u  /* mode detector: ready when (value & 0x1107) == 0x1107 */
+#define HDMI_MD_STS_ILACE       0x08u    /* interlaced: the sizes and the period are those of one field */
 #define HDMI_PHY_FS_HCNT        0xE2E4u
 #define HDMI_CORE_SW_RST        0xEFF0u
 #define HDMI_MISC_CTRL          0xE400u  /* bit 31 must remain 0 for live video */

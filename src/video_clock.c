@@ -14,7 +14,7 @@
 /*
  * PLL #2 (0xD120..0xD12B): SDRAM / Video System PLL.
  */
-static const __code uint8_t pll2_cfg[6] = { 0x03, 0x01, 0x4A, 0xF4, 0x02, 0x00 };
+static const __code uint8_t pll2_cfg[8] = { 0x03, 0x01, 0x4A, 0xF4, 0x02, 0x00, 0x10, 0x04 };
 
 /*
  * PLL2 rate. Fout = 24 MHz / M * N / P with 0xD121 = M - 1 (M = 4), 0xD122 = (N - 1) & 1,
@@ -95,9 +95,9 @@ static void video_vpll_set(uint8_t post_div_idx) {
     XREG(0xD145)  = post_div_idx;
     XREG(0xD14F)  = 0x00;                    /* update */
     XREG(0xD140) &= (uint8_t)~0x07;          /* power up */
-    delay_ms(80u);
+    delay_10us(10u);
     run_table(vpll_on_table);
-    reg_wait(0xD156u, 0x07u);
+    reg_wait(0xD156u, 0x01u);                /* locked 0.35 ms later. Bit 2 never comes with this VCO */
     current_vpll_div = post_div_idx;
 }
 
@@ -183,7 +183,7 @@ void video_power_down(void) {
  * fails 4-6, 14-17 and 26-28), so the tap calibrated at boot can be a bad one for every
  * stream (~1.5% corrupted pixels). The VPLL rate doesn't matter, and relocking it later (a
  * different output mode) keeps the map; the FRC/timing registers and 0xF5C1 survive the
- * controller reset. f006_val = the new stream's 0xF006. Blocks ~160 ms, half of it for the VPLL.
+ * controller reset. f006_val = the new stream's 0xF006. Blocks ~2 ms.
  */
 static const __code regop_t power_up_table[] = {
     REG_CLR(0xF5CF, 0x20), /* release refresh/write inhibit */
@@ -201,16 +201,16 @@ void video_power_up(uint8_t f006_val) {
     video_apply_pixel_clock(f006_val);        /* VPLL + output clock before the SDRAM */
     REG_CLK_USB1 |= 0x40u;                    /* SDRAM controller out of reset */
     XREG(0xF5ED) |= 0x01u;                    /* SDRAM power up */
-    delay_ms(80u);
+    delay_ms(1u);                             /* stock: ~0.2. The tap map is the same after 0.1, 1 and 80 ms */
     run_table(power_up_table);
 }
 
 /*
  * FRC buffer mode. Tear-free (default) = stock double-buffer layout, Buffer 1 at
- * 0x100000..0x1FFFFF: the FRC writes one buffer while the output reads the other, so
- * every UVC frame is one whole HDMI frame (+1 frame / ~17 ms at 60 Hz). Low-latency =
+ * 0x100000..0x1FFFFF: the FRC writes them in turn and the output reads the newest frame
+ * (video_apply_frc_drop). Low-latency, in some modes (video_one_buffer) =
  * Buffer 1 aliased onto Buffer 0: the output chases the input write pointer in a single
- * buffer (~34 ms end-to-end, but a tear can show where the read crosses the write).
+ * buffer (a tear can show where the read crosses the write).
  *
  * With > 1080p outputs (vid_dbg_frc_big) there is only one buffer in both modes, and the genlock keeps
  * the frames whole. Low-latency then allows a faster read (rd_*) and the search for the first copy of
@@ -231,7 +231,7 @@ void video_frc_apply_buffers(void) {
         return;
     }
     XREG(0xF586) = 0x0F;                /* Buffer 0: 0x000000..0x0FFFFF */
-    if (frc_low_latency) {
+    if (video_one_buffer()) {
         REG_SDRAM_BUF1_START_HI = 0x00; /* start first: 0x000000..0x1FFFFF */
         REG_SDRAM_BUF1_END_HI   = 0x0F; /* then end:    0x000000..0x0FFFFF */
     } else {
@@ -499,6 +499,29 @@ static const __code regop_t video_init_table[] = {
     REG_SET(0xF056, 0x01),
     REG_END
 };
+
+/* The packetizer stamps the headers with half the USB bus clock (usb_dbg_pll1_n), measured with uvcvideo's metadata.
+ * The host asks before the stream starts, or while another mode runs: so nothing here may stay changed */
+static const __code uint32_t header_hz[3] = { 125333333uL, 160000000uL, 154666667uL };
+
+uint32_t video_header_clock(uint16_t width, uint32_t frame_interval_100ns, uint8_t is_mjpeg) {
+    uint16_t w = match_in.w;
+    uint32_t ival = cur_ival;
+    uint8_t mj = cur_is_mjpeg, sd = sd_level, usb = usb_level, off = big_60_off, r;
+    match_in.w = width;
+    cur_ival = frame_interval_100ns;
+    cur_is_mjpeg = is_mjpeg;
+    video_allow_60();                        /* as the start of that stream does */
+    video_want_fast(width);
+    r = usb_level;
+    big_60_off = off;
+    match_in.w = w;
+    cur_ival = ival;
+    cur_is_mjpeg = mj;
+    sd_level = sd;
+    usb_level = usb;
+    return header_hz[r];
+}
 
 void video_clock_init(void) {
     uint8_t i;

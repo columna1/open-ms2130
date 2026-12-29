@@ -24,6 +24,7 @@ void hdmitx_tick(void);
 
 /* 1 = monitor connected to HDMI OUT (debounced) */
 uint8_t hdmitx_has_monitor(void);
+void hdmitx_led_poll(void);     /* MS2131, every main loop pass: the LED for it */
 
 /* 1 = keep the monitor's HDR static metadata block and 10-bit deep colour in the EDID for the
  * source (default 0, as stock: the capture can't show HDR). On re-reads the monitor's EDID and
@@ -45,6 +46,7 @@ uint8_t hdmitx_limit_edid(void);
 
 extern __xdata uint8_t hdmitx_edid[256];
 extern __xdata uint8_t hdmitx_dbg_reads;  /* monitor EDIDs read and passed on since boot */
+extern __xdata uint8_t hdmitx_dbg_led_low; /* MS2131: 250 = P2.6 is not the LED but reads low by itself */
 extern __xdata uint8_t hdmitx_dbg_errors; /* failed attempts (NACK, timeout, bad checksum) */
 
 extern __xdata uint8_t hdmitx_dbg_out;    /* 0 = off, 1 = powering up, 2 = on */

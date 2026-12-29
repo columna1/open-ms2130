@@ -640,8 +640,8 @@ static const char *pillarbox_saved(uint8_t v) {
 static const char *layout_name(uint8_t v) {
     return v == 2 ? "native" : v ? "pillarbox" : "stretch";
 }
-#define LAT_LOW_DESC "low (single-buffer, can tear)"
-#define LAT_TF_DESC "tearfree (double-buffer)"
+#define LAT_LOW_DESC "low (shortest latency)"
+#define LAT_TF_DESC "tearfree (two buffers)"
 #define LAT_EX_DESC "extreme (low, with first-copy, fast-sdram and fast-usb on)"
 static const char *latency_saved(uint8_t v) {
     return v == 2 ? LAT_EX_DESC : saved_name(v, LAT_LOW_DESC, LAT_TF_DESC);
@@ -1011,8 +1011,8 @@ static int restart_cmd(void) {
 /*
  * restart --reload: through the mask ROM's flash loader (HID op 0xA4), which loads the image in
  * the flash again: what a replug does. The firmware checks the image before it agrees, then
- * leaves once it has answered. While the loader reads the flash the card is still listed but
- * does not answer; then it leaves USB and comes back about a second later, as itself with
+ * leaves USB once it has answered, and comes back about 3.5 s later. Older firmware leaves later:
+ * it is still listed but does not answer while the loader reads the flash. It comes back as itself with
  * the new firmware, or as the ROM loader when the loader did not accept the image.
  */
 #define RELOAD_READY_TRIES 20   /* 10 s */
@@ -1404,8 +1404,8 @@ static void print_build(const status_t *s) {
 
 static const char *latency_name(const status_t *s) {
     if (s->proto < 4) return "low-latency single-buffer (fixed, firmware predates the toggle)";
-    if (s->extreme) return "extreme: low-latency single-buffer (can tear), all latency options on";
-    return s->low_latency ? "low-latency single-buffer (can tear)" : "tear-free double-buffer (+1 frame)";
+    if (s->extreme) return "extreme: low, with all latency options on";
+    return s->low_latency ? "low (shortest latency, can tear)" : "tearfree (two buffers)";
 }
 
 static const char *in_state_name(uint8_t st) {
@@ -2008,8 +2008,9 @@ static void usage(const char *p) {
         "                Hex-dump SPI flash (both hex, LEN up to 100000) via the 0xF7 op; repeated\n"
         "                lines print '*'\n"
         "  latency [low|tearfree|extreme] [--save]\n"
-        "                Show or set the FRC buffer mode: low = single-buffer (~1 frame less\n"
-        "                latency, can tear), tearfree = double-buffer (built-in default).\n"
+        "                Show or set the FRC buffer mode: tearfree (built-in default) = two\n"
+        "                buffers, whole frames; low = right behind the input, ~1 frame less\n"
+        "                latency, can tear (rarely at the input's rate).\n"
         "                At 2560x1440: low = newest input frame and the first copy of 30 fps\n"
         "                games (YUY2), tearfree = one input frame older. extreme = low with every\n"
         "                other latency option on (first-copy, fast-sdram, fast-usb), whatever their own\n"

@@ -382,20 +382,21 @@ static const __code int16_t  aclk_cost[] = { 1099, 739, 1202, 833, 1308, 1175, 1
 #define ACLK_NOM 5u
 #define ACLK_CNT 10u
 #endif
-/* Timer tick: (reload + 1) x 1024 + 1 crystal (24 MHz) clocks, measured against SOF at
+/* Timer tick: (reload + 1) x 1024 + 1 CPU clocks (all from the crystal), measured against SOF at 24 MHz and
  * reloads 0..23 (the +1 fits to 1.015 clocks). Reload 0 (42.7 us) loses ticks while
- * interrupts are masked (-12 ppm); 10 = 469 us = 11265 clocks. A uframe is 3000 clocks. */
-#define ACLK_RELOAD 10u
+ * interrupts are masked (-12 ppm); 10 at 24 MHz = 469 us = 11265 clocks. */
+#define ACLK_RELOAD (11u * CPU_X - 1u)
+#define ACLK_UF     (3000u * CPU_X)        /* CPU clocks per uframe */
 #define ACLK_PER    ((ACLK_RELOAD + 1u) * 1024u + 1u)
 
 __xdata uint8_t  aclk_dbg_on = 1u;      /* 0 nominal divider, 1 source lock or servo, 2 manual (aclk_dbg_idx),
                                          * 3 servo only */
 __xdata uint8_t  aclk_dbg_idx = ACLK_NOM; /* current / manual table index */
-__xdata uint16_t aclk_dbg_per = ACLK_PER; /* tick period, crystal clocks (0 = no servo math) */
-__xdata uint8_t  aclk_dbg_shift = 12u;  /* gain: target = -(errf >> shift) q (~1.05 ppm); ~2 ppm/sample */
+__xdata uint16_t aclk_dbg_per = ACLK_PER; /* tick period, clocks of the fastest CPU clock (0 = no servo math) */
+__xdata uint8_t  aclk_dbg_shift = 11u + CPU_X;  /* gain: target = -(errf >> shift) q (~1.05 ppm); ~2 ppm/sample */
 __xdata uint8_t  aclk_dbg_fshift = 4u;  /* error low-pass: 1 / 2^fshift per poll */
 __xdata int32_t  aclk_dbg_errf;     /* filtered aclk_dbg_err */
-__xdata int32_t  aclk_dbg_err;      /* device - host, crystal clocks x 16 (8000 = 1 sample, + = FIFO filling) */
+__xdata int32_t  aclk_dbg_err;      /* device - host, CPU clocks x 16 (PKT_SAMPLE = 1 sample, + = FIFO filling) */
 __xdata int32_t  aclk_dbg_d;        /* last interval: crystal - host time, clocks */
 __xdata uint32_t aclk_dbg_uf;     /* sum of measured intervals: uframes (write 0 to reset) */
 __xdata uint32_t aclk_dbg_tk;     /*   ... and timer ticks */
@@ -459,6 +460,31 @@ static void aclk_set(uint8_t i) {
     EA = ea;
 }
 
+/* Timer tick (0xF051..0xF054, raises the Timer0 interrupt) as the audio clock servo's crystal time base; set up like
+ * stock (0xF051 off, reload, ack, on) */
+static void aclk_timer(void) {
+    uint16_t reload = ACLK_RELOAD;
+#if CPU_X > 1u
+    aclk_dbg_per = ACLK_PER;
+    if (cpu_x == 1u) {                       /* the same time at 24 MHz, but for one clock */
+        reload = 10u;
+        aclk_dbg_per = CPU_X * 11265u;
+    }
+#endif
+    XREG(0xF051) = 0x00u;
+    XREG(0xF052) = (uint8_t)reload;
+    XREG(0xF053) = (uint8_t)(reload >> 8);
+    XREG(0xF054) = 0x00u;
+    XREG(0xF051) = 0x01u;
+}
+
+#if CPU_X > 1u
+void audio_cpu_clock_changed(void) {
+    aclk_timer();
+    aclk_valid = 0u;                         /* the interval with the change in it can't be used */
+}
+#endif
+
 /* Call at stream start: the FIFO after the ASRC starts out centred */
 static void aclk_restart(void) {
     aclk_dbg_err = 0;
@@ -476,8 +502,8 @@ static __xdata int32_t  aclk_dev;    /* aclk_adv of the interval */
 static uint8_t aclk_integrate(void) __reentrant {
     uint32_t c, h;
     if (aclk_dbg_per) {
-        c = aclk_dt * aclk_dbg_per;                       /* crystal clocks */
-        aclk_dbg_d = (int32_t)(c - (uint32_t)aclk_duf * 3000u);
+        c = aclk_dt * aclk_dbg_per;                       /* CPU clocks */
+        aclk_dbg_d = (int32_t)(c - (uint32_t)aclk_duf * ACLK_UF);
         /* > 2 ticks (readout) + 0.4 % off: SOFFN wrapped (> 2 s gap) or stopped (U1/U2) */
         h = 2uL * aclk_dbg_per + (c >> 8);
         if (aclk_dbg_d > (int32_t)h || aclk_dbg_d < -(int32_t)h) return 0u;
@@ -489,7 +515,7 @@ static uint8_t aclk_integrate(void) __reentrant {
     return 1u;
 }
 
-/* Integrate it, exactly, in crystal clocks. aclk_dev x per / 2^20 = what the device clock gained on the crystal, in
+/* Integrate it, exactly, in CPU clocks. aclk_dev x per / 2^20 = what the device clock gained on the crystal, in
  * clocks x 16. Remainders are carried, so the sum stays exact */
 static void aclk_filter(void) {
     static __xdata int32_t v;                /* one operation at a time, as in aclk_count() */
@@ -776,7 +802,7 @@ static void src_steer(uint32_t ticks) {
  * write. The length of each one stays readable in its TRB until the next but one, so what was really
  * sent is counted there; after a long main loop pass, by USB time.
  */
-#define PKT_SAMPLE 8000L            /* one sample in the units of aclk_dbg_err */
+#define PKT_SAMPLE (8000L * CPU_X)            /* one sample in the units of aclk_dbg_err */
 #define PKT_ERR (8L * PKT_SAMPLE)   /* samples of error before a packet changes */
 #define PKT_WILD (48L * PKT_SAMPLE)
 #define PKT_LONG  (AUDIO_PKT_LEN + AUDIO_SAMPLE_LEN)
@@ -1078,13 +1104,8 @@ void audio_init(void) {
     audio_asrc_configure(48000uL);
 #endif
 
-    /* 5. Timer tick (0xF051..0xF054, raises the Timer0 interrupt) as the audio clock
-     * servo's crystal time base; set up like stock (0xF051 off, reload, ack, on) */
-    XREG(0xF051) = 0x00u;
-    XREG(0xF052) = (uint8_t)ACLK_RELOAD;
-    XREG(0xF053) = (uint8_t)(ACLK_RELOAD >> 8);
-    XREG(0xF054) = 0x00u;
-    XREG(0xF051) = 0x01u;
+    /* 5. Timer tick */
+    aclk_timer();
 #ifdef BOARD_MS2130S
     wd_init();
     if (wd_rec[2] >= WD_MAX_RESTARTS) return;   /* keeps restarting: leave it to the user */
@@ -1361,14 +1382,13 @@ void audio_on_xfer_complete(void) {
 }
 
 void audio_on_xfer_not_ready(uint16_t cur_uframe) {
-#ifdef BOARD_MS2130S
     /*
      * A transfer starts up to 2 ms after its command, and the host's poll in between raises another event. That
      * is no starved stream: ending the transfer for it ended every restart before its first packet, until a
-     * control request happened to shift the timing. Without one the sound was gone for minutes.
+     * control request happened to shift the timing. Without one the sound was gone for minutes, or the recording
+     * broke off (Linux waits 0.55 s for sound).
      */
     if (dwc3_ep_isoch_in_before_start(cur_uframe)) return;
-#endif
     if (audio_streaming) {
         /* Active Isoch ring expired/starved (e.g. during 32 ms cross-band TMDS PHY relock):
          * cleanly issue DEPENDXFER so the next XFERNOTREADY (~1 ms later) re-arms EP 5

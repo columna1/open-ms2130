@@ -23,6 +23,7 @@ uint32_t dwc3_mem_read32(uint16_t a) { (void)a; return 0; }
 uint8_t video_aspect_changed(void) { return 0; }
 #else
 uint8_t big_60_off;
+uint32_t video_header_clock(uint16_t w, uint32_t ival, uint8_t mjpeg) { return mjpeg ? 125333333u : w * 100000u + ival; }
 #endif
 
 uint8_t usb_hid_is_superspeed(void) { return superspeed; }
@@ -57,6 +58,11 @@ void ep0_put16(uint16_t v) { (void)v; }
 void ep0_put32(uint32_t v) { (void)v; }
 void ep0_put_bytes(const uint8_t *p, uint8_t n) { (void)p; (void)n; }
 
+#include "../src/hw.h"
+#if CPU_X > 1u
+uint8_t cpu_clock_fast(void) { return 0; }
+void audio_cpu_clock_changed(void) {}
+#endif
 #include "../src/uvc.c"
 /* frame intervals (100 ns units) and sizes (YUY2) */
 #define UVC_IVAL_120FPS       83333uL
@@ -103,6 +109,22 @@ static void test_probe_after_commit(void) {
     uvc_stream_start();
     CHECK(streams(1280, 720, UVC_IVAL_60FPS, 1));
 }
+
+#ifndef BOARD_MS2130S
+/* The descriptor has the clock of a normal stream, and a probe the one of its mode */
+static void test_header_clock(void) {
+    static const uint8_t hz[4] = { UVC_HEADER_CLOCK };
+    uint8_t b[UVC_PROBE_LEN];
+    CHECK((hz[0] | hz[1] << 8 | hz[2] << 16 | (uint32_t)hz[3] << 24) == 125333333u);
+    uvc_init();
+    set_cur(PROBE, YUY2, F720, UVC_IVAL_30FPS);
+    uvc_fill_probe(b, UVC_GET_CUR, 0);
+    CHECK(LE32(b + 26) == 1280u * 100000u + UVC_IVAL_30FPS);
+    set_cur(COMMIT, MJPEG, F1080, UVC_IVAL_60FPS);
+    uvc_fill_probe(b, UVC_GET_CUR, 1);
+    CHECK(LE32(b + 26) == 125333333u);
+}
+#endif
 
 static void test_defaults_and_ranges(void) {
     uvc_init();
@@ -177,6 +199,9 @@ static void test_layout_control(void) {
 int main(void) {
     test_probe_after_commit();
     test_defaults_and_ranges();
+#ifndef BOARD_MS2130S
+    test_header_clock();
+#endif
     test_layout_control();
 #ifdef BOARD_MS2130S
     test_raw_formats();

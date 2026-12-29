@@ -29,8 +29,8 @@ static uint16_t told_w;      /* input width the picture was started with */
 static uint8_t told_cs;      /* and the format */
 void uvc_on_hdmi_locked(void);
 void uvc_on_hdmi_unlocked(void) { CHECK(told_locked && !hdmirx_is_locked()); told_locked = 0; }
-static uint8_t video_cs = 0;
-void video_set_input_colorspace(uint8_t cs, uint8_t full) { (void)full; video_cs = cs; }
+static uint8_t video_cs = 0, video_full;
+void video_set_input_colorspace(uint8_t cs, uint8_t full) { video_cs = cs; video_full = full; }
 void uvc_on_hdmi_locked(void) {
     uint16_t h;
     CHECK(!told_locked && hdmirx_is_locked() && hdmirx_get_input_size(&told_w, &h));
@@ -208,6 +208,17 @@ static void test_loss(void) {
     CHECK(hdmi_dbg_acquires == 2);
 }
 
+/* The first signal after a start is limited range RGB: the video side starts with full range */
+static void test_first_range(void) {
+    video_full = 1;
+    boot();
+    put32(HDMI_PDEC_AVI_HB, 0x0D02u); put32(HDMI_PDEC_AVI_PB, 0x40000u);
+    source(25318, 1920, 1080, 2200, 0); run(6); expect_size(1920, 1080);
+    CHECK(video_cs == HDMI_CS_RGB && !video_full);
+    put32(HDMI_PDEC_AVI_PB, 0x80000u); run(6);
+    CHECK(video_full);
+}
+
 /* 2160p60 as YCbCr 4:2:0, a gap, then RGB: the video side has to hear about it too */
 static void test_colour_after_loss(void) {
     boot();
@@ -239,6 +250,17 @@ static void test_late_infoframe(void) {
     CHECK(told_locked && told_w == 1920 && told_cs == HDMI_CS_RGB); expect_size(1920, 1080);
     put32(HDMI_PDEC_AVI_PB, 0x40020u); run(1);                     /* RGB to 4:2:2 goes on without a stop */
     CHECK(told_locked && video_cs == HDMI_CS_YCBCR422);
+}
+
+/* A DVI source sends no InfoFrame, and the registers keep the last HDMI source's */
+static void test_dvi_after_hdmi(void) {
+    boot(); source(25318, 1920, 1080, 2200, 0);
+    put32(HDMI_PDEC_AVI_HB, 0x0D02u); put32(HDMI_PDEC_AVI_PB, 0x40040u); run(6);
+    CHECK(video_cs == HDMI_CS_YCBCR444 && !hdmirx_is_dvi());
+    put32(HDMI_PDEC_STS, 0x10000000u); run(3);
+    CHECK(video_cs == HDMI_CS_RGB && hdmi_dbg_avi_q == 0xFF && hdmirx_is_dvi());
+    put32(HDMI_PDEC_STS, 0); run(1);
+    CHECK(video_cs == HDMI_CS_YCBCR444 && !hdmirx_is_dvi());
 }
 
 /* Between two 10 Hz polls: black within a few passes, then a normal restart */
@@ -366,7 +388,7 @@ void restart_tick(void) { }
 void flash_trial_tick(uint8_t configured) { CHECK(configured == 1); trial_calls++; }
 
 int main(void) {
-    test_init(); test_modes(); test_slow_loop(); test_loss(); test_colour_after_loss(); test_late_infoframe(); test_watch(); test_avmute(); test_deep_colour(); test_equalizer(); test_no_timing(); test_dead_phy(); test_edid();
+    test_init(); test_modes(); test_slow_loop(); test_loss(); test_first_range(); test_colour_after_loss(); test_late_infoframe(); test_dvi_after_hdmi(); test_watch(); test_avmute(); test_deep_colour(); test_equalizer(); test_no_timing(); test_dead_phy(); test_edid();
     CHECK(trial_calls > 20);               /* the header restore gets its 10 Hz tick */
     puts("MS2130S HDMI receiver tests passed");
     return 0;

@@ -38,7 +38,7 @@
 #define DWC3_DEPCMD_CMDIOC          (1uL << 8)
 #define DWC3_DEPCMD_CMDACT          (1uL << 10)
 #define DWC3_DEPCMD_FORCERM         (1uL << 11)
-#define DWC3_CMDSTS_BUS_EXPIRY      3uL
+#define DWC3_CMDSTS_BUS_EXPIRY      2u     /* start frame already over (1 = no transfer resource) */
 
 /* DWC3 DCTL / DSTS / Event Buffer constants */
 #define DWC3_DCTL_CSFTRST           (1uL << 30)
@@ -151,7 +151,7 @@ void     dwc3_ep_isoch_in_kick_hw_ring(uint16_t cur_uframe);
 void     dwc3_ep_isoch_in_stop(void);
 uint8_t  dwc3_ep_isoch_in_is_ending(void);
 uint8_t  dwc3_ep_isoch_in_is_active(void);
-uint8_t  dwc3_ep_isoch_in_before_start(uint16_t uf);   /* MS2130S, MS2131S */
+uint8_t  dwc3_ep_isoch_in_before_start(uint16_t uf);
 void     dwc3_ep_isoch_in_on_cmd_complete(void);
 void     dwc3_ep_isoch_in_on_xfer_complete(void);
 void     dwc3_ep_isoch_in_reset_state(void);
@@ -166,12 +166,10 @@ void     dwc3_mem_write_page(uint16_t addr, const __xdata uint8_t *src);
 #endif
 void     dwc3_set_address(uint8_t addr);
 void     dwc3_core_init(void);
-#ifdef BOARD_MS2130S
 void     dwc3_stop(void);
 void     dwc3_disconnect(void); /* leave the bus before a new start; takes 200 ms */
 void     dwc3_leave(void);      /* the same, long enough for every host to notice; takes 1.2 s */
 extern __xdata uint8_t usb_dbg_halted; /* after a restart: 1 = the controller stopped by itself, 0 = reset */
-#endif
 
 extern __xdata uint8_t dwc3_forced_hs; /* High-Speed forced at boot */
 
