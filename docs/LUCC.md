@@ -119,10 +119,26 @@ LUCC lists CSEG last among the code areas, so the rest stays packed from 0.
 
 | Board | SDCC: free below 0xF20B | LUCC: free below 0xF20B | LUCC: free in the gap |
 |---|---|---|---|
-| MS2130 | 5,696 B | 808 B | 133 B |
-| MS2131 | 1,648 B | does not fit, about 4,100 B over | |
+| MS2130 | 5,696 B | 4,709 B | 133 B |
+| MS2131 | 1,648 B | 290 B | 133 B |
 
-(Upstream main b1308db, 2026-12-29.)
+The MS2130S and MS2131S link flat below 0xFC00 (pack_fw.py lays the image
+out in banks) and have no reload pieces:
+
+| Board | SDCC: free below 0xFC00 | LUCC: free below 0xFC00 |
+|---|---|---|
+| MS2130S | 13,464 B | 13,528 B |
+| MS2131S | 8,480 B | 7,857 B |
+
+(Upstream main b1308db, LUCC 2648ff9, 2026-12-29.) `make BOARD=ms2130s
+lucc-test-boot` runs upstream's simulated boot test (uCsim) on the LUCC
+build of an S board; it passes on both. The harness below models the
+MS2130 only, so the MS2131 build has not run anywhere yet.
+
+Before these sizes, LUCC's delay loops were several times too slow:
+`delay_10us` counted in two bytes through an outlined decrement. On the
+MS2130S simulated boot that set off the watchdog in NO SIGNAL's start. The
+byte is now one register and the loop is `nop; djnz`, as with SDCC.
 
 ## Simulation scope
 

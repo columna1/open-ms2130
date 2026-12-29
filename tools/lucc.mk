@@ -5,9 +5,12 @@ LUCC ?= ../lucc
 LUA ?= lua
 # __SDCC: the firmware's assembly is behind #ifdef __SDCC (host tests leave it out), and LUCC takes it as SDCC does.
 LUCC_CC = $(LUA) $(LUCC)/lucc.lua --target mcs51 -D__SDCC -Isrc -I$(B)
-.PHONY: lucc
+.PHONY: lucc lucc-test-boot
 lucc:
 	$(MAKE) B=$(B)/lucc USE_LUCC=1 all
+# MS2130S/MS2131S: the simulated boot test (uCsim) on the LUCC build.
+lucc-test-boot:
+	$(MAKE) B=$(B)/lucc USE_LUCC=1 test-boot
 
 ifeq ($(USE_LUCC),1)
 LUCC_DEPS := tools/lucc.mk $(wildcard $(LUCC)/targets/mcs51/*.lua $(LUCC)/frontend/*.lua $(LUCC)/ir/*.lua) $(LUCC)/lucc.lua
@@ -22,6 +25,8 @@ $(B)/firmware.rel: $(SRCS) $(wildcard src/*.h) $(B)/fw_version.h $(LUCC_DEPS) Ma
 	$(SDAS) -plosgffw $@ $(B)/firmware.asm
 	$(PYTHON) tools/outline.py --out $(B) --area LUCC --keep "$(OUTLINE_KEEP)" $(B)/firmware.asm
 	$(SDAS) -plosgffw $@ $(B)/firmware.asm
+	# The boot test finds the SPI code in spi_flash.rst; here it is all in firmware.rst.
+	ln -sf firmware.rst $(B)/spi_flash.rst
 endif
 
 # The reconstruction checkout provides peripherals but omits its sibling CPU.
