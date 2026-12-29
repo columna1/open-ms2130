@@ -111,16 +111,18 @@ check the final code.
 
 Upstream places two pieces of reload code at the fixed addresses 0xF20B and
 0xF6E3 (`#pragma codeseg RLDSW`, `RLDCATCH`), which LUCC puts in those areas.
-The firmware has to end below 0xF20B. The SDCC build also fills the gap
-between the two pieces (RLDGAP, 1,203 B) with three files; the LUCC build
-compiles one program, so the gap stays empty.
+The firmware has to end below 0xF20B. The SDCC build fills the gap between
+the two pieces (RLDGAP, 1,203 B from 0xF230) with three files. The LUCC
+build compiles one program, so it puts CSEG there instead: the naked
+assembly functions and SDCC's library helpers (1,070 B on the MS2130).
+LUCC lists CSEG last among the code areas, so the rest stays packed from 0.
 
-| Board | SDCC: free below 0xF20B | LUCC: code | LUCC: free below 0xF20B |
+| Board | SDCC: free below 0xF20B | LUCC: free below 0xF20B | LUCC: free in the gap |
 |---|---|---|---|
-| MS2130 | 7,047 B | 60,693 B | 1,270 B |
-| MS2131 | 3,136 B | about 65,500 B | does not fit, about 3,600 B over |
+| MS2130 | 5,696 B | 808 B | 133 B |
+| MS2131 | 1,648 B | does not fit, about 4,100 B over | |
 
-(Upstream main 3d2f156, 2026-12-28.)
+(Upstream main b1308db, 2026-12-29.)
 
 ## Simulation scope
 
