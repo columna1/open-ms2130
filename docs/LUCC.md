@@ -424,3 +424,29 @@ back after the tool's 10 s wait (it re-enumerated on its own).
 - Tear test (upstream's tests/tearfree.py, Pi KMS counter at 1440p60,
   2560x1440 YUY2, tear-free): 0 of 3,600 frames torn in 40 starts, and 0 of
   1,080 in 12 starts with --stress.
+
+### Smaller LUCC code on the stick (2026-12-29)
+
+`recovery/ms2130-lucc-ec788aa-8899d00d.bin` (lucc-main 54ad6dd, lucc
+ec788aa: 6,503 B free below 0xF20B), written with open-ms2130-flash over
+the b1308db image above and verified; it re-enumerated on its own after the
+tool's 10 s wait.
+
+- Video, with the Pi 5 as source: 1080p60, 720p120, 1440p30 and 1024x768
+  inputs gave complete YUY2 and MJPEG captures at the requested rates
+  (720p120 in YUY2 at 119.0 fps).
+- Audio, 720p120 input, six 34 s 1 kHz tones: no frequency offset in any.
+  Five had no slips; the first had a one-sample slip about 1 s in and one
+  back the other way at 26 s. Five one-second captures had 48,000 frames
+  each.
+- NO SIGNAL: MJPEG at 1920x1080 and 640x480 near the requested rate, YUY2
+  at 1920x1080 at 18.3 fps. In three 600-frame MJPEG streams through two
+  plug-ins and an unplug, two cut off the frame the input dropped during;
+  every other frame ended with an EOI marker.
+- Tear test (tests/tearfree.py, Pi KMS counter at 1440p60, tear-free):
+  0 of 3,600 frames torn in 40 starts, 0 of 1,080 in 12 starts with
+  --stress.
+
+An INC/DEC rewrite of in-place 16- and 32-bit +1/-1 chains saved 97 B in
+LUCC's output but cost 125 B of sharing in tools/outline.py, which only
+shares straight-line runs, so it was not kept.
