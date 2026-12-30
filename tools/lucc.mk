@@ -18,7 +18,8 @@ RELS := $(B)/firmware.rel
 # One program, so no C file goes into the gap between the reload pieces (RLDGAP). CSEG goes there
 # instead: the naked assembly functions and SDCC's library helpers (about 1.1 KB of its 1,203 B).
 # PACK_CHECK fails the build if it grows into the second piece.
-LDFLAGS := $(filter-out -Wl-bRLDGAP=%,$(LDFLAGS)) $(patsubst -Wl-bRLDGAP=%,-Wl-bCSEG=%,$(filter -Wl-bRLDGAP=%,$(LDFLAGS)))
+# Nothing goes behind the second piece either (RLDEND, edid.c on the MS2131 with SDCC).
+LDFLAGS := $(filter-out -Wl-bRLDGAP=% -Wl-bRLDEND=%,$(LDFLAGS)) $(patsubst -Wl-bRLDGAP=%,-Wl-bCSEG=%,$(filter -Wl-bRLDGAP=%,$(LDFLAGS)))
 
 $(B)/firmware.rel: $(SRCS) $(wildcard src/*.h) $(B)/fw_version.h $(LUCC_DEPS) Makefile tools/outline.py | $(B)
 	$(LUCC_CC) $(BOARD_FLAGS) $(SRCS) -o $(B)/firmware.asm

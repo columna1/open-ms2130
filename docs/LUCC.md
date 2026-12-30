@@ -119,19 +119,22 @@ LUCC lists CSEG last among the code areas, so the rest stays packed from 0.
 
 | Board | SDCC: free below 0xF20B | LUCC: free below 0xF20B | LUCC: free in the gap |
 |---|---|---|---|
-| MS2130 | 5,696 B | 6,503 B | 133 B |
-| MS2131 | 1,648 B | 2,412 B | 133 B |
+| MS2130 | 4,616 B | 5,392 B | 133 B |
+| MS2131 | 1,605 B | 1,298 B | 133 B |
+
+On the MS2131, SDCC also puts edid.c behind the second piece (RLDEND, from
+0xF6EB up to 0xFBCC), which leaves 76 B there. LUCC builds one program and
+leaves RLDEND empty, so its 1,249 B there are unused.
 
 The MS2130S and MS2131S link flat below 0xFC00 (pack_fw.py lays the image
 out in banks) and have no reload pieces:
 
 | Board | SDCC: free below 0xFC00 | LUCC: free below 0xFC00 |
 |---|---|---|
-| MS2130S | 13,464 B | 15,189 B |
-| MS2131S | 8,480 B | 9,819 B |
+| MS2130S | 13,212 B | 14,949 B |
+| MS2131S | 8,229 B | 9,576 B |
 
-(Upstream main b1308db, LUCC ec788aa, 2026-12-29.) LUCC's code is now
-smaller than SDCC's on all four boards. `make BOARD=ms2130s
+(Upstream main 8330b04, LUCC ec788aa, 2026-12-29.) `make BOARD=ms2130s
 lucc-test-boot` runs upstream's simulated boot test (uCsim) on the LUCC
 build of an S board; it passes on both. The harness below models the
 MS2130 only, so the MS2131 build has not run anywhere yet.
