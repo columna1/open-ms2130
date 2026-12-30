@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * The hand-over catch (see reload.h). This file is the segment RLDCATCH, which the
- * Makefile puts at RELOAD_CATCH_ADDR. It is the last thing in the image, which is why the
- * image is as long as it is.
+ * Makefile puts at RELOAD_CATCH_ADDR. An image has to reach up to its end, which is why it is as long as it
+ * is. On the MS2130 it is the last thing in it, on the MS2131 edid.c follows.
  *
  * When the ROM's flash loader has copied a good image to code RAM, it writes 0xFF11 = 1 (run
  * from code RAM) and then 0xFFFF = 1 (reset), and the firmware starts at 0. That is how it

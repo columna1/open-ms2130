@@ -19,9 +19,9 @@ def ihex(addr: int, data: bytes) -> str:
     return ":" + (rec + bytes([-sum(rec) & 0xFF])).hex().upper() + "\n"
 
 
-def layout_ok(img: bytes, pins, code_len=None) -> bool:
+def layout_ok(img: bytes, pins, code_len=None, max_code_len=None) -> bool:
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        return pack_fw.verify_image(img) and pack_fw.verify_layout(img, pins, code_len)
+        return pack_fw.verify_image(img) and pack_fw.verify_layout(img, pins, code_len, max_code_len)
 
 
 def main() -> int:
@@ -31,12 +31,17 @@ def main() -> int:
     code = pack_fw.parse_ihex(text)
     assert len(code) == 0xF6EB and code[3:0xF20B] == b"\xff" * (0xF20B - 3)
     img = pack_fw.pack_image(code)
-    # 0xF71F bytes on both boards: below the MS2131's serial number, and within the first 64 KB,
-    # which is all the flash tool writes (the settings and the saved EDID are above it)
-    assert len(img) == 0x30 + 0xF6EB + 4 == 0xF71F < 0xFC40 < 0x10000
+    # 0xF71F bytes on the MS2130: within the first 64 KB, which is all the flash tool writes (the settings and the
+    # saved EDID are above it)
+    assert len(img) == 0x30 + 0xF6EB + 4 == 0xF71F < 0x10000
     assert layout_ok(img, PINS, 0xF6EB)
     assert layout_ok(img, [])                           # no PACK_CHECK: nothing is asked
     assert not layout_ok(img, PINS, 0xF6EC)
+    # The MS2131 has code behind the catch, and its serial number at 0xFC40: the image ends before that flash page
+    assert layout_ok(img, PINS, None, 0xFBCC)
+    for size, fits in ((1, True), (0xFBCC - 0xF6EB, True), (0xFBCC - 0xF6EB + 1, False)):
+        longer = pack_fw.pack_image(bytes(code) + b"\x12" * size)
+        assert layout_ok(longer, PINS, None, 0xFBCC) == fits == (len(longer) <= 0xFC00)
     assert not layout_ok(img, [(0xF6E4, CATCH)])
     assert not layout_ok(img, [(0xF6E3, CATCH + b"\x00")])   # runs past the end of the code
 

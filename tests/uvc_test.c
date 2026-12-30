@@ -19,12 +19,20 @@ static uint8_t superspeed = 1;
 static struct { int starts; uint16_t w, h; uint32_t ival; uint8_t mjpeg; } live;
 #ifdef BOARD_MS2130S
 uint32_t dwc3_reg_read(uint16_t a) { (void)a; return 0; }
-uint32_t dwc3_mem_read32(uint16_t a) { (void)a; return 0; }
 uint8_t video_aspect_changed(void) { return 0; }
 #else
+void video_pkt_flush_end(void) {}
 uint8_t big_60_off;
 uint32_t video_header_clock(uint16_t w, uint32_t ival, uint8_t mjpeg) { return mjpeg ? 125333333u : w * 100000u + ival; }
 #endif
+
+static uint32_t hdr;                        /* first word of the first payload buffer */
+static struct { int n; uint16_t at, len; uint32_t hdr; } sent;
+uint32_t dwc3_mem_read32(uint16_t a) { return a == DWC3_DMA_VID_BUF0 ? hdr : 0u; }
+void dwc3_mem_write32(uint16_t a, uint32_t v) { if (a == DWC3_DMA_VID_BUF0) hdr = v; }
+void dwc3_ep_bulk_in_start(uint16_t at, uint16_t len) { sent.n++; sent.at = at; sent.len = len; sent.hdr = hdr; }
+static uint8_t ending;
+void video_stream_stop(void) { hdr &= ~0x0100u; }     /* the flush sets the frame ID to 0 */
 
 uint8_t usb_hid_is_superspeed(void) { return superspeed; }
 uint32_t u32_abs_diff(uint32_t a, uint32_t b) { return (a >= b) ? a - b : b - a; }
@@ -34,7 +42,6 @@ uint8_t video_stream_start(uint16_t w, uint16_t h, uint32_t ival, uint8_t mjpeg)
 }
 uint8_t video_check_input(uint16_t w, uint16_t h, uint32_t i, uint8_t m) { (void)w; (void)h; (void)i; (void)m; return VID_IN_LIVE; }
 uint8_t video_is_live(void) { return 1; }
-void video_stream_stop(void) {}
 static uint8_t video_layout = 0xEE;
 void video_set_pillarbox(uint8_t v) { video_layout = v; }
 void video_set_bcsh(int8_t b, uint8_t c, uint8_t s, int8_t h) { (void)b; (void)c; (void)s; (void)h; }
@@ -50,7 +57,7 @@ uint8_t nosig_on_xfer_complete(void) { return 0; }
 void nosig_stream_start(uint16_t w, uint16_t h, uint8_t m, uint32_t i) { (void)w; (void)h; (void)m; (void)i; }
 void nosig_stream_stop(void) {}
 void audio_stream_stop(void) {}
-uint8_t dwc3_ep_bulk_in_is_ending(void) { return 0; }
+uint8_t dwc3_ep_bulk_in_is_ending(void) { return ending; }
 void dwc3_ep_bulk_in_on_xfer_complete(void) {}
 uint8_t settings_get(uint8_t f) { (void)f; return 0xFF; }
 void ep0_put(uint8_t v) { (void)v; }
@@ -196,7 +203,40 @@ static void test_layout_control(void) {
 #endif
 }
 
+/* Live video stops in the middle of a frame: the host is told to drop it before anything new starts */
+static void test_cut_frame(void) {
+    for (unsigned fid = 0; fid < 2; fid++) {
+        for (ending = 0; ending < 2; ending++) {
+            uvc_stream_start();
+            live.starts = sent.n = 0;
+            hdr = 0x12348C0Cu | (fid << 8);
+            uvc_on_hdmi_unlocked();
+            if (ending) { CHECK(sent.n == 0 && live.starts == 0); uvc_on_ep7_cmd_complete(); }
+            CHECK(sent.n == 1 && sent.len == 0 && live.starts == 0);        /* ends the payload that was cut */
+            uvc_stream_on_xfer_complete();
+            CHECK(sent.n == 2 && sent.at == DWC3_DMA_VID_BUF0 && sent.len == 12 && live.starts == 0);
+            CHECK(sent.hdr == (0xC20Cu | (fid << 8)));          /* end of header, error, end of frame; the cut frame's ID */
+            uvc_stream_on_xfer_complete();
+            CHECK(sent.n == 2 && live.starts == 1);
+            /* the stream is closed meanwhile, and opened again */
+            uvc_on_hdmi_unlocked(); if (ending) uvc_on_ep7_cmd_complete();
+            uvc_stream_stop(); uvc_stream_on_xfer_complete(); CHECK(live.starts == 1);
+            uvc_stream_start(); CHECK(live.starts == 2);
+            uvc_on_hdmi_unlocked(); if (ending) uvc_on_ep7_cmd_complete();
+            uvc_stream_on_xfer_complete(); uvc_stream_stop(); uvc_stream_on_xfer_complete(); CHECK(live.starts == 2);
+            uvc_stream_start(); CHECK(live.starts == 3);
+            /* a stalled stream starts again at once */
+            sent.n = 0; uvc_on_video_stall(); if (ending) uvc_on_ep7_cmd_complete();
+            CHECK(sent.n == 0 && live.starts == 4);
+            uvc_stream_stop();
+        }
+    }
+    ending = 0;
+    live.starts = 0;
+}
+
 int main(void) {
+    test_cut_frame();
     test_probe_after_commit();
     test_defaults_and_ranges();
 #ifndef BOARD_MS2130S

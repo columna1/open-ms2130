@@ -12,6 +12,7 @@
 uint8_t cur_is_mjpeg, frc_low_latency, sd_level, usb_level, big_slow, gl_dbg_state;
 uint16_t rd_htot = 3350, rd_dbg_htot = 3350;
 uint8_t wd_frame_ticks;
+__bit gl_behind;
 static uint32_t in_ticks;                       /* input period, 24 MHz ticks */
 static uint8_t superspeed = 1;
 sdram_cal_t sdram_dbg_cal[5];
@@ -171,6 +172,21 @@ static void test_others(void) {
     }
 }
 
+/* One buffer and a read over two input periods: whole if it is locked and has more blanking */
+static void test_two_periods(void) {
+    static const struct { double in; unsigned w, h, want; uint8_t mjpeg, ss; } k[] = {
+        { 120, 1920, 1080, 60, 0, 1 }, { 120, 1920, 1080, 60, 1, 1 }, { 120, 1280, 720, 60, 1, 1 }, { 120, 1920, 1080, 30, 0, 1 },
+        { 60, 1920, 1080, 30, 1, 0 }, { 60, 640, 480, 30, 0, 0 }, { 60, 320, 240, 30, 0, 0 }, { 120, 384, 216, 60, 1, 1 },
+    };
+    unsigned i;
+    for (i = 0; i < sizeof k / sizeof k[0]; i++) {
+        superspeed = k[i].ss;
+        (void)fps(k[i].in, k[i].w, k[i].h, k[i].want, k[i].mjpeg, 1);
+        CHECK(match_n == 2u * match_k && match_gl && match_vtot / match_k >= k[i].h + (k[i].h > 320 ? k[i].h / 16 + 10 : 30));
+    }
+    superspeed = 1;
+}
+
 /* Up to 1080p: one buffer or two, the FRC's drop bit, and how often the read fits into the output period */
 static unsigned frc_applied;
 void video_frc_apply_buffers(void) { frc_applied++; }
@@ -186,13 +202,19 @@ static void test_frc(void) {
      * written, and tearfree reads the one before it, which is whole in any phase */
     check_frc(60, 1920, 1080, 60, 0, 0, 0, 1);     check_frc(60, 1920, 1080, 60, 1, 0, 1, 1);
     check_frc(50, 1280, 720, 60, 0, 0, 0, 1);      check_frc(30, 1920, 1080, 60, 1, 0, 1, 1);
-    /* the same on USB 2.0 where the output is locked (most modes at the input's rate), else low latency has one buffer */
+    gl_behind = 1;                                 /* tearfree with a host that is too slow: like low latency */
+    check_frc(60, 1920, 1080, 60, 0, 0, 1, 1);     check_frc(60, 1920, 1080, 60, 1, 0, 1, 1);
+    check_frc(60, 1280, 720, 120, 0, 0, 0, 1);     /* but never where the output is faster than the input */
+    gl_behind = 0;
+    /* the same on USB 2.0. Low latency is always locked there, tearfree in most modes */
     superspeed = 0;
     check_frc(60, 1280, 720, 60, 0, 0, 0, 1);      CHECK(match_gl);
     check_frc(60, 1280, 720, 60, 1, 0, 1, 1);      CHECK(match_gl);
     check_frc(60, 720, 480, 60, 0, 0, 0, 1);       CHECK(!match_gl);
-    check_frc(60, 720, 480, 60, 1, 1, 0, 1);       CHECK(!match_gl);
+    check_frc(60, 720, 480, 60, 1, 0, 1, 1);       CHECK(match_gl);
     check_frc(60, 1920, 1080, 30, 0, 0, 1, 1);     check_frc(60, 1920, 1080, 30, 1, 1, 0, 1);  /* no fast read */
+    check_frc(60, 1920, 1080, 20, 1, 0, 1, 1);     CHECK(match_gl);        /* three periods: whole only from two buffers */
+    check_frc(60, 1920, 1080, 10, 1, 0, 1, 1);     check_frc(60, 640, 480, 30, 1, 1, 0, 1);
     superspeed = 1;
     /* a fraction of the input's rate: a fast read with both, one buffer with low latency */
     check_frc(60, 1920, 1080, 30, 0, 0, 1, 2);     check_frc(60, 1920, 1080, 30, 1, 1, 0, 2);
@@ -213,6 +235,7 @@ static void test_frc(void) {
 
 int main(void) {
     test_others();
+    test_two_periods();
     test_shape();
     test_wants_210();
     test_stored_width();

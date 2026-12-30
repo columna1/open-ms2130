@@ -387,6 +387,7 @@ static __xdata uint16_t hdmi_poll_div;
 static __xdata uint16_t hdmi_poll_uf;     /* DSTS.SOFFN at the last poll */
 static __xdata uint16_t hdmi_last_w;
 static __xdata uint16_t hdmi_last_h;
+static __xdata uint16_t hdmi_raw_w;       /* hdmi_last_w as the register had it: TMDS clocks */
 #ifndef BOARD_MS2130S
 #define HDMI_ILACE_POLLS 5u               /* ~0.5 s */
 static __xdata uint8_t hdmi_ilace;        /* the last answer of hdmirx_is_interlaced(), the scaler is set up for it */
@@ -440,12 +441,18 @@ uint32_t hdmirx_get_frame_ticks_now(void) {
     return t;
 }
 
+#ifndef BOARD_MS2130S
+#define WATCH_TRIES 3u
+static __xdata uint8_t hdmi_watch_left;   /* see hdmirx_watch() */
+#endif
 /* New input mode: the size is read again. Forget the old frame period, so an unmeasurable new one (outside 20..240 Hz)
  * reads as unknown instead of keeping the previous mode's rate */
 static void hdmirx_forget_mode(void) {
     hdmi_last_w = 0u;
     hdmi_last_h = 0u;
+    hdmi_raw_w = 0u;
 #ifndef BOARD_MS2130S
+    hdmi_watch_left = WATCH_TRIES;
     hdmi_frame_ticks = 0uL;
     hdmi_cand_ticks = 0uL;
     hdmi_ticks_stable = 0u;
@@ -648,8 +655,6 @@ static void hdmirx_s_core_init(void) {
 }
 #endif
 
-#pragma save
-#pragma nogcse /* needs too much internal RAM with it, see Makefile */
 void hdmirx_init(const __xdata uint8_t *edid) {
     hdmi_locked = 0u;
     hdmi_dbg_hpd_hold = 0u;
@@ -698,7 +703,6 @@ void hdmirx_init(const __xdata uint8_t *edid) {
     hdmi_dbg_hpd_raises = 0u;
     if (hdmirx_hpd_wanted()) hdmirx_set_hpd(1u);
 }
-#pragma restore
 
 /*
  * Deep colour (HDMI 1.4 10/12/16-bit, signalled in the GCP's CD field): the TMDS clock runs
@@ -868,6 +872,81 @@ static uint8_t hdmirx_poll_clock(void) {
     return hdmi_has_5v && hdmi_clk_stable && hdmi_clk_rate > HDMI_CLK_RAW_MIN;
 }
 
+/* A source that changes its mode says AVMUTE first (General Control Packet), 0.1 to 0.5 s before the
+ * new signal. What an Xbox Series X sent then, going from 2160p60 4:2:0 to 1080p RGB, was shown as
+ * green. The new signal can also start between two of the 10 Hz polls and ran on with the old setup: on an
+ * MS2130 about 8 frames of noise and of the new picture in the wrong size.
+ * So look at one of these registers every few passes and output black at the first sign, until the new
+ * mode is set up. */
+#define MUTE_HOLD         6u        /* polls the picture stays black after the mute: a new signal shows by then */
+#define NEW_MODE_HOLD     2u        /* polls after another size, without timing or without a clock: with 1, the first frames could tear */
+#define MUTE_MAX         30u        /* polls (3 s); a source that never ends the mute is shown anyway */
+__xdata uint8_t hdmi_dbg_watch_hits;   /* times it did that */
+__xdata uint8_t hdmi_dbg_watch_why;    /* last reason: 1 no timing, 2 size, 3 colour format, 4 AVMUTE, 5 clock */
+static __xdata uint8_t hdmi_blank;         /* polls until the picture is shown again */
+static __xdata uint8_t hdmi_mute_polls;
+
+static uint8_t hdmirx_muted(void) {
+    return ((uint8_t)dwc_hdmi_read32(HDMI_PDEC_GCP) & 0x02u) ? 1u : 0u;
+}
+
+/* One part per call */
+static uint8_t hdmirx_input_wrong(void) {
+    static __xdata uint8_t part;
+    if (part == 0u) {
+        part = 1u;
+        if ((dwc_hdmi_read32(HDMI_MD_STS) & HDMI_MD_STS_READY) != HDMI_MD_STS_READY) return 1u;
+    } else if (part == 1u) {
+        part = 2u;
+        if (XREG16(HDMI_MD_HACT_PX) != hdmi_raw_w || XREG16(HDMI_MD_VAL) != hdmi_last_h) return 2u;
+    } else if (part == 2u) {
+        part = 3u;
+        if (hdmirx_read_avi() != hdmi_last_cs) return 3u;
+#ifndef BOARD_MS2130S
+    } else if (part == 3u) {
+        part = 4u;
+        (void)XREG(HDMI_CKM_RESULT);                /* byte 0 latches the word */
+        if (!(XREG(HDMI_CKM_RESULT + 2u) & 0x02u)) return 5u;
+#endif
+    } else {
+        part = 0u;
+        if (hdmi_mute_polls < MUTE_MAX && hdmirx_muted()) return 4u;
+    }
+    return 0u;
+}
+
+/* Between two polls: black at the first sign of another input. Returns the reason, 0 = none.
+ * On the MS2130 and MS2131 the poll itself takes an input without all of its timing bits, and one whose clock was
+ * unstable for a moment. So these two reasons count WATCH_TRIES times per mode: they must not keep it black */
+static uint8_t hdmirx_watch(void) {
+    uint8_t why;
+    if (!hdmi_locked || hdmi_blank || !video_is_live()) return 0u;
+    why = hdmirx_input_wrong();
+    if (!why) return 0u;
+#ifndef BOARD_MS2130S
+    if (why == 1u || why == 5u) {
+        if (!hdmi_watch_left) return 0u;
+        hdmi_watch_left--;
+    }
+#endif
+    hdmi_dbg_watch_why = why;
+    hdmi_dbg_watch_hits++;
+    hdmi_blank = (why == 4u) ? MUTE_HOLD : (why == 3u) ? 1u : NEW_MODE_HOLD;
+    video_blank(1u);
+    return why;
+}
+
+/* 10 Hz, with an input that is set up */
+static void hdmirx_blank_tick(void) {
+    if (!hdmirx_muted()) {
+        hdmi_mute_polls = 0u;
+    } else if (hdmi_mute_polls < MUTE_MAX) {
+        hdmi_mute_polls++;
+        if (hdmi_blank) hdmi_blank = (hdmi_mute_polls < MUTE_MAX) ? MUTE_HOLD : 1u;
+    }
+    if (hdmi_blank && --hdmi_blank == 0u) video_blank(0u);
+}
+
 #ifdef BOARD_MS2130S
 #define S_RX_WAIT   0u   /* no usable TMDS clock */
 #define S_RX_TIMING 1u   /* link programmed, waiting for the mode detector */
@@ -875,7 +954,6 @@ static uint8_t hdmirx_poll_clock(void) {
 #define S_READY_POLLS   2u   /* same size this many polls in a row */
 #define S_TIMING_POLLS 10u   /* ~1 s without timing or with link errors: next equalizer setting */
 #define S_RETRY_POLLS  25u   /* 2.5 to 5 s between rounds while there is a clock but no timing */
-#define S_MD_READY 0x00001107uL
 
 __xdata uint8_t  hdmi_dbg_rx_state;     /* S_RX_* */
 __xdata uint8_t  hdmi_dbg_acquires;     /* link setups since boot */
@@ -986,7 +1064,7 @@ static void hdmirx_s_poll(void) {
     if (!(XREG(HDMI_PDEC_STS + 3u) & 0x10u)) hdmi_dvi_polls = 0u;
     else if (hdmi_dvi_polls < HDMI_DVI_POLLS) hdmi_dvi_polls++;
 
-    ready = ((dwc_hdmi_read32(HDMI_MD_STS) & S_MD_READY) == S_MD_READY) ? 1u : 0u;
+    ready = ((dwc_hdmi_read32(HDMI_MD_STS) & HDMI_MD_STS_READY) == HDMI_MD_STS_READY) ? 1u : 0u;
     errors = hdmirx_s_link_errors();
     hdmirx_get_raw_size(&w, &h);
     if (!ready || w < 50u || h < 50u) {
@@ -996,6 +1074,7 @@ static void hdmirx_s_poll(void) {
     } else {
         if (w != hdmi_last_w || h != hdmi_last_h) {
             hdmi_last_w = w;
+            hdmi_raw_w = XREG16(HDMI_MD_HACT_PX);
             hdmi_last_h = h;
             hdmi_stable_cnt = 0u;
             hdmi_locked = 0u;
@@ -1037,54 +1116,6 @@ __xdata uint16_t hdmi_dbg_poll_skip;  /* writable: bit n leaves out part n (1..8
 
 static __xdata uint16_t hdmi_stall_uf;
 
-/* A source that changes its mode says AVMUTE first (General Control Packet), 0.1 to 0.5 s before the
- * new signal. What an Xbox Series X sent then, going from 2160p60 4:2:0 to 1080p RGB, was shown as
- * green. The new signal can also start between two of the 10 Hz polls and ran on with the old setup.
- * So look at one of four registers every few passes and output black at the first sign. The frame
- * buffer is a frame behind, so the wrong frames stay in it. */
-#define S_GCP_AVMUTE      0xE380u   /* bit 1 = muted, bit 0 = not muted (0 = no packet yet) */
-#define S_MUTE_HOLD       6u        /* polls the picture stays black after the mute: a new signal shows by then */
-#define S_MUTE_MAX       30u        /* polls (3 s); a source that never ends the mute is shown anyway */
-__xdata uint8_t hdmi_dbg_watch_hits;   /* times it did that */
-__xdata uint8_t hdmi_dbg_watch_why;    /* last reason: 1 no timing, 2 size, 3 colour format, 4 AVMUTE */
-static __xdata uint8_t hdmi_s_blank;       /* polls until the picture is shown again */
-static __xdata uint8_t hdmi_s_mute_polls;
-
-static uint8_t hdmirx_s_muted(void) {
-    return ((uint8_t)dwc_hdmi_read32(S_GCP_AVMUTE) & 0x02u) ? 1u : 0u;
-}
-
-static void hdmirx_s_watch(void) {
-    static __xdata uint8_t part;
-    static __xdata uint8_t why;
-    uint16_t w, h;
-    if (!hdmi_locked || hdmi_poll_step || hdmi_s_blank || !video_is_live()) return;
-    why = 0u;
-    if (part == 0u) {
-        part = 1u;
-        if ((dwc_hdmi_read32(HDMI_MD_STS) & S_MD_READY) != S_MD_READY) why = 1u;
-    } else if (part == 1u) {
-        part = 2u;
-        hdmirx_get_raw_size(&w, &h);
-        if (w != hdmi_last_w || h != hdmi_last_h) why = 2u;
-    } else if (part == 2u) {
-        part = 3u;
-        if (hdmirx_read_avi() != hdmi_last_cs) why = 3u;
-    } else {
-        part = 0u;
-        if (hdmi_s_mute_polls < S_MUTE_MAX && hdmirx_s_muted()) why = 4u;
-    }
-    if (!why) return;
-    hdmi_dbg_watch_why = why;
-    hdmi_dbg_watch_hits++;
-    hdmi_s_blank = (why == 4u) ? S_MUTE_HOLD : (why == 3u) ? 1u : 2u;
-    video_blank(1u);
-    if (why == 4u) return;
-    hdmi_poll_div = 0u;             /* this is the 10 Hz poll, the next one comes 100 ms later */
-    hdmi_poll_uf = dwc3_uframe();
-    hdmi_poll_step = 1u;
-}
-
 void hdmirx_poll(void) {
     static __xdata uint8_t pass;
     uint16_t uf;
@@ -1096,7 +1127,14 @@ void hdmirx_poll(void) {
             audio_stall_poll();
         }
     }
-    if ((pass & 7u) == 1u) hdmirx_s_watch();
+    if ((pass & 7u) == 1u && !hdmi_poll_step) {
+        uint8_t why = hdmirx_watch();
+        if (why && why != 4u) {         /* poll now */
+            hdmi_poll_div = 0u;
+            hdmi_poll_uf = dwc3_uframe();
+            hdmi_poll_step = 1u;
+        }
+    }
     if (hdmi_dbg_poll_skip && hdmi_poll_step && (hdmi_dbg_poll_skip & (1u << hdmi_poll_step))) {
         hdmi_poll_step = (hdmi_poll_step == 8u) ? 0u : hdmi_poll_step + 1u;
         return;
@@ -1123,14 +1161,8 @@ void hdmirx_poll(void) {
         hdmirx_update_colorspace(0u);
         break;
     case 3u:
-        if (!hdmirx_s_muted()) {
-            hdmi_s_mute_polls = 0u;
-        } else if (hdmi_s_mute_polls < S_MUTE_MAX) {
-            hdmi_s_mute_polls++;
-            if (hdmi_s_blank) hdmi_s_blank = (hdmi_s_mute_polls < S_MUTE_MAX) ? S_MUTE_HOLD : 1u;
-        }
-        if (!hdmi_locked) hdmi_s_blank = 0u;    /* the next start shows the picture */
-        else if (hdmi_s_blank && --hdmi_s_blank == 0u) video_blank(0u);
+        if (!hdmi_locked) hdmi_blank = 0u;      /* the next start shows the picture */
+        hdmirx_blank_tick();
         if (hdmi_locked == hdmi_s_told) break;
         hdmi_s_told = hdmi_locked;
         if (hdmi_locked) {
@@ -1258,6 +1290,8 @@ static uint8_t hdmirx_link_stalled(void) {
 }
 
 void hdmirx_poll(void) {
+    static __xdata uint8_t pass;
+    if (!(++pass & 3u) && !hdmi_dbg_no_frames) (void)hdmirx_watch();
     /* Run at ~10 Hz inside main loop so USB polling stays ultra-responsive: every 104 ms of USB
      * (micro)frames (DSTS.SOFFN, 125 us). Not 100 ms, which is three 30 fps frames: the poll then met
      * the output VSYNC again and again in some streams, and the genlock saw those VSYNCs late. The
@@ -1304,7 +1338,8 @@ void hdmirx_poll(void) {
             /* Switch from hardware test pattern to live HDMI input & apply AVI CSC */
             hdmirx_update_colorspace(1u);
             hdmirx_poll_framerate(1u);
-            video_pattern_update();
+            hdmi_blank = 0u;
+            video_blank(0u);
             /* Release HDMI RX audio FIFO & configure ASRC for detected sample rate */
             audio_on_hdmi_lock();
             /* Hand over UVC stream from NO SIGNAL -> live HDMI at clean frame boundary */
@@ -1355,6 +1390,7 @@ void hdmirx_poll(void) {
                  * below never ran (4K30 -> 480p/576p/640x480: wrong scaler, silent audio). */
                 hdmirx_forget_mode();
                 hdmi_last_w = iw;
+                hdmi_raw_w = XREG16(HDMI_MD_HACT_PX);
                 hdmi_last_h = ih;
                 hdmi_ilace_polls = 0u;
                 (void)hdmirx_is_interlaced();
@@ -1376,6 +1412,7 @@ void hdmirx_poll(void) {
                     hdmirx_poll_framerate(0u);
                 }
                 video_genlock_poll();
+                if (size_ok) hdmirx_blank_tick();       /* else OUT OF RANGE comes soon */
                 /* Audio doesn't depend on the video DMI */
                 if (audio_poll_rate()) {
                     hdmirx_phy_cdr_init();

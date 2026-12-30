@@ -588,6 +588,18 @@ static void ep0_handle_data_out(void) {
     }
 }
 
+/* After a bus reset or a new connection: wait for the first SETUP.
+ * In the middle of a control transfer the core stays in it. The SETUP then never came in: the host got no answer any
+ * more and gave the card up (error -71), until a replug. It takes both, the end of the stage that runs and the stall,
+ * which puts the core back to waiting for a SETUP */
+static void ep0_recover(void) {
+    if (ep0_state != EP0_SETUP) {
+        if (ep0_state == EP0_DATA_IN || ep0_state == EP0_DATA_OUT || ep0_state == EP0_STATUS_ACTIVE) dwc3_ep0_stop();
+        dwc3_ep0_stall();
+    }
+    ep0_arm_setup();
+}
+
 static void usb_bus_reset(void) {
     /* Returning to SETUP here aborts GET_REPORT without completing its status stage. */
     hid_bus_reset();
@@ -600,7 +612,7 @@ static void usb_bus_reset(void) {
     dwc3_ep_isoch_in_reset_state();
     dwc3_set_address(0u);
     usb_config_val = 0u;
-    ep0_arm_setup();
+    ep0_recover();
 }
 
 #ifndef USB_HID_TEST /* tests/usb_hid_test.c has its own */
@@ -624,7 +636,7 @@ static void handle_dwc3_event(uint32_t ev) {
             mps = usb_is_ss ? 512u : 64u;
             dwc3_ep0_cfg(0, mps, 1);
             dwc3_ep0_cfg(1, mps, 1);
-            ep0_arm_setup();
+            ep0_recover();
         }
     } else {
         /* Endpoint Event */

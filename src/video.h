@@ -62,8 +62,8 @@ void video_set_bcsh(int8_t brightness, uint8_t contrast, uint8_t saturation, int
 void video_set_pillarbox(uint8_t mode);   /* VID_ASPECT_*, at most VID_ASPECT_MAX */
 #ifdef BOARD_MS2130S
 uint8_t video_aspect_changed(void);     /* 1 = needs a new stream start */
-void    video_blank(uint8_t on);        /* 1 = output black until the next start or video_blank(0) */
 #endif
+void    video_blank(uint8_t on);        /* 1 = black instead of the picture until video_blank(0) (S boards: or the next start) */
 
 /* 1 = single-buffer low-latency (can tear), 0 = double-buffer tear-free (default) */
 uint8_t video_get_low_latency(void);

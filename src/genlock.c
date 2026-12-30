@@ -638,6 +638,7 @@ static void rd_long_line(void) {
 /* A stream starts: a stop during the fast read leaves the buffer frozen */
 void video_genlock_reset(void) {
     rd_state = RD_NONE;
+    gl_behind = 0u;
     REG_FRC_MODE &= (uint8_t)~FRC_MODE_FREEZE;
 }
 
@@ -1005,6 +1006,39 @@ static int16_t gl_cadence(void) {
     return goal;
 }
 
+/*
+ * Tearfree up to 1080p at the input's rate reads one buffer while the other one is written, which is whole only while
+ * the output keeps up. If the host takes longer than an input period for a frame, the write laps the read again and
+ * again (20 ms per 1080p60 frame: 40 of 180 frames torn). The stream then reads like low latency, where the FRC drops
+ * the input frames that don't fit (video_apply_frc_drop): none torn at 17 to 21 ms.
+ * It is the lag that counts, added up: what each output frame took longer than an input period, less what later ones make
+ * up for. A host that is slower than the input gets to a whole period sooner or later, single hold-ups (a status read)
+ * don't, because the genlock makes up for them. BEHIND_SLACK per frame lets it go down again.
+ */
+#define BEHIND_SLACK  32u                    /* 62 us: at 60 Hz back to normal after 4 to 6 s in time */
+__xdata uint16_t gl_dbg_behind;              /* the lag, 1/64 uframe */
+__bit gl_behind;
+
+static void gl_watch_host(void) {
+    uint16_t t = gl_now - gl_t_out;
+    uint16_t want = gl_p + BEHIND_SLACK;
+    if (vid_dbg_frc_big || frc_low_latency || match_n != 1u) {
+        gl_dbg_behind = 0u;
+    } else if (t > want) {
+        t -= want;
+        gl_dbg_behind += (t > gl_p) ? gl_p : t;
+        want = gl_p + (gl_p >> 2);
+        if (gl_dbg_behind > want) gl_dbg_behind = want;
+    } else {
+        t = want - t;
+        gl_dbg_behind = (gl_dbg_behind > t) ? gl_dbg_behind - t : 0u;
+    }
+    if (gl_behind ? !gl_dbg_behind : (gl_dbg_behind >= gl_p)) {
+        gl_behind = !gl_behind;
+        video_apply_frc_drop();
+    }
+}
+
 static void gl_on_output(void) {
     int16_t corr = 0, room;
     if (gl_dbg_state == 2u && gl_age >= GL_AGE_MAX) {
@@ -1030,7 +1064,7 @@ static void gl_on_output(void) {
         }
         /* Up to 1080p with low latency an early output is close to the start of the input frame, where it tears, or shows
          * an older frame. In small steps it stayed there for many frames (30 of 960 torn with audio and status reads) */
-        if (frc_low_latency && !vid_dbg_frc_big && !par_slide && !match_cad && gl_e < -GL_EARLY) gl_first = 1u;
+        if ((frc_low_latency || gl_behind) && !vid_dbg_frc_big && !par_slide && !match_cad && gl_e < -GL_EARLY) gl_first = 1u;
         gl_last = gl_e;
         /* Not a slide, and over 1080p only a frame that is read in two speeds or fast */
         if (par_dbg_ok && !gl_first && !par_slide && (!GL_BIG || rd_state == RD_RUNS)) {
@@ -1126,6 +1160,7 @@ void video_genlock_poll(void) {
         gl_leave_60 = 0u;
         gl_cnt = 0u;
         gl_dbg_slips = 0u;
+        gl_dbg_behind = 0u;
         par_reset();
         par_place();
         gl_setup();
@@ -1139,6 +1174,7 @@ void video_genlock_poll(void) {
         gl_e0 = XREG(HDMI_MD_FRAME_TICKS); gl_e1 = XREG(HDMI_MD_FRAME_TICKS + 1u);
         gl_time();
         gl_t_in = gl_now;
+        gl_t_out = gl_now;
         gl_arm(cur_vtot);
         return;
     }
@@ -1205,6 +1241,7 @@ void video_genlock_poll(void) {
             gl_arm(cur_vtot);
             return;
         }
+        gl_watch_host();
         gl_t_out = gl_now;
         if (!(gl_cnt & 63u)) gl_due = 1u;
         if (!(gl_cnt & 15u) && gl_dbg_slips) gl_dbg_slips--;

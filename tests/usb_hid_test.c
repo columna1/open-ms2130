@@ -4,6 +4,7 @@
  * Also, from src/hid_cmd.c, the blank setting and the reload command (HID_OP_RELOAD) against a simulated flash, the latency bits of
  * status page 4, the clocks of page 9, the layout of page 18 and the settings keys (HID_OP_CONFIG).
  * And the shortest data stage that ep0_receive() takes for each kind of request.
+ * And a bus reset in every state of a control transfer.
  * Only what these tests reach has a stand-in (LINK_REACHED in the Makefile). */
 #define TEST_SFRS
 #define TEST_REG_ARRAY
@@ -46,6 +47,8 @@ void dwc3_ep0_start_trb(uint8_t ep, uint16_t addr, uint16_t len, uint32_t type) 
 uint8_t spi_flash_read_uid(__xdata uint8_t *uid) { (void)uid; return 0; }
 static unsigned stalls;
 void dwc3_ep0_stall(void) { stalls++; }
+static unsigned ep0_ends;
+void dwc3_ep0_stop(void) { CHECK(!ep0_setup_armed && !stalls); ep0_ends++; }
 uint8_t uvc_pu_known(uint8_t cs) { (void)cs; return 1; }
 
 /* --- events: EP 7 XFERNOTREADY is what the drains remove, the others mean something and carry a number --- */
@@ -613,6 +616,23 @@ static void test_video_ep_reset(void) {
     ep0_arm_setup();
 }
 
+/* A bus reset in the middle of a control transfer: the stage that runs is ended (none does while the host has not
+ * asked for the status stage yet), then the stall, then the next SETUP. Nothing of it while only a SETUP waits */
+static void test_reset_in_control(void) {
+    static const struct { uint8_t state, armed, ends; } t[] = {
+        { EP0_SETUP, 1, 0 }, { EP0_SETUP, 0, 0 }, { EP0_DATA_IN, 0, 1 }, { EP0_DATA_OUT, 0, 1 },
+        { EP0_STATUS2_IN_WAIT, 0, 0 }, { EP0_STATUS3_OUT_WAIT, 0, 0 }, { EP0_STATUS3_IN_WAIT, 0, 0 },
+        { EP0_STATUS_ACTIVE, 0, 1 } };
+    unsigned i;
+    for (i = 0; i < sizeof t / sizeof t[0]; i++) {
+        start();
+        ep0_state = t[i].state; ep0_setup_armed = t[i].armed; ep0_ends = stalls = 0;
+        push(1u | (DWC3_DEVT_USBRST << 8));
+        usb_hid_poll();
+        CHECK(ep0_ends == t[i].ends && stalls == (t[i].state != EP0_SETUP) && ep0_state == EP0_SETUP && ep0_setup_armed);
+    }
+}
+
 int main(void) {
     static const unsigned drained[] = { 1, 4, 63, 64, 65, 254, 255, 256, 257, 258, 259, 511, 512, 513, 1024 };
     unsigned i, numbered;
@@ -638,6 +658,7 @@ int main(void) {
     test_short_data();
     test_short_requests();
     test_video_ep_reset();
-    printf("usb_hid event queue, blank, reload, status, settings keys, short data, video endpoint reset: ok\n");
+    test_reset_in_control();
+    printf("usb_hid event queue, blank, reload, status, settings keys, short data, video endpoint reset, bus reset: ok\n");
     return 0;
 }

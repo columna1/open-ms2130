@@ -115,13 +115,16 @@ def parse_pin(text: str) -> tuple:
         raise argparse.ArgumentTypeError(f"not ADDR=BYTES in hex: {text}") from None
 
 
-def verify_layout(data: bytes, pins=(), code_len=None) -> bool:
+def verify_layout(data: bytes, pins=(), code_len=None, max_code_len=None) -> bool:
     """The code at fixed addresses (Makefile PACK_CHECK). The image has passed verify_image()."""
     n = (data[2] << 8) | data[3]
     code = data[HEADER_LEN : HEADER_LEN + n]
     ok = True
     if code_len is not None and n != code_len:
         print(f"ERROR: code length is 0x{n:04X}, expected 0x{code_len:04X}", file=sys.stderr)
+        ok = False
+    if max_code_len is not None and n > max_code_len:
+        print(f"ERROR: code length is 0x{n:04X}, at most 0x{max_code_len:04X} fit", file=sys.stderr)
         ok = False
     for addr, want in pins:
         got = code[addr : addr + len(want)]
@@ -132,7 +135,8 @@ def verify_layout(data: bytes, pins=(), code_len=None) -> bool:
         # What is left for the firmware below the first fixed address: the 0xFF bytes in front of it
         first = min(addr for addr, _ in pins)
         free = first - len(code[:first].rstrip(b"\xff"))
-        print(f"[OK] fixed code at {', '.join(f'0x{addr:04X}' for addr, _ in pins)}; {free} B free below 0x{first:04X}")
+        print(f"[OK] fixed code at {', '.join(f'0x{addr:04X}' for addr, _ in pins)}; {free} B free below 0x{first:04X}"
+              + (f", {max_code_len - n} B at the end" if max_code_len is not None else ""))
     return ok
 
 
@@ -172,13 +176,14 @@ def main() -> int:
     ap.add_argument("--pin", type=parse_pin, action="append", default=[], metavar="ADDR=BYTES",
                     help="With --verify: the code must have these bytes at this CODE address (hex)")
     ap.add_argument("--code-len", type=lambda v: int(v, 16), metavar="LEN", help="With --verify: the code length (hex)")
+    ap.add_argument("--max-code-len", type=lambda v: int(v, 16), metavar="LEN", help="With --verify: the most it may be (hex)")
     ap.add_argument("input", type=Path, help="Input .ihx/.bin file")
     ap.add_argument("output", type=Path, nargs="?", help="Output MS2130 .bin file")
     args = ap.parse_args()
 
     if args.verify or args.verify_ms2130s:
         data = args.input.read_bytes()
-        return 0 if verify_image(data, ms2130s=args.verify_ms2130s) and verify_layout(data, args.pin, args.code_len) else 1
+        return 0 if verify_image(data, ms2130s=args.verify_ms2130s) and verify_layout(data, args.pin, args.code_len, args.max_code_len) else 1
 
     if not args.output:
         ap.error("output path required unless --verify is set")

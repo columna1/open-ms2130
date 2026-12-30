@@ -38,6 +38,9 @@ void restart_go(void) { gos++; restart_due = 0; }
 void restart_go_rom(void) { rom_gos++; }
 void restart_reload(void) { reloads++; }
 void restart_request(uint8_t v) { restart_val = v; }
+static unsigned ep0_ends, stalls;
+void dwc3_ep0_stop(void) { CHECK(!stalls); ep0_ends++; }
+void dwc3_ep0_stall(void) { stalls++; }
 static unsigned trb_ep, trb_len;
 static uint32_t trb_type;
 void dwc3_ep0_start_trb(uint8_t ep, uint16_t addr, uint16_t len, uint32_t type) {
@@ -132,10 +135,12 @@ static void test_bus_reset(void) {
         start();
         CHECK(vendor(V_OUT, FLASH_REQ_BEGIN, 0x2132, USB_IF_HID, 0));
         CHECK(vendor(V_OUT, FLASH_REQ_WRITE, 0, USB_IF_HID, 256));
-        if (!in_page) ep0_handle_data_out();
+        if (!in_page) { ep0_handle_data_out(); ep0_state = EP0_STATUS3_IN_WAIT; }
         flash_write_len = 256;
+        ep0_ends = stalls = 0;
         push(RESET);
         usb_hid_poll();
+        CHECK(ep0_ends == (unsigned)in_page && stalls == 1);                            /* the transfer it came in */
         CHECK(aborts == 1 && flash_update_state == FLASH_UPDATE_IDLE && flash_write_len == 0);
         CHECK(ep0_state == EP0_SETUP && ep0_pending_out == OUT_NONE);
         ep0_handle_data_out();

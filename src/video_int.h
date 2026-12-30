@@ -103,6 +103,7 @@ void video_genlock_retime(void);
 void video_genlock_reset(void);
 extern __bit gl_latched;
 extern __bit low_retime;
+extern __bit gl_behind;                 /* tearfree, and the host takes longer than an input period for a frame */
 extern __xdata uint16_t rd_dbg_htot, rd_dbg_htot_usb, rd_htot;
 
 #endif /* VIDEO_INT_H */

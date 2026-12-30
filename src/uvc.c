@@ -474,6 +474,10 @@ static void uvc_cur_dims(void) {
 
 static __bit stream_active;
 static __bit switch_to_nosig;
+static __bit cut_frame_sent;    /* the payload of uvc_end_cut_frame() is on its way */
+static __bit cut_frame_fid;     /* its frame ID, read before the flush in video_stream_stop() sets it to 0 */
+static __bit cut_frame_zlp;     /* the empty packet before it is on its way */
+static __bit cut_frame_skip;    /* after a stall: start again at once, the payload might not get through either */
 
 /*
  * Processing Unit controls. Brightness and hue are signed (-128..127), contrast and saturation
@@ -667,17 +671,40 @@ static void uvc_start_path(void) {
     uvc_start_as(uvc_input_live());
 }
 
-/* Live video ends: stop the 0xF120 DMA, then start what uvc_input_live() picks (the CPU-drawn screen, or
+/* Live video stopped in the middle of a frame. Without an end the host took the piece for a whole frame, or
+ * joined it with the next one (cut MJPEG pictures). An empty payload with the error bit ends the frame and has
+ * the host drop it; uvc_stream_on_xfer_complete() goes on from there. */
+static void uvc_end_cut_frame(void) {
+    if (cut_frame_skip) {
+        switch_to_nosig = 0u;
+        uvc_start_path();
+        return;
+    }
+    video_pkt_flush_end();                  /* the CPU is about to write to the packetizer's memory */
+    cut_frame_zlp = 1u;
+    dwc3_ep_bulk_in_start(DWC3_DMA_VID_BUF0, 0u);   /* ends a payload that was cut, or the header is taken for its last bytes */
+}
+
+static void uvc_send_cut_header(void) {
+    dwc3_mem_write32(DWC3_DMA_VID_BUF0, (cut_frame_fid ? 0xC300u : 0xC200u) | UVC_HDR_LEN);
+    dwc3_mem_write32(DWC3_DMA_VID_BUF0 + 4u, 0uL);
+    dwc3_mem_write32(DWC3_DMA_VID_BUF0 + 8u, 0uL);
+    cut_frame_sent = 1u;
+    dwc3_ep_bulk_in_start(DWC3_DMA_VID_BUF0, UVC_HDR_LEN);
+}
+
+/* Live video ends: stop the 0xF120 DMA, end the cut frame, then start what uvc_input_live() picks (the CPU-drawn screen, or
  * live video again) at DEPENDXFER EPCMDCMPLT (uvc_on_ep7_cmd_complete) or right away if EP 7 is already
  * idle. audio = 1: the sound starts again too */
 static void uvc_switch_path(uint8_t audio) {
     switch_to_nosig = 1u;
+    cut_frame_sent = 0u;
+    cut_frame_zlp = 0u;
+    cut_frame_skip = audio ? 1u : 0u;
+    cut_frame_fid = ((uint8_t)((uint16_t)dwc3_mem_read32(DWC3_DMA_VID_BUF0) >> 8) & 1u) ? 1u : 0u;
     video_stream_stop();
     if (audio) audio_stream_stop();
-    if (!dwc3_ep_bulk_in_is_ending()) {
-        switch_to_nosig = 0u;
-        uvc_start_path();
-    }
+    if (!dwc3_ep_bulk_in_is_ending()) uvc_end_cut_frame();
 }
 
 void uvc_stream_start(void) {
@@ -700,6 +727,8 @@ void uvc_stream_start(void) {
 void uvc_stream_stop(void) {
     stream_active = 0u;
     switch_to_nosig = 0u;
+    cut_frame_sent = 0u;
+    cut_frame_zlp = 0u;
     nosig_stream_stop();
     video_stream_stop();
 }
@@ -707,6 +736,17 @@ void uvc_stream_stop(void) {
 void uvc_stream_on_xfer_complete(void) {
     dwc3_ep_bulk_in_on_xfer_complete();
     if (!stream_active) return;
+    if (cut_frame_zlp) {
+        cut_frame_zlp = 0u;
+        uvc_send_cut_header();
+        return;
+    }
+    if (cut_frame_sent) {
+        cut_frame_sent = 0u;
+        switch_to_nosig = 0u;
+        uvc_start_path();
+        return;
+    }
     if (nosig_is_active()) {
         if (nosig_on_xfer_complete()) {
             /* Clean EOF handover from the screen -> live HDMI hardware DMA (or the screen
@@ -854,10 +894,7 @@ void uvc_on_hdmi_unlocked(void) {
 }
 
 void uvc_on_ep7_cmd_complete(void) {
-    if (switch_to_nosig && stream_active) {
-        switch_to_nosig = 0u;
-        uvc_start_path();
-    }
+    if (switch_to_nosig && stream_active) uvc_end_cut_frame();
 }
 
 void uvc_on_video_stall(void) {

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* Host test for the video endpoint's event enables, the start of the audio transfer and the USB bus clock in src/dwc3.c: a simulated core
- * that notes every endpoint command with its parameters, in order */
+/* Host test for the video endpoint's event enables, the start of the audio transfer, the end of a control transfer and
+ * the USB bus clock in src/dwc3.c: a simulated core that notes every endpoint command with its parameters, in order */
 #define TEST_REG_ARRAY
 #include "test_common.h"
 
@@ -182,11 +182,31 @@ static void test_audio_start(void) {
     CHECK(!dwc3_ep_isoch_in_is_active() && n_cmds == 64u);
 }
 
+/* A bus reset in the middle of a control transfer: the transfer that was started last ends, with its own
+ * resource index, and nobody waits for an event of it */
+static void ends_ep0(uint8_t ep) {
+    forget();
+    dwc3_ep0_stop();
+    CHECK(n_cmds == 1u && cmds[0].ep == ep && cmds[0].op == OP_END && ((cmds[0].cmd >> 16) & 0x7Fu) == 5u);
+    CHECK((cmds[0].cmd & DWC3_DEPCMD_FORCERM) && !(cmds[0].cmd & DWC3_DEPCMD_CMDIOC));
+}
+static void test_ep0_end(void) {
+    dwc3_ep0_start_trb(0, DWC3_DMA_EP0_DATA, 512u, DWC3_TRBCTL_CONTROL_DATA);
+    ends_ep0(0);
+    dwc3_ep0_start_trb(1, DWC3_DMA_EP0_DATA, 18u, DWC3_TRBCTL_CONTROL_DATA);
+    ends_ep0(1);
+    dwc3_ep0_start_trb(0, DWC3_DMA_EP0_DATA, 0u, DWC3_TRBCTL_CONTROL_STATUS3);
+    ends_ep0(0);
+    dwc3_ep0_start_data_in_chained(100u);
+    ends_ep0(1);
+}
+
 int main(void) {
+    test_ep0_end();
     test_video_endpoint_events();
     test_leave();
     test_bus_clock();
     test_audio_start();
-    printf("dwc3 video endpoint events, bus clock, audio start: ok\n");
+    printf("dwc3 video endpoint events, bus clock, audio start, end of a control transfer: ok\n");
     return 0;
 }

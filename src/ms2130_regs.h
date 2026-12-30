@@ -119,6 +119,7 @@ __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
 #define HDMI_MD_HCTRL1          0xE330u
 #define HDMI_MD_VCTRL           0xE33Cu
 #define HDMI_PDEC_STS           0xE360u /* bit 28: the link carries DVI, see hdmirx_link_stalled() */
+#define HDMI_PDEC_GCP           0xE380u /* General Control Packet: bit 1 = muted (AVMUTE), bit 0 = not muted (0 = no packet yet) */
 #define HDMI_PDEC_AUD_STS       0xE364u  /* bit 7 = audio sample packets arriving */
 #define HDMI_PDEC_ACR_CTS       0xE390u  /* 20-bit ACR CTS */
 #define HDMI_PDEC_ACR_N         0xE394u  /* 20-bit ACR N */
@@ -127,6 +128,7 @@ __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
 #define HDMI_ERROR_PROTECT      0xE084u
 #define HDMI_MD_STS             0xE180u  /* mode detector: ready when (value & 0x1107) == 0x1107 */
 #define HDMI_MD_STS_ILACE       0x08u    /* interlaced: the sizes and the period are those of one field */
+#define HDMI_MD_STS_READY       0x00001107uL  /* all set: the sizes and the period are measured */
 #define HDMI_PHY_FS_HCNT        0xE2E4u
 #define HDMI_CORE_SW_RST        0xEFF0u
 #define HDMI_MISC_CTRL          0xE400u  /* bit 31 must remain 0 for live video */

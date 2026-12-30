@@ -729,19 +729,13 @@ static void jpeg_configure(uint16_t w, uint16_t h) {
     jpeg_put(0xFE03, 0x01u);
 }
 
-/* The output lines for the input's, for h picture lines. Its own function because internal RAM
- * for the compiler's temporaries is full: inside fit_timing() it does not link with SDCC 4.2.0 */
-static void fit_vtot(uint16_t h) {
-    cur_vtot = (uint16_t)((uint32_t)hdmirx_get_input_vtot() * h / src_h);
-}
-
 /* PIPE_FIT: the output runs line-locked to the input. Output lines and the delay between the two
  * pictures (0xF664), stock 0xA7F1 */
 static uint8_t fit_timing(const __code vmode_t *m) {
     static __xdata uint32_t a, b;
     uint8_t vm = m->vm;
     uint16_t blank, off;
-    fit_vtot(m->h);
+    cur_vtot = (uint16_t)((uint32_t)hdmirx_get_input_vtot() * m->h / src_h);
     if (cur_vtot <= m->h) cur_vtot = m->vt;     /* no usable reading (0): it is a divisor below */
     blank = cur_vtot - m->h;
     if (blank <= vm + 2u) vm = (uint8_t)(blank >> 1);

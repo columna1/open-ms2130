@@ -141,7 +141,7 @@ build/open-ms2130-ctl latency tearfree --save # back to the default
 ```
 The saved mode is stored on the stick, so it also applies on another PC or OS. [llmon](https://github.com/columna1/llmon) selects `low` by itself while it runs.
 
-**Which one?** `low` for playing through the capture card. `tearfree` for recording and for everything that needs each frame whole, such as data sent as video. Up to `1920×1080` its frames are whole wherever the output starts relative to the input, as long as the PC takes the data in time. `low` tears if the output starts within ~0.1 ms of the input frame. The firmware keeps it 0.5 ms away, so at the source's rate that is rare: with a sound recording and three status reads a second, none of 2,340 frames at `1080p60` was torn.
+**Which one?** `low` for playing through the capture card. `tearfree` for recording and for everything that needs each frame whole, such as data sent as video. Up to `1920×1080` its frames are whole wherever the output starts relative to the input. A PC that takes longer than a frame period for each frame gets fewer frames, and on USB 3.0 those are whole too, except for single ones until the card has noticed. `low` tears if the output starts within ~0.1 ms of the input frame. The firmware keeps it 0.5 ms away, so at the source's rate that is rare: with a sound recording and three status reads a second, none of 2,340 frames at `1080p60` was torn.
 
 **30 fps console games in a 30 fps output.** A console sends a 30 fps game at 60 Hz, so every picture arrives twice, and the 30 fps output takes one of the two. Which one used to be random at every stream start, and the second copy is 17 ms older. With `low`, the firmware detects this and moves to the first copy: within about a second after a stream start, and about 4 frames (0.15 s) after the game drops a frame, once it has seen a third of a second of steady motion. It needs:
 - **YUY2** output (so USB 3.0). With MJPEG you still get the newest frame, but not the first-copy search.
@@ -227,7 +227,7 @@ Fedora installs the SDCC programs with an `sdcc-` prefix, so check with `sdcc-sd
 ```bash
 make
 ```
-Compiles the 8051 C firmware (~56 KB of code for the MS2130 and ~60 KB for the MS2131; the linker allows 64,512 bytes, `--code-size 0xFC00`; an image for either chip is always 63,263 bytes, because 8 bytes of it sit at a fixed address near the end) with `sdcc` and packs `build/open_ms2130.bin` in the MS2130 `3C C3` flash image format with verified header and code checksums (`make verify` re-checks an existing image).
+Compiles the 8051 C firmware (~56 KB of code for the MS2130 and ~60 KB for the MS2131; the linker allows 64,512 bytes, `--code-size 0xFC00`; an image for the MS2130 is always 63,263 bytes and one for the MS2131 up to 64,512, because 8 bytes of it sit at a fixed address near the end) with `sdcc` and packs `build/open_ms2130.bin` in the MS2130 `3C C3` flash image format with verified header and code checksums (`make verify` re-checks an existing image).
 
 Back up your existing firmware, then flash over USB with our own tool (Linux and macOS, needs the libusb-1.0 development files; for Windows see [below](#open-ms2130-flash-on-windows)):
 ```bash

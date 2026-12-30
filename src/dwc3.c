@@ -503,6 +503,21 @@ void dwc3_ep_isoch_in_on_xfer_complete(void) {
     isoch.active = 0u;
 }
 
+static __xdata ep_xfer_t ep0;
+static __xdata uint8_t ep0_last;                 /* the endpoint that the last transfer was started on */
+
+static void ep0_start(uint8_t ep, uint16_t trb) {
+    ep0_last = ep;
+    ep_start(&ep0, ep, 0u, trb);
+}
+
+/* Ends that transfer, for a bus reset that came while it ran. The wait is the one that Linux has after this command on
+ * older versions of the core; not tried without */
+void dwc3_ep0_stop(void) {
+    dwc3_ep_cmd(ep0_last, DWC3_DEPCMD_ENDTRANSFER | DWC3_DEPCMD_FORCERM | ((uint32_t)ep0.rsc << 16), 0uL, 0uL);
+    delay_10us(10u);
+}
+
 void dwc3_ep0_start_trb(uint8_t ep, uint16_t buf_addr, uint16_t len, uint32_t trb_type) {
 #ifdef BOARD_MS2130S
     uint16_t trb = ep ? DWC3_DMA_EP0_IN_TRB
@@ -514,7 +529,7 @@ void dwc3_ep0_start_trb(uint8_t ep, uint16_t buf_addr, uint16_t len, uint32_t tr
     trb_write(buf_addr, len, trb_type | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_LST
                              | DWC3_TRB_CTRL_ISP_IMI | DWC3_TRB_CTRL_IOC);
 
-    ep_start_xfer(ep, 0u, trb);
+    ep0_start(ep, trb);
 }
 #ifndef BOARD_MS2130S
 #undef trb
@@ -533,7 +548,7 @@ void dwc3_ep0_start_data_in_chained(uint16_t len1) {
               DWC3_TRBCTL_CONTROL_DATA | DWC3_TRB_CTRL_HWO | DWC3_TRB_CTRL_LST | DWC3_TRB_CTRL_ISP_IMI
               | DWC3_TRB_CTRL_IOC);
 
-    ep_start_xfer(1u, 0u, DWC3_DMA_EP0_CHAIN_TRB);
+    ep0_start(1u, DWC3_DMA_EP0_CHAIN_TRB);
 }
 
 void dwc3_ep0_stall(void) {

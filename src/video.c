@@ -99,8 +99,11 @@ static const __code regop_t output_table[] = {
 /* The chip's pattern generator in the capture path (HDMI OUT is tapped before it and stays live).
  * Unlocked it is always on (pattern 1), as before. Locked it shows the blank colour if the capture
  * is blanked, else the chosen test pattern, else it is off. The caller latches. */
+static __xdata uint8_t pic_hidden;     /* video_blank() */
+
 static void video_pattern_apply(void) {
     uint8_t code = hdmirx_is_locked() ? video_pattern_code() : 0x01u + 1u;
+    if (!code && pic_hidden) code = 0x00u + 1u;
     if (code) {
         XREG(REG_PAT_SEL) = code - 1u;
         XREG(REG_PAT_EN) = 0x01;
@@ -112,6 +115,12 @@ static void video_pattern_apply(void) {
 void video_pattern_update(void) {
     video_pattern_apply();
     XREG(REG_VID_LATCH) = 0x01;         /* not video_latch(): 0xF620 is what the genlock and the watchdog watch */
+}
+
+/* Black instead of the picture while the input changes (hdmirx_watch) */
+void video_blank(uint8_t on) {
+    pic_hidden = on;
+    video_pattern_update();
 }
 
 /*

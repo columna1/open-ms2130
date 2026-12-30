@@ -5,7 +5,7 @@
  * jumps, the slots of a cadence, the frames 2560x1440 at 60 fps gives up), which input frames are kept out of the
  * buffer (rd_start, rd_hold), the read in two speeds and the host that can't take it (rd_go_fast, rd_go_back,
  * rd_check), the search's results, slide and spacing (par_eval, par_step), the switch from 60 to 30 fps
- * (video_leave_60), the three values of the latency setting, and the main loop's part (video_genlock_poll: which
+ * (video_leave_60), the three values of the latency setting, tearfree with a slow host (gl_watch_host), and the main loop's part (video_genlock_poll: which
  * pass sees which event, and how late). Registers and the neighbours are stand-ins.
  * Times are 16 bits that wrap, and an int has 32 here: the cases that set the times themselves, and the polled
  * ones that time a read or a search frame, keep "now" above the times it is compared with (below microframe 1024) */
@@ -390,6 +390,10 @@ static void test_steps(void) {
     CHECK(vsync_late(0) == 1113u && vsync_late(0) == 1113u);
     frc_low_latency = 0;                                    /* tearfree is whole there too: no hurry */
     CHECK(vsync_late(-400) == 1113u + 16u && gl_dbg_jumps == 2u);
+    gl_behind = 1;                                          /* unless the host is slow: it reads like low latency */
+    CHECK(vsync_late(-400) == 1113u + 400u && gl_dbg_jumps == 3u);
+    CHECK(vsync_late(0) == 1113u && vsync_late(0) == 1113u);
+    gl_behind = 0;
     frc_low_latency = 1;
     /* the blanking of 2560x1440 at 60 fps: 6 lines in front */
     defaults(&M_1440P60); match_n = 1; match_in.low = MATCH_60; vid_dbg_frc_big = 1; vid_top = 6;
@@ -1175,6 +1179,91 @@ static void test_poll_late_events(void) {
     par_dbg_on = 1;
 }
 
+/* Tearfree with a host that takes longer than an input period for a frame: once the output has lost a whole period the
+ * FRC drops frames (gl_behind), and stops that when the lag is made up for. 1080p60: 133.3 microframes per period */
+static uint16_t behind_t;
+static void output_frames(unsigned n, uint16_t uframes) {
+    while (n--) {
+        behind_t += uframes;
+        (void)poll_to(behind_t, 1, OUT_VSYNC);
+    }
+}
+/* Output frames of that length until the bit changes, at most n */
+static unsigned frames_until(uint8_t state, unsigned n, uint16_t uframes) {
+    unsigned k = 0;
+    while (gl_behind != state && k < n) { output_frames(1, uframes); k++; }
+    return k;
+}
+static void tearfree_60(void) {
+    defaults(&M_1080P60); match_n = 1; in = &IN_1080P60; par_dbg_on = 0; frc_low_latency = 0;
+    video_genlock_reset();                                  /* as video_stream_start() does */
+    stream_starts();
+    behind_t = 10; frc_applied = 0;
+}
+static void test_poll_host_behind(void) {
+    unsigned k;
+    tearfree_60();
+    output_frames(300, 133);
+    CHECK(!gl_behind && !gl_dbg_behind && !frc_applied);
+    for (k = 0; k < 30; k++) {                              /* a hold-up of 5 ms, 3 times a second, made up for */
+        output_frames(1, 173);
+        output_frames(10, 129);
+        output_frames(9, 133);
+    }
+    CHECK(!gl_behind && !frc_applied);
+    output_frames(100, 133);
+    /* 20.4 ms per frame: 29 of 133 microframes lost in each */
+    CHECK(frames_until(1, 50, 163) == 5u && frc_applied == 1u);
+    output_frames(200, 163);
+    CHECK(gl_behind && frc_applied == 1u && gl_dbg_behind == gl_p + gl_p / 4u);
+    k = frames_until(0, 2000, 133);                         /* back in time: after seconds, it may come and go */
+    CHECK(k > 200u && k < 420u && frc_applied == 2u);
+    /* only 1 % too slow: the write laps the read all the same, every ~100 frames */
+    k = frames_until(1, 2000, 135);
+    CHECK(k > 60u && k < 130u);
+    /* the next stream starts without it, also after one that ended like that */
+    stream_stops();
+    tearfree_60();
+    CHECK(!gl_behind && !gl_dbg_behind);
+    output_frames(4, 163);
+    CHECK(!gl_behind && !frc_applied);
+    output_frames(4, 163);
+    CHECK(gl_behind && frc_applied == 1u);
+    frc_low_latency = 1;                                    /* it reads like that anyway */
+    output_frames(1, 163);
+    CHECK(!gl_behind && !gl_dbg_behind);
+    output_frames(20, 163);
+    CHECK(!gl_behind);
+    stream_stops();
+    /* a restart of the genlock in a running stream: the time since the last output VSYNC says nothing */
+    tearfree_60();
+    gl_dbg_state = 0; gl_dbg_behind = 5000; usb_uframe += 400; behind_t = usb_uframe;
+    video_genlock_poll();
+    CHECK(gl_dbg_behind == 0u);
+    output_frames(1, 133);
+    CHECK(gl_dbg_behind == 0u);
+    stream_stops();
+    /* every second input frame: the output takes two periods, and drops frames anyway */
+    defaults(&M_1080P30_OF_60); in = &IN_1080P60; par_dbg_on = 0; frc_low_latency = 0;
+    video_genlock_reset();
+    stream_starts();
+    behind_t = 10;
+    output_frames(20, 267);
+    CHECK(!gl_behind && !gl_dbg_behind);
+    stream_stops();
+    /* over 1080p there is one buffer: nothing to choose */
+    defaults(&M_1440P60); match_n = 1; match_in.low = MATCH_60; vid_dbg_frc_big = 1; vid_top = 6;
+    in = &IN_1440P60; par_dbg_on = 0; frc_low_latency = 0;
+    video_genlock_reset();
+    stream_starts();
+    behind_t = 10;
+    output_frames(10, 163);
+    CHECK(!gl_behind && !gl_dbg_behind);
+    stream_stops();
+    gl_leave_60 = 0; big_60_off = 0;
+    par_dbg_on = 1;
+}
+
 /* 2560x1440 at 60 fps can't afford to lose corrections: there an output VSYNC counts up to 6 microframes late
  * (with nonstop control requests most are seen after 0.4..0.6 ms). And its count of frames given up goes down
  * by one every 16 frames */
@@ -1367,11 +1456,12 @@ int main(void) {
     test_slow_host();
     test_poll_late_events();
     test_poll_60();
+    test_poll_host_behind();
     test_poll_cadence_late();
     test_poll_new_cadence();
     test_poll_search_frame();
     test_latency_in_stream();
     printf("genlock first-copy search, target, steps and jumps, cadence, held frames, two-speed read, slow host, "
-           "60 to 30 fps, latency values, late events: ok\n");
+           "60 to 30 fps, latency values, late events, tearfree with a slow host: ok\n");
     return 0;
 }
