@@ -14,7 +14,7 @@
  *                   blank [off|on|COLOUR] [--out|--capture] [--mute]|pattern [off|NAME]|
  *                   jack-level [DB|mute] [--save]|line-in [on|off] [--save]|
  *                   edid [info|get [FILE]|set PRESET|FILE [--save]|default [--save]|presets|
- *                   export PRESET FILE]|flashread ADDR LEN|restart [--reload]|backup FILE]
+ *                   export PRESET FILE]|flashread ADDR LEN|restart [--reload]]
  *
  * Linux/macOS: libusb (claims IF 4). Windows: the Windows HID driver through hid.dll, so no
  * libusb and no driver change; build with `make ctl-win` (mingw-w64 or zig) or `make ctl` in MSYS2.
@@ -472,11 +472,11 @@ static int hid_xfer(const uint8_t cmd[8], uint8_t resp[8], unsigned timeout_ms) 
     int r = libusb_control_transfer(devh,
         LIBUSB_REQUEST_TYPE_CLASS | LIBUSB_RECIPIENT_INTERFACE | LIBUSB_ENDPOINT_OUT,
         HID_SET_REPORT, (3 << 8) | 0x01, HID_IF, c, 8, timeout_ms);
-    if (r != 8) return r < 0 ? r : LIBUSB_ERROR_IO;
+    if (r < 0) return r;
     r = libusb_control_transfer(devh,
         LIBUSB_REQUEST_TYPE_CLASS | LIBUSB_RECIPIENT_INTERFACE | LIBUSB_ENDPOINT_IN,
         HID_GET_REPORT, (3 << 8) | 0x01, HID_IF, resp, 8, timeout_ms);
-    return r == 8 ? 0 : (r < 0 ? r : LIBUSB_ERROR_IO);
+    return r < 0 ? r : 0;
 }
 
 /* Open the stick whose iSerial matches `serial` (if given), else the index-th stick; index < 0:
@@ -1161,42 +1161,6 @@ static int flash_read(uint32_t addr, uint8_t *buf, uint32_t len) {
         addr += n; buf += n; len -= n;
     }
     return 0;
-}
-
-/* Capture the entire NOR, including settings and EDID. Never overwrite an existing backup. */
-static int backup_flash(const char *path) {
-    uint8_t op = 0x9f, id[7], page[256];
-    int r = spi_raw(&op, 1, 0, id);
-    if (r) return r;
-    if (!id[0] || id[0] == 0xff || id[2] < 16 || id[2] > 24) {
-        fprintf(stderr, "Unsupported JEDEC ID %02x%02x%02x\n", id[0], id[1], id[2]);
-        return 3;
-    }
-    uint32_t size = 1u << id[2];
-    uint8_t *data = malloc(size);
-    if (!data) return LIBUSB_ERROR_NO_MEM;
-    fprintf(stderr, "Reading %u bytes twice for verification\n", size);
-    r = flash_read(0, data, size);
-    for (uint32_t off = 0; !r && off < size; off += sizeof page) {
-        r = flash_read(off, page, sizeof page);
-        if (!r && memcmp(data + off, page, sizeof page)) {
-            fprintf(stderr, "Flash reads disagree at page 0x%06x\n", off);
-            r = 3;
-        }
-    }
-    if (!r) {
-        FILE *f = fopen(path, "wbx");
-        if (!f) { perror(path); r = 3; }
-        else {
-            size_t n = fwrite(data, 1, size, f);
-            if (fclose(f) || n != size) {
-                fprintf(stderr, "Incomplete backup: %s\n", path);
-                r = 3;
-            } else fprintf(stderr, "Saved %u matching bytes to %s\n", size, path);
-        }
-    }
-    free(data);
-    return r;
 }
 
 static int print_flashread(uint32_t addr, uint32_t len) {
@@ -2003,7 +1967,6 @@ static void usage(const char *p) {
         "                without -s or -i (on the first stick)\n"
         "  flash         Read the SPI flash JEDEC ID and Unique ID live (debug op 0xDA)\n"
         "  version       Print the firmware git build ID\n"
-        "  backup FILE   Save two matching reads of the complete SPI flash to a new file\n"
         "  flashread ADDR LEN\n"
         "                Hex-dump SPI flash (both hex, LEN up to 100000) via the 0xF7 op; repeated\n"
         "                lines print '*'\n"
@@ -2119,10 +2082,6 @@ static int flashread_cmd(int argc, char **argv, int argi) {
     return print_flashread((uint32_t)fr_addr, (uint32_t)fr_len);
 }
 
-static int backup_cmd(int argc, char **argv, int argi) {
-    return argi + 1 == argc ? backup_flash(argv[argi]) : 2;
-}
-
 static int restart_or_reload_cmd(int argc, char **argv, int argi) {
     if (argi == argc) return restart_cmd();
     return argi + 1 == argc && strcmp(argv[argi], "--reload") == 0 ? reload_cmd() : 2;
@@ -2188,7 +2147,6 @@ static const command_t commands[] = {
     { "watch", CMD_ANY_STICK, watch_cmd },
     { "list", CMD_NO_ARGS, NULL },          /* opens no stick */
     { "flashread", CMD_EXCLUSIVE, flashread_cmd },
-    { "backup", CMD_EXCLUSIVE, backup_cmd },
     { "latency", 0, latency_cmd },
     { "pillarbox", 0, pillarbox_cmd },
     { "settings", 0, settings_cmd },

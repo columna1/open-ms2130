@@ -118,7 +118,6 @@ endif
 RELS = $(patsubst src/%.c,$(B)/%.rel,$(SRCS))
 
 all: $(B)/open_ms2130.bin
-include tools/lucc.mk
 
 $(B) $(B)/raw:
 	mkdir -p $@

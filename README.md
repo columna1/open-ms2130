@@ -207,9 +207,6 @@ The **Current scope** entry at the end is about the MS2130 and MS2131. What the 
 - **Current scope:** Uncompressed YUY2 and hardware-encoded MJPEG output (stock's 11 sizes from `640×480` to `1920×1080` plus `640×360`/`384×216`/`320×240`, at 10 to 60 fps plus `720p120`, and `2560×1440` at 15 to 60 fps, scaling HDMI inputs from `640×480` up to `3840×2160@30`) and 48 kHz 16-bit stereo PCM audio (32 and 44.1 kHz HDMI audio is resampled to 48 kHz by the hardware ASRC at the correct pitch, but with audible-quality limits (~−35 dBc images); 88.2 and 96 kHz go through the resampler too, at lower quality than 48 kHz; 176.4/192 kHz is not supported, and the EDIDs only advertise 32/44.1/48 kHz). Idle power gating is in (132 → 100 mA idle); further improvements are planned — see [ROADMAP.md](ROADMAP.md).
 
 ## Toolchain
-
-For the experimental build with the LUCC compiler and its simulator, see [Building with LUCC](docs/LUCC.md).
-
 Install **SDCC 4.2.0 or newer** (Small Device C Compiler; releases are built with 4.6.0) and Python 3; check with `sdcc --version`, and if your distribution ships an older one, use the [SDCC release](https://sourceforge.net/projects/sdcc/files/) instead:
 ```bash
 # Arch Linux

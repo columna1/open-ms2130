@@ -26,10 +26,7 @@ streaming keep SDCC's inline code (--keep, from OUTLINE_KEEP in the Makefile): t
 (250 us) as late, and with those functions shortened, 2-4x as many events were late and
 the output tore 3 frames in a row about once per 2,000 frames.
 
-LUCC's output (tools/lucc.mk) is one module whose code is in the LUCC area (--area LUCC); its
-assembly functions stay in CSEG, untouched.
-
-    tools/outline.py --out build --keep "func func ..." [--area AREA] build/raw/a.asm build/raw/b.asm ...
+    tools/outline.py --out build --keep "func func ..." build/raw/a.asm build/raw/b.asm ...
 """
 import argparse
 from collections import defaultdict
@@ -52,12 +49,6 @@ END = re.compile(r'(ret|ljmp\t_\w+)$')      # the end of a function; a run can o
 PREFIX = '__outline_'
 PASSES = 3
 MIN_RUN, MAX_RUN = 4, 64                    # bytes, instructions (bounds the search)
-AREA = 'CSEG'                               # the code area to work on (--area)
-
-
-def function_name(label):
-    # LUCC names a static ___lucc_tuN_name and a copy for CODE pointers name__codeN
-    return re.sub(r'__code[\d_]+$', '', re.sub(r'^___lucc_tu\d+_', '_', label))
 
 
 class Module:
@@ -122,12 +113,12 @@ def blocks(module, keep, no_call=()):
     for i, (line, size) in enumerate(module.lines):
         label = re.match(r'^(_\w+):', line)
         if label:
-            func = function_name(label[1])
+            func = label[1]
         op = op_of(line)
         if not op:
             continue
         if op.startswith('.area'):
-            code = op.split()[1] == AREA
+            code = op.split()[1] == 'CSEG'
         shareable = code and size and func not in keep
         end = shareable and END.match(op)
         if end or (shareable and (op.split()[0] in SAFE or CALL.match(op) and op.split()[1] not in no_call)
@@ -380,10 +371,9 @@ def shorten_jumps(module):
 
     for i, (line, size) in enumerate(module.lines):
         op = op_of(line)
-        # .globl: LUCC exports each function just before it
-        if op.startswith(('.area', '.globl')) or re.match(r'\w+::?$', op) and not LABEL.match(op):
+        if op.startswith('.area') or re.match(r'\w+::?$', op) and not LABEL.match(op):
             flush()
-            code = op.split()[1] == AREA if op.startswith('.area') else code
+            code = op.split()[1] == 'CSEG' if op.startswith('.area') else code
             out.append([line, size])
         elif code:
             data = op.startswith('.db')     # one byte each in a jump table
@@ -405,10 +395,7 @@ def main():
     parser.add_argument('asm', nargs='+', type=Path)
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--keep', default='', help='functions that keep their inline code')
-    parser.add_argument('--area', default='CSEG', help='the code area to make smaller')
     args = parser.parse_args()
-    global AREA
-    AREA = args.area
     modules = [Module(path) for path in args.asm]
     keep = {'_' + f for f in args.keep.split()}
 
@@ -425,7 +412,7 @@ def main():
 
     for module in modules:
         shorten_jumps(module)
-        lines = [line for line, _ in module.lines] + [f'\t.area {AREA} (CODE)']
+        lines = [line for line, _ in module.lines] + ['\t.area CSEG (CODE)']
         for label, (home, ops) in helpers.items():
             if home != module.name:
                 continue
