@@ -506,6 +506,16 @@ int main(void) {
     file_len = 0x10000;
     CHECK(run(NULL, NULL) == 1 && UNTOUCHED());
 
+    /* a header with no code: 3C C3 and zeros has code length 0 and two checksums of nothing */
+    memset(file, 0, 0x34);
+    file[0] = 0x3C;
+    file[1] = 0xC3;
+    file_len = 0x34;
+    make_card(0x534D, 0x2130, 1);
+    CHECK(run("ms2130", NULL) == 1 && UNTOUCHED());
+    make_card(VID, 0x2130, 1);
+    CHECK(run("ms2130", NULL) == 1 && UNTOUCHED());
+
     /* a broken update leaves no header; -v and a second try work */
     make_image(0x2130, 0, 0xD0A2);
     make_card(VID, 0x2130, 1);

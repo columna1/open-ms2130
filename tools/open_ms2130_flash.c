@@ -709,6 +709,7 @@ static unsigned image_len(const uint8_t *d, unsigned len, int s) {
     uint16_t h = 0, c = 0;
     unsigned n;
     if (len < HEADER_LEN + 4 || d[0] != 0x3C || d[1] != 0xC3) return 0;
+    if (!s && !(d[2] | d[3])) return 0;         /* no code: both sums of nothing are 0, so zeros would pass */
     n = s ? S_IMAGE_LEN : HEADER_LEN + (unsigned)(d[2] << 8 | d[3]) + 4u;
     if (n > len) return 0;
     for (unsigned i = 2; i < HEADER_LEN; i++) if (i < 0x0C || i > 0x0F) h = (uint16_t)(h + d[i]);
