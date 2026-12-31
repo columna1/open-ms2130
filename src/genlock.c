@@ -15,6 +15,7 @@
 
 static void video_big_calc(void);
 static void video_low_apply(uint8_t enabled);
+static void gl_input_moved(void);
 
 /* Over 1080p at a part of the input's rate, or without genlock timing: the latency setting changes the read clock */
 #define GL_BIG  (vid_dbg_frc_big && !match_gl)
@@ -733,8 +734,8 @@ static void rd_go_back(void) {
         else XREG16(REG_TG_HTOT) = cur_htot;
         vt = rd_vt + (uint16_t)(((uint32_t)(uint16_t)(gl_now - rd_t1) * rd_k) >> 16);
         if (long_line) vt -= rd_dbg_long;
-        /* A very long main loop pass: a vtot below the current line would freeze the output for 180 ms */
-        if (PASSED(rd_t3 + MS(1u))) vt += 150u;
+        /* A very long main loop pass: a vtot below the current line would freeze the output, so the one of the fast part stays */
+        if (PASSED(rd_t3 + MS(1u))) vt = XREG16(REG_TG_VTOT);
         gl_arm(vt);
     }
     REG_FRC_MODE &= (uint8_t)~FRC_MODE_FREEZE;
@@ -823,6 +824,27 @@ static void rd_start_late(void) {
     rd_start();
     rd_vt = cur_vtot;
     rd_fast = 0u;
+}
+
+/*
+ * A late output VSYNC, seen after a pass of `gap` uframes: the nominal frame, less the step of a slide, and no correction.
+ * After GL_LOST the output can be anywhere, also past the end of a frame that is shorter than the running one, and it would
+ * never meet that: the picture stood still for 0.25 to 0.7 s, until the watchdog came. (A source that changes its mode: long
+ * frames, then ~150 ms for the PHY.) So the longer length stays, and this frame isn't read in two speeds, which needs the
+ * time of the VSYNC. gl_setup() allows that again
+ */
+#define GL_LOST 64u                      /* 8 ms, less than any frame takes */
+static void gl_arm_late(int16_t step, uint16_t gap) {
+    uint16_t vtot = cur_vtot - step;
+    gl_dbg_corr = 0;
+    if (gap > GL_LOST) {
+        uint16_t old = XREG16(REG_TG_VTOT);
+        if (old > vtot) vtot = old;
+        rd_dbg_ok = 0u;
+        gl_due = 1;
+    }
+    if (!step) rd_start_late();
+    gl_arm(vtot);
 }
 
 /* P: 24 MHz ticks / 3000 = uframes, x 64. Line: htot x (div + 1) / 480 MHz, same units */
@@ -1059,6 +1081,9 @@ static void gl_on_output(void) {
         gl_first = 1u;
     }
     if (gl_dbg_state == 2u) {
+        /* The source changes its rate: gl_p and GL_BIG can come from the match for the new one (video_check_input) while the
+         * output still runs with the old timing. One line is only rounding (video_big_vtot) */
+        if ((uint16_t)(match_vtot - cur_vtot + 1u) > 2u) gl_input_moved();
         gl_e = (int16_t)(gl_now - gl_t_in);
         if (GL_BIG && !par_slide) rd_start();
         /* gl_slot is 0 while match_cad is new and gl_setup() hasn't run for it: an input re-check can come in between */
@@ -1146,11 +1171,26 @@ void video_leave_60(void) {
     gl_first = 1u;
     big_60_off = 1u;                         /* 30 fps, until the host opens the next stream */
     video_update_framerate();
+    (void)gl_avi_event();                    /* that took ~5 ms: an input VSYNC in it has no time */
     /* End this frame now: never below the current line (see above), and it can't have counted more than this */
     gl_time();
     t_out = ((uint16_t)(gl_now - t_out) << 1) / (line >> 1) + 8u;
     gl_arm((gl_leave_60 == 2u || t_out > VTOT_MAX) ? VTOT_MAX : t_out);
     gl_leave_60 = 0u;
+}
+
+/*
+ * An input event is not where gl_p puts it: the source changes its rate, or its signal has just come back. The output is off
+ * by as much, in every frame until gl_p follows (0.2 to 0.3 s, hdmirx_poll_framerate), or until the steps have made up for
+ * it. The host has no part in that, but all three counts of what it was late took it for slow, and the stream went on at a
+ * lower rate or with a slower read until the next start (60 -> 50 Hz: 25 fps in 12 of 24 streams). So they start again. The
+ * same when gl_p is new and the output timing isn't, see gl_on_output()
+ */
+#define GL_MOVED_MIN 256u                /* 0.5 ms. A steady input stays below 0.25, also with nonstop status reads */
+static void gl_input_moved(void) {
+    gl_dbg_slips = 0u;
+    rd_dbg_slow = 0u;
+    gl_dbg_behind = 0u;
 }
 
 /* Main loop, every pass */
@@ -1220,6 +1260,8 @@ void video_genlock_poll(void) {
         if (late) {
             gl_dbg_late_in++;                /* keep the older event: the phase is mod P */
         } else {
+            /* The time since the last one is about 0 or a period */
+            if ((uint16_t)(gl_now - gl_t_in - GL_MOVED_MIN) < (uint16_t)(gl_p - 2u * GL_MOVED_MIN)) gl_input_moved();
             gl_t_in = gl_now;
             gl_age = 0u;
             gl_dbg_state = 2u;
@@ -1239,6 +1281,7 @@ void video_genlock_poll(void) {
     if (gl_due && !rd_state) {
         gl_due = 0u;
         gl_setup();
+        return;                              /* that took ms: an output VSYNC in it is late, which the next pass sees */
     }
     if (par_due) par_wait();
     if (par_dbg_ok) par_poll();
@@ -1254,9 +1297,7 @@ void video_genlock_poll(void) {
             par_skip();
             gl_t_out = gl_now;
             video_low_apply(low_next & 1u);
-            gl_dbg_corr = 0;
-            rd_start_late();
-            gl_arm(cur_vtot);
+            gl_arm_late(0u, gap);
             return;
         }
         gl_watch_host();
@@ -1267,10 +1308,7 @@ void video_genlock_poll(void) {
         par_next_frame(late);
         if (late && !(match_n == 1u && (vid_dbg_frc_big || match_cad) && gap <= GL_LATE_60)) {
             gl_dbg_late_out++;
-            gl_dbg_corr = 0;
-            rd_start_late();
-            /* nominal frame, no correction from this one */
-            gl_arm((uint16_t)((int16_t)cur_vtot - (par_slide ? par_step(0u) : 0)));
+            gl_arm_late(par_slide ? par_step(0u) : 0, gap);
         } else {
             gl_on_output();
         }
