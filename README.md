@@ -327,6 +327,7 @@ If a write is interrupted, the card has no header page and starts the ROM loader
 - `src/nosig.c` / `.h` — Pre-rendered DWC3 SRAM **`NO SIGNAL`** / **`OUT OF RANGE`** screen (YUY2 rows and composed MJPEG) with animated live indicator & clean EOF handover to hardware DMA
 - `tools/nosig_jpeg.py` — Byte-exact reference model of the MJPEG `NO SIGNAL` encoder (`python3 tools/nosig_jpeg.py 1920 1080 0 out.jpg [1]`, `1` = OUT OF RANGE)
 - `src/audio.c` / `.h` — HDMI RX audio extraction, ACR sample-rate detection, `0xF84x` hardware ASRC & `0xF10x` Isoch IN audio packetizer
+- `src/audio_clock.c` / `.h` — keeps the device's 48 kHz audio clock in step with the source or the USB host; timer tick and the S boards' watchdog
 - `src/hdmirx.c` / `.h` — Built-in EDID, Synopsys DWC HDMI RX, Gen3 TMDS PHY I2C lock, hot-plug detection & live EDID reload (HPD pulse)
 - `src/edid.c` / `.h` — Live EDID upload (HID `0xA3`) and the saved boot EDID in SPI flash
 - `src/settings.c` / `.h` — Saved boot defaults in SPI flash
@@ -336,7 +337,7 @@ If a write is interrupted, the card has no header page and starts the ROM loader
 - `tools/open_ms2130_flash.c` — Flash tool (`make flash-tool`)
 - `tools/host_common.h` — What the control tool and the flash tool share
 - `tools/pack_fw.py` — Packs Intel HEX into a `3C C3` flash image and verifies checksums
-- `tools/outline.py`, `tools/stack_depth.py`, `tools/gen_version.py` — Build steps: shares equal code between all files, checks the stack, writes the git build ID
+- `tools/outline.py`, `tools/short_calls.py`, `tools/stack_depth.py`, `tools/gen_version.py` — Build steps: make the assembly smaller (shorter addresses, shared code; 2-byte calls), check the stack, write the git build ID
 - `tools/pi_kms_pattern.py`, `tools/pi_ycbcr.py`, `tools/check_*.py`, `tools/geom_check.py`, `tools/uvc_mode_matrix.py`, `tests/tearfree.py` — Hardware tests with a Raspberry Pi as the source
 - `tests/` — Host simulations of the firmware and the tools (`make test flash-test ctl-test`)
 - `AGENTS.md` — Entry point for coding agents, points to the coding guidelines (`CLAUDE.md` loads it in Claude Code)

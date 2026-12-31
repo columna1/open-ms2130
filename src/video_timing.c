@@ -112,7 +112,7 @@ __xdata uint16_t vid_dbg_bw_budget = 250u;   /* Mpx/s, output free-running / dro
 __xdata uint16_t vid_dbg_bw_1to1 = 290u;     /* Mpx/s, output frame-locked 1:1 to the input */
 __xdata uint16_t vid_dbg_wide_mhz = 250u;    /* fitting above this pixel clock (MHz) sets 0xF038 bit 5 */
 __xdata uint16_t vid_dbg_bw_fast = 360u;     /* Mpx/s with the SDRAM at 210 MHz (output or input > 1920 wide) */
-__xdata uint8_t  vid_dbg_in_state = VID_IN_NO_SIGNAL; /* last video_calc_geometry() result */
+__xdata uint8_t  vid_dbg_in_state; /* last video_calc_geometry() result */
 __xdata uint16_t vid_dbg_mem_w;         /* stored (SDRAM) width of that result */
 __xdata uint16_t vid_dbg_load;          /* unfitted SDRAM load, Mpx/s (0 = unknown) */
 __xdata uint16_t vid_dbg_disp_w, vid_dbg_disp_h;  /* picture size in the UVC frame (video_configure_scaler) */

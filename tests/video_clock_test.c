@@ -63,7 +63,8 @@ void dwc3_bus_clock(uint8_t level) { bus_fast = level; }
 
 #include "../src/video_clock.c"
 #include "../src/video_want.c"
-
+void video_pattern_update(void) {}
+#include "../src/video_common.c"
 /* --- video_want_fast(): the clocks of the stream that starts --- */
 
 /* The input: 2560x1440 at 60 Hz (CVT-RB: 241.5 MHz), and the host asks for 30 fps */
@@ -383,7 +384,31 @@ static void test_frame_buffers(void) {
     CHECK(xreg[0xF586] == 0x0Fu && buf1_start() == 0x000000uL && buf1_end() == 0x0FFFFFuL);
 }
 
+/* video_tap_choose() against the plain way: the run from every tap on */
+static void tap_choice(void) {
+    static const uint32_t some[] = { 0, 0xFFFFFFFFu, 1, 0x80000000u, 0x80000001u, 0x7FFFFFFFu, 0xFFFFFFFEu, 0xFFF00FFFu,
+                                     0x55555555u, 0x00FF00FFu, 0xF000000Fu, 0xF0000FF0u };
+    uint32_t x = 1;
+    for (unsigned n = 0; n < 200000; n++) {
+        sdram_cal_t c = { 0 };
+        unsigned best = 0, start = 0, len;
+        uint32_t map;
+        x = x * 1664525u + 1013904223u;
+        map = n < sizeof(some) / sizeof(some[0]) ? some[n] : x ^ x >> 15;
+        if (n & 1u) map |= map << 1 | map >> 31;          /* longer runs */
+        if (n & 2u) map |= map << 3 | map >> 29;
+        for (unsigned i = 0; i < 4; i++) c.pass[i] = (uint8_t)(map >> (8 * i));
+        for (unsigned tap = 0; tap < 32; tap++) {
+            for (len = 0; len < 32 && (map >> ((tap + len) & 31) & 1u); len++) { }
+            if (len > best) { best = len; start = tap; }
+        }
+        video_tap_choose(&c);
+        CHECK(c.win == best && c.tap == (best ? ((start + best / 2) & 31u) : 0xFFu));
+    }
+}
+
 int main(void) {
+    tap_choice();
     test_fast_usb_streams();
     test_fast_sdram_streams();
     test_wide_input_sdram();

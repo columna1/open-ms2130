@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Worst-case 8051 stack use of the firmware, from the SDCC .asm files in build/.
 
-The firmware has no function pointers, so the stack holds only return addresses (2 B per lcall),
+The firmware has no function pointers, so the stack holds only return addresses (2 B per lcall or acall),
 the push/pop pairs SDCC emits around calls, and the frames of __reentrant functions (their
 variables, reserved by adding to SP, and the parameters pushed for them). For each function this
 tracks the stack level at every call and takes the deepest path from _main. An interrupt can come

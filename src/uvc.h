@@ -6,11 +6,11 @@
 
 /* USB audio endpoint */
 #ifdef BOARD_MS2130S
-/* Always 48 samples: the device clock follows the USB clock (aclk_* in audio.c) */
+/* Always 48 samples: the device clock follows the USB clock (aclk_* in audio_clock.c) */
 #define UAC_EP_SYNC   0x0D   /* synchronous */
 #define UAC_EP_LEN    192
 #else
-#define UAC_EP_SYNC   0x05   /* asynchronous: 48 samples, now and then 47 or 49 (pkt_* in audio.c) */
+#define UAC_EP_SYNC   0x05   /* asynchronous: 48 samples, now and then 47 or 49 (pkt_* in audio_clock.c) */
 #define UAC_EP_LEN    196
 #endif
 
@@ -47,8 +47,13 @@
  * min(dwMaxPayloadTransferSize / wMaxPacketSize, 32) packets: 30720 B at 512 B packets
  * gave 16 KB URBs, and a payload that spans two URBs swallows the next payload's header. */
 #define UVC_MAX_PAYLOAD_SIZE_HS 15360uL
-#define UVC_HDR_LEN           12u           /* of a payload */
-#define UVC_HDR_DEFAULT       0x00008C0CuL /* its first 4 bytes */
+/* The header of a payload: its length, flags, time stamps */
+#define UVC_HDR_LEN           12u
+#define UVC_HDR_FID           0x01u         /* changes with every frame */
+#define UVC_HDR_EOF           0x02u         /* last payload of a frame */
+#define UVC_HDR_STAMPS        0x0Cu         /* the time stamps are valid */
+#define UVC_HDR_ERR           0x40u         /* the host drops the frame */
+#define UVC_HDR_EOH           0x80u         /* always set */
 
 /* USB 3.0 & USB 2.0 Config Descriptor total lengths (UVC IF 0..1 + UAC IF 2..3 + HID IF 4).
  * Both exceed the 1 KB EP0 buffer: usb_hid.c sends them with a chained second TRB. */
@@ -73,18 +78,20 @@ typedef struct {
 extern __xdata uvc_state_t uvc_state;
 
 void    uvc_init(void);
-void    uvc_fill_probe(__xdata uint8_t *buf, uint8_t req_code, uint8_t is_commit);
-void    uvc_apply_probe(__xdata uint8_t *buf, uint8_t is_commit);
-uint8_t uvc_pu_get(uint8_t cs, uint8_t req_code, __xdata uint8_t *buf);
+extern __xdata uint8_t uvc_ctrl_buf[UVC_PROBE_LEN];     /* the data of a control request, in and out */
+void    uvc_fill_probe(uint8_t req_code, uint8_t is_commit);
+void    uvc_apply_probe(uint8_t is_commit);
+uint8_t uvc_pu_get(uint8_t cs, uint8_t req_code);   /* returns the number of bytes, 0 = unknown */
 uint8_t uvc_pu_known(uint8_t cs);  /* 1 = a control selector uvc_pu_set() takes */
-void    uvc_pu_set(uint8_t cs, const __xdata uint8_t *buf);
+void    uvc_pu_set(uint8_t cs);
 void    uvc_stream_start(void);
 void uvc_stream_stop(void);
 void uvc_stream_on_xfer_complete(void);
 void uvc_on_hdmi_locked(void);
 void uvc_on_hdmi_unlocked(void);
-/* Input size / rate / fit setting changed: switch live <-> OUT OF RANGE if needed */
+/* Input size, rate, fit or layout setting changed: show the picture anew, switch live <-> OUT OF RANGE if needed */
 void uvc_on_input_changed(void);
+void uvc_put_header(uint16_t buf, uint8_t flags);   /* a payload header in the USB SRAM, with time stamps of 0 */
 void uvc_poll(void);   /* main loop: applies uvc_on_input_changed() */
 void uvc_on_ep7_cmd_complete(void);
 void uvc_on_video_stall(void);

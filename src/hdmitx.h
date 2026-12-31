@@ -44,13 +44,4 @@ void    hdmitx_set_blank(uint8_t colour, uint8_t mute);
  */
 uint8_t hdmitx_limit_edid(void);
 
-extern __xdata uint8_t hdmitx_edid[256];
-extern __xdata uint8_t hdmitx_dbg_reads;  /* monitor EDIDs read and passed on since boot */
-extern __xdata uint8_t hdmitx_dbg_led_low; /* MS2131: 250 = P2.6 is not the LED but reads low by itself */
-extern __xdata uint8_t hdmitx_dbg_errors; /* failed attempts (NACK, timeout, bad checksum) */
-
-extern __xdata uint8_t hdmitx_dbg_out;    /* 0 = off, 1 = powering up, 2 = on */
-extern __xdata uint8_t hdmitx_dbg_starts; /* transmitter starts since boot */
-extern __xdata uint8_t hdmitx_dbg_resyncs; /* of those, restarts after the source's clock changed */
-
 #endif /* HDMITX_H */

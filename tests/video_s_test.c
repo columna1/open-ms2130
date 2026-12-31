@@ -9,6 +9,8 @@
 static uint8_t regs[0x10000];
 static uint8_t *simreg(unsigned addr);
 #define XREG(addr) (*simreg(addr))
+#define XREG16(addr) (*(uint16_t *)(void *)simreg(addr))
+#define XREG32(addr) (*(uint32_t *)(void *)simreg(addr))
 static unsigned pace;
 #include "../src/hw.c"
 #include "../src/video_common.c"
@@ -75,7 +77,10 @@ uint8_t hdmirx_is_interlaced(void) { return interlaced; }
 uint8_t hdmirx_is_locked(void) { return locked; }
 uint8_t hdmirx_get_input_size(uint16_t *w, uint16_t *h) { *w = in_w; *h = in_h; return locked && in_w >= 320; }
 uint16_t uvc_max_payload(void) { return ss ? 0x7400 : 0x3C00; }
-void dwc3_mem_write32(uint16_t a, uint32_t v) { CHECK(a < 0xE800); (void)v; }
+void uvc_put_header(uint16_t a, uint8_t flags) { CHECK((a == DWC3_DMA_VID_BUF0 || a == DWC3_DMA_VID_BUF1) && flags == 0x8C); }
+const uint8_t clocks_on_table[] = {        /* as in dwc3.c */
+    REG_SET(0xF003, 0xFC), REG_SET(0xF004, 0x6F), REG_SET(0xF00B, 0xFC), REG_SET(0xF00C, 0x7B), REG_CLR(0xF050, 0x01), REG_END
+};
 void dwc3_ep_bulk_in_prepare_hw_ring(void) { CHECK(regs[0xF720] == 0x80 && flushed == 2 && !regs[0xF72A]); }
 void dwc3_ep_bulk_in_kick_hw_ring(void) { kicked++; }
 void dwc3_ep_bulk_in_stop(void) { CHECK(regs[0xF720] == 0x80); ended++; }
@@ -101,8 +106,12 @@ int main(void) {
     phase_mask = 0xFFF00FFFu; ticks = 400000;
     regs[0xF007] = 0x08;                                    /* as on the card, before and after every stream */
     video_init();
-    CHECK(sdram_dbg_win == 24 && sdram_dbg_tap == 0);       /* 20..11, across 31 -> 0 */
+    CHECK(sdram_dbg_cal.win == 24 && sdram_dbg_cal.tap == 0);       /* 20..11, across 31 -> 0 */
     CHECK((regs[0xF5C1] & 31) == 0);
+    /* 160 MHz for the receiver, with the bits that the stock firmware sets */
+    static const uint8_t clk[] = { 0x10, 0x02, 0, 0x20, 0, 0x02, 0, 0x01, 0x35, 0x55, 0x55, 0x05, 0, 0, 0, 0, 1 };
+    CHECK(!memcmp(&regs[0xD1C0], clk, sizeof(clk)) && video_receiver_clock() == 7 && !memcmp(&regs[0xD1C0], clk, sizeof(clk)));
+    CHECK((regs[0xF005] & 0x20) && regs[0xF00E] == 0x3F);
     CHECK(regs[0xD188] == 66 && regs[0xD189] == 0xAA && regs[0xD18A] == 0xAA && regs[0xD18B] == 0xA);
 
     /* 1024x768p60 -> 640x480p60, as programmed live */
@@ -221,7 +230,7 @@ int main(void) {
     start(1920, 1080, 333333); CHECK(r16(0xF628) == 1012 && r16(0xF646) == 1032); video_stream_stop();
     ticks = 400000;
     in_full_w = 1024; in_full_h = 768; out_fmt = VID_FMT_NV12;        /* no bars: they made the frame too short */
-    cur_mode = 0; aspect_size(); CHECK(want_w == 1920 && want_h == 1080);
+    mode_load(0); aspect_size(); CHECK(want_w == 1920 && want_h == 1080);
     out_fmt = VID_FMT_YUY2; aspect_size(); CHECK(want_w == 1440 && want_h == 1080);
     in_w = 1366; in_h = 768;
     start(1920, 1080, 166666); CHECK(r16(0xF624) == 1920); video_stream_stop();

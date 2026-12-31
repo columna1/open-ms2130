@@ -78,7 +78,6 @@ uint8_t hdmirx_get_rgb_full_range(void);
 extern __xdata uint8_t hdmi_dbg_avi_q;   /* raw AVI Q1:Q0, 0xFF = DVI */
 extern __xdata uint8_t hdmi_dbg_avi_vic; /* AVI VIC */
 extern __xdata uint8_t hdmi_avi_seen;    /* set by the genlock when it clears "AVI InfoFrame arrived" */
-extern __xdata uint8_t hdmi_dbg_stalls;  /* relocks because the InfoFrames stopped */
 
 /* Returns measured HDMI input frame period in 24 MHz ticks (0 if unavailable) */
 uint32_t hdmirx_get_frame_ticks(void);

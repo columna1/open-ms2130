@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 /*
- * MS2130S software watchdog (src/audio.c, Timer0 interrupt). When usb_hid_poll() has not run
+ * MS2130S software watchdog (src/audio_clock.c, Timer0 interrupt). When usb_hid_poll() has not run
  * for ~4 s, the firmware restarts and keeps a record at a fixed XDATA address above the
  * linker's area, which the startup code does not clear. Read it with ms2130_reg or over HID.
  */

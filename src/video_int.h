@@ -3,6 +3,7 @@
 #define VIDEO_INT_H
 
 #include <stdint.h>
+#include "video_common.h"
 
 /*
  * What the parts of the video pipeline share: video.c, video_clock.c, video_timing.c, genlock.c.
@@ -27,12 +28,7 @@ extern __xdata uint8_t  wd_dbg_force;       /* 2 = start the stream again at the
 #define SDRAM_306    3u                   /* test only, also: PLL2 didn't lock */
 #define SDRAM_273    4u                   /* 2560x1440 at the input's rate */
 
-/* Result of the read tap sweep (video_sdram_calibrate): index SDRAM_*. 273 MHz: from the first stream that needs it */
-typedef struct {
-    uint8_t tap;                         /* chosen tap; 0xFF = not tested, or none is good enough */
-    uint8_t win;                         /* length of the passing run it was centred in; 0xFF = not tested */
-    uint8_t pass[4];                     /* tap n passed = bit (n & 7) of [n >> 3] */
-} sdram_cal_t;
+/* Results of the read tap sweep (video_sdram_calibrate): index SDRAM_*. 273 MHz: from the first stream that needs it */
 extern __xdata sdram_cal_t sdram_dbg_cal[5];
 extern __xdata uint8_t vid_dbg_pll2_fast;   /* clock now, SDRAM_* */
 extern __xdata uint8_t sd_level;            /* clock of the stream, SDRAM_* */

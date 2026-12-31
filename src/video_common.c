@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * What the two video drivers share, video.c (MS2130, MS2131) and video_s.c (MS2130S): what the pattern generator shows
- * in place of the input, and the MJPEG encoder's quantization table
+ * in place of the input, the MJPEG encoder's quantization table, and the choice of the SDRAM's read tap
  */
 #include "video.h"
 #include "video_common.h"
@@ -55,4 +55,22 @@ static const __code uint8_t jpeg_q75[64 + 14] = {
 
 uint8_t video_jpeg_quant(uint8_t i) {
     return (i < sizeof(jpeg_q75)) ? jpeg_q75[i] : 0x32u;
+}
+
+/* The middle of the longest run of taps that passed. Tap 31 goes on at tap 0, so twice around */
+void video_tap_choose(__xdata sdram_cal_t *cal) {
+    uint8_t i, tap, start = 0u, len = 0u, best = 0u;
+
+    cal->tap = 0xFFu;
+    for (i = 0u; i < 64u; i++) {
+        tap = i & 0x1Fu;
+        if (!(cal->pass[tap >> 3] & (uint8_t)(1u << (tap & 7u)))) {
+            start = tap + 1u;
+            len = 0u;
+        } else if (++len > best && len <= 32u) {
+            best = len;
+            cal->tap = (start + (best >> 1)) & 0x1Fu;
+        }
+    }
+    cal->win = best;
 }

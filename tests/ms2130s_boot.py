@@ -30,6 +30,15 @@ def bridge(addr, data, base, write=False):
     return ";".join(commands) + ";run"
 
 
+def dumps(out):
+    """address -> every row that a dx printed there, in order. "set mem" echoes don't count: a dump has exactly one space
+    after the address, and eight bytes per row."""
+    rows = {}
+    for addr, hexdata in re.findall(r"^0x(....) ((?:[0-9a-f]{2} ){8})", out, re.M):
+        rows.setdefault(int(addr, 16), []).append(bytes.fromhex(hexdata))
+    return rows
+
+
 def run_simulator(build, cmds, poll):
     """Feed uCsim one script up to each "run", then wait until it has stopped at usb_hid_poll.
     It reads ahead while the program runs, so one long script could dump unfinished work."""
@@ -194,10 +203,7 @@ def simulate(build, ss, dead_flash=False, hang=False, restart=False, reload=Fals
         pos = 0                 # a new event buffer
         events(0x101, 0x201)
         control("80 06 00 01 00 00 12 00")
-        out = run_simulator(build, cmds, poll)
-        rows = {}
-        for addr, hexdata in re.findall(r"^0x(....) ((?:[0-9a-f]{2} ){8})", out, re.M):
-            rows.setdefault(int(addr, 16), []).append(bytes.fromhex(hexdata))
+        rows = dumps(run_simulator(build, cmds, poll))
         assert rows[why][-1][0] == 1, "did not restart"
         # The controller was stopped and reset before its new set-up
         assert rows[0x5700][-1][4:] == bytes.fromhex("00 00 00 40"), rows[0x5700][-1].hex()
@@ -228,10 +234,7 @@ def simulate(build, ss, dead_flash=False, hang=False, restart=False, reload=Fals
         for n in range(1, 4):
             cmds.extend([put(0x470c, struct.pack("<I", (1 << 22) | (n * 900) << 3 | (4 if ss else 0)))] + ['run'] * 20)
         cmds.extend(['dx 0x6008 0x600f', f'dx {why:#x} {why + 7:#x}', f'dx {clear:#x} {clear + 7:#x}'])
-        out = run_simulator(build, cmds, poll)
-        rows = {}
-        for addr, hexdata in re.findall(r"^0x(....) ((?:[0-9a-f]{2} ){8})", out, re.M):
-            rows.setdefault(int(addr, 16), []).append(bytes.fromhex(hexdata))
+        rows = dumps(run_simulator(build, cmds, poll))
         answers = [r[1:4] for r in rows[0x3c00] if r[1] == 0xa4]
         assert answers[0] == bytes([0xa4, 1, 5]) and answers[-1] == bytes([0xa4, 1, 0]), answers
         assert rows[0x6008][-1][:2] == bytes([2, 1]), rows[0x6008][-1].hex()    # FA was 0, one reset
@@ -276,11 +279,7 @@ def simulate(build, ss, dead_flash=False, hang=False, restart=False, reload=Fals
     out = run_simulator(build, cmds, poll)
     stops = re.findall(rf"^Stop at 0x{poll:06x}: .*Breakpoint", out, re.M)
     assert len(stops) == cmds.count('run'), "firmware did not return to polling after each event group"
-    # Ignore "set mem" echoes. The dx dumps have exactly one space after
-    # the address and eight bytes per row.
-    rows = {}
-    for addr, hexdata in re.findall(r"^0x(....) ((?:[0-9a-f]{2} ){8})", out, re.M):
-        rows.setdefault(int(addr, 16), []).append(bytes.fromhex(hexdata))
+    rows = dumps(out)
     if dead_flash:
         assert rows[cleared][0][0] == 0
         assert rows[0x5700][0][4:] == bytes.fromhex("00 00 00 80")  # DCTL.RUN_STOP

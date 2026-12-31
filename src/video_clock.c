@@ -47,7 +47,7 @@ __xdata uint8_t sdram_turbo;         /* setting: 1 = 282 MHz allowed, 0 (default
 __xdata sdram_cal_t sdram_dbg_cal[5];
 __xdata uint8_t frc_low_latency;   /* see video_frc_apply_buffers */
 /* SDRAM clock of the stream (SDRAM_*). Fixed while it runs, also when the latency setting changes */
-__xdata uint8_t sd_level = SDRAM_180;
+__xdata uint8_t sd_level;
 __xdata uint8_t lat_extreme;         /* latency setting: 1 = as if first-copy, fast-sdram and fast-usb were on */
 __xdata uint8_t usb_turbo;           /* setting: 1 = 320 MHz USB bus clock allowed */
 __xdata uint8_t usb_level;
@@ -299,37 +299,21 @@ static const __code regop_t sdram_default_table[] = {
 
 /* Sweep at the SDRAM clock that is set now (vid_dbg_pll2_fast) */
 static void video_sdram_calibrate(void) {
-    uint8_t tap, pass = 0u, lead = 0u, start = 0u, len = 0u, best_start = 0u, best_len = 0u;
+    uint8_t tap, pass = 0u;
     __xdata sdram_cal_t *cal = &sdram_dbg_cal[vid_dbg_pll2_fast];
 
     for (tap = 0u; tap < 32u; tap++) {
         pass >>= 1;
-        if (sdram_tap_test(tap)) {
-            pass |= 0x80u;
-            if (start == 0u) lead++;               /* run that starts at tap 0 */
-            len++;
-        } else {
-            if (len > best_len) { best_start = start; best_len = len; }
-            start = tap + 1u;
-            len = 0u;
-        }
+        if (sdram_tap_test(tap)) pass |= 0x80u;
         if ((tap & 7u) == 7u) cal->pass[tap >> 3] = pass;
     }
-    /* A run that reaches tap 31 continues at tap 0 */
-    len += lead;
-    if (len > best_len) { best_start = start; best_len = len; }
-    if (best_len > 32u) best_len = 32u;            /* every tap passed */
-    cal->win = best_len;
-
-    tap = 0xFFu;
-    if (best_len) {
-        tap = (best_start + (best_len >> 1)) & 0x1Fu;
-        sdram_tap_load(tap);
+    video_tap_choose(cal);
+    if (cal->win) {
+        sdram_tap_load(cal->tap);
     } else if (vid_dbg_pll2_fast == SDRAM_180) {
         run_table(sdram_default_table);
         sdram_tap_load(0u);
     }
-    cal->tap = tap;
 }
 
 /*

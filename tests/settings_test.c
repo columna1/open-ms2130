@@ -58,12 +58,20 @@ void codec_set_out_level(uint8_t v) { set_level = v; }
 #define LEVEL_60 1
 #endif
 
+/* A replug: the start-up code clears the RAM, then settings_init() reads the flash */
+static void replug(void) {
+    settings_dbg_state = SETTINGS_ST_DISABLED;
+    settings_dbg_next_slot = 0;
+    settings_dbg_erases = settings_dbg_write_errs = unsaved = 0;
+    settings_init();
+}
+
 /* A new, blank card */
 static void blank(void) {
     memset(flash, 0xFF, sizeof flash);
     no_program = no_erase = bad_readback = 0;
     capacity = 0x14;
-    settings_init();
+    replug();
     programs = erases = 0;
 }
 
@@ -71,7 +79,7 @@ static void blank(void) {
 static void check_ram_is_flash(void) {
     uint8_t now[SETTINGS_NUM_FIELDS];
     for (uint8_t i = 0; i < SETTINGS_NUM_FIELDS; i++) now[i] = settings_get(i);
-    settings_init();
+    replug();
     for (uint8_t i = 0; i < SETTINGS_NUM_FIELDS; i++) CHECK(settings_get(i) == now[i]);
 }
 
@@ -81,12 +89,12 @@ static void test_save_and_load(void) {
     CHECK(settings_set(SETTING_PILLARBOX, 0) == SETTINGS_OK && programs == 1);
     CHECK(settings_set(SETTING_PILLARBOX, 0) == SETTINGS_OK && programs == 1); /* already saved */
     CHECK(settings_set(SETTING_OUT_LEVEL, 0x60) == SETTINGS_OK);
-    settings_init();
+    replug();
     CHECK(settings_state() == SETTINGS_ST_LOADED && settings_slots_used() == 2);
     CHECK(settings_get(SETTING_PILLARBOX) == 0 && settings_get(SETTING_OUT_LEVEL) == LEVEL_60);
     CHECK(settings_get(SETTING_FIT) == SETTINGS_UNSET);
     CHECK(settings_reset() == SETTINGS_OK);
-    settings_init();
+    replug();
     CHECK(settings_get(SETTING_PILLARBOX) == SETTINGS_UNSET && settings_slots_used() == 3);
 }
 
@@ -103,7 +111,7 @@ static void test_failed_set(void) {
     no_program = no_erase = 0;
     programs = 0;
     CHECK(settings_set(SETTING_PILLARBOX, 0) == SETTINGS_OK && programs == 1);
-    settings_init();
+    replug();
     CHECK(settings_get(SETTING_PILLARBOX) == 0);
 }
 
@@ -119,7 +127,7 @@ static void test_failed_reset(void) {
     no_program = no_erase = 0;
     programs = 0;
     CHECK(settings_reset() == SETTINGS_OK && programs == 1);
-    settings_init();
+    replug();
     CHECK(settings_get(SETTING_FORCE_USB2) == SETTINGS_UNSET);
 }
 
@@ -135,7 +143,7 @@ static void test_failed_set_after_erase(void) {
     CHECK(settings_get(SETTING_PILLARBOX) == SETTINGS_UNSET);
     no_program = 0;
     CHECK(settings_set(SETTING_PILLARBOX, 0) == SETTINGS_OK);
-    settings_init();
+    replug();
     CHECK(settings_get(SETTING_PILLARBOX) == 0);
     CHECK(settings_get(SETTING_FORCE_USB2) == 1 && settings_get(SETTING_OUT_LEVEL) == LEVEL_60);
 }
@@ -150,7 +158,7 @@ static void test_same_value_after_erase(void) {
     programs = 0;
     CHECK(settings_set(SETTING_FORCE_USB2, 1) == SETTINGS_OK && programs == 1);
     CHECK(settings_set(SETTING_FORCE_USB2, 1) == SETTINGS_OK && programs == 1); /* saved now */
-    settings_init();
+    replug();
     CHECK(settings_get(SETTING_FORCE_USB2) == 1 && settings_get(SETTING_PILLARBOX) == SETTINGS_UNSET);
 }
 
@@ -162,7 +170,7 @@ static void test_failed_reset_after_erase(void) {
     CHECK(settings_get(SETTING_FORCE_USB2) == 1);
     no_program = 0;
     CHECK(settings_set(SETTING_PILLARBOX, 0) == SETTINGS_OK);
-    settings_init();
+    replug();
     CHECK(settings_get(SETTING_FORCE_USB2) == 1 && settings_get(SETTING_PILLARBOX) == 0);
 }
 
@@ -177,7 +185,7 @@ static void test_reset_after_bad_readback(void) {
     programs = 0;
     CHECK(settings_reset() == SETTINGS_OK && programs == 1);
     CHECK(settings_reset() == SETTINGS_OK && programs == 1);
-    settings_init();
+    replug();
     CHECK(settings_get(SETTING_FORCE_USB2) == SETTINGS_UNSET);
 }
 
@@ -188,7 +196,7 @@ static void test_full_sector(void) {
     for (int i = 0; i < 255; i++) CHECK(settings_set(SETTING_PILLARBOX, (uint8_t)(i & 1)) == SETTINGS_OK);
     CHECK(settings_slots_used() == 256 && erases == 0);
     CHECK(settings_set(SETTING_FIT, 0) == SETTINGS_OK && erases == 1);
-    settings_init();
+    replug();
     CHECK(settings_slots_used() == 1 && settings_get(SETTING_FORCE_USB2) == 1 && settings_get(SETTING_FIT) == 0);
 }
 
@@ -197,12 +205,12 @@ static int set_until_cut(uint8_t field, uint8_t val, int bytes) {
     power_left = bytes;
     if (setjmp(power_cut)) {
         power_left = -1;
-        settings_init();                    /* the replug */
+        replug();                    /* the replug */
         return 1;
     }
     CHECK(settings_set(field, val) == SETTINGS_OK);
     power_left = -1;
-    settings_init();
+    replug();
     return 0;
 }
 
@@ -216,7 +224,7 @@ static void test_power_cut(void) {
         CHECK(settings_state() == SETTINGS_ST_LOADED && settings_get(SETTING_FORCE_USB2) == 1);
         CHECK(settings_get(SETTING_PILLARBOX) == (bytes < 16 ? 1 : 0));
         CHECK(settings_set(SETTING_FIT, 0) == SETTINGS_OK);
-        settings_init();
+        replug();
         CHECK(settings_get(SETTING_FORCE_USB2) == 1 && settings_get(SETTING_FIT) == 0);
         CHECK(settings_get(SETTING_PILLARBOX) == (bytes < 16 ? 1 : 0));
     }
@@ -232,7 +240,7 @@ static void test_power_cut_full_sector(void) {
         for (int i = 0; i < 255; i++) CHECK(settings_set(SETTING_PILLARBOX, (uint8_t)(i & 1)) == SETTINGS_OK);
         CHECK(settings_slots_used() == 256 && settings_get(SETTING_PILLARBOX) == 0);
         if (bytes < 0) {
-            settings_init();
+            replug();
             CHECK(settings_get(SETTING_FORCE_USB2) == 1 && settings_get(SETTING_PILLARBOX) == 0);
             continue;
         }
@@ -250,7 +258,7 @@ static void test_power_cut_full_sector(void) {
 static void test_disabled(void) {
     blank();
     capacity = 0x10;
-    settings_init();
+    replug();
     CHECK(settings_state() == SETTINGS_ST_DISABLED);
     CHECK(settings_set(SETTING_PILLARBOX, 0) == SETTINGS_ERR_DISABLED);
     CHECK(settings_reset() == SETTINGS_ERR_DISABLED);
@@ -261,7 +269,7 @@ static void test_disabled(void) {
 static void test_latency_values(void) {
     blank();
     CHECK(settings_set(SETTING_LOW_LATENCY, 2) == SETTINGS_OK && settings_set(SETTING_FAST_USB, 2) == SETTINGS_OK);
-    settings_init();
+    replug();
     CHECK(settings_get(SETTING_LOW_LATENCY) == 2 && settings_get(SETTING_FAST_USB) == 1);
     CHECK(settings_set(SETTING_LOW_LATENCY, 7) == SETTINGS_OK && settings_get(SETTING_LOW_LATENCY) == 1);
     CHECK(settings_set(SETTING_LOW_LATENCY, 0) == SETTINGS_OK && settings_get(SETTING_LOW_LATENCY) == 0);
@@ -271,7 +279,7 @@ static void test_latency_values(void) {
    saved leaves the firmware's default alone. fast-sdram has no setter: video_init() reads it for the boot test */
 static void apply(void) {
     set_latency = set_fit = set_first_copy = set_fast_usb = set_pillarbox = set_hpd = set_hdr = set_level = NOT_SET;
-    settings_init();
+    replug();
     settings_apply();
 }
 static void test_apply(void) {

@@ -82,13 +82,14 @@ enum { YUY2 = 1, MJPEG = 2, F1080 = 1, F720 = 6 };
 enum { PROBE, COMMIT };
 
 static void set_cur(int what, uint8_t fmt, uint8_t frame, uint32_t ival) {
-    uint8_t b[UVC_PROBE_LEN] = { 1, 0, fmt, frame };
-    LE32(b + 4) = ival;
-    uvc_apply_probe(b, what == COMMIT);
+    memset(uvc_ctrl_buf, 0, UVC_PROBE_LEN);
+    uvc_ctrl_buf[0] = 1; uvc_ctrl_buf[2] = fmt; uvc_ctrl_buf[3] = frame;
+    LE32(uvc_ctrl_buf + 4) = ival;
+    uvc_apply_probe(what == COMMIT);
 }
 static int reads(int what, uint8_t req, uint8_t fmt, uint8_t frame, uint32_t ival, uint32_t size) {
-    uint8_t b[UVC_PROBE_LEN];
-    uvc_fill_probe(b, req, what == COMMIT);
+    const uint8_t *b = uvc_ctrl_buf;
+    uvc_fill_probe(req, what == COMMIT);
     return b[0] == 1 && b[2] == fmt && b[3] == frame && LE32(b + 4) == ival && LE32(b + 18) == size;
 }
 static int streams(uint16_t w, uint16_t h, uint32_t ival, uint8_t mjpeg) {
@@ -121,15 +122,14 @@ static void test_probe_after_commit(void) {
 /* The descriptor has the clock of a normal stream, and a probe the one of its mode */
 static void test_header_clock(void) {
     static const uint8_t hz[4] = { UVC_HEADER_CLOCK };
-    uint8_t b[UVC_PROBE_LEN];
     CHECK((hz[0] | hz[1] << 8 | hz[2] << 16 | (uint32_t)hz[3] << 24) == 125333333u);
     uvc_init();
     set_cur(PROBE, YUY2, F720, UVC_IVAL_30FPS);
-    uvc_fill_probe(b, UVC_GET_CUR, 0);
-    CHECK(LE32(b + 26) == 1280u * 100000u + UVC_IVAL_30FPS);
+    uvc_fill_probe(UVC_GET_CUR, 0);
+    CHECK(LE32(uvc_ctrl_buf + 26) == 1280u * 100000u + UVC_IVAL_30FPS);
     set_cur(COMMIT, MJPEG, F1080, UVC_IVAL_60FPS);
-    uvc_fill_probe(b, UVC_GET_CUR, 1);
-    CHECK(LE32(b + 26) == 125333333u);
+    uvc_fill_probe(UVC_GET_CUR, 1);
+    CHECK(LE32(uvc_ctrl_buf + 26) == 125333333u);
 }
 #endif
 
@@ -181,20 +181,19 @@ static void test_raw_formats(void) {
 
 /* Backlight Compensation is the layout switch: 0 stretch, 1 pillarbox, 2 native (not on the MS2130S) */
 static void test_layout_control(void) {
-    static uint8_t buf[2];
     static const struct { uint8_t lo, hi, want; } sets[] = {
         { 0, 0, VID_ASPECT_STRETCH }, { 2, 0, VID_ASPECT_MAX }, { 1, 0, VID_ASPECT_FIT },
         { 3, 0, VID_ASPECT_FIT }, { 0, 1, VID_ASPECT_FIT }, { 255, 0, VID_ASPECT_FIT },
     };
     unsigned i;
-    CHECK(uvc_pu_get(UVC_PU_BACKLIGHT_COMP, UVC_GET_MAX, buf) == 2u && buf[0] == VID_ASPECT_MAX && buf[1] == 0u);
-    CHECK(uvc_pu_get(UVC_PU_BACKLIGHT_COMP, UVC_GET_DEF, buf) == 2u && buf[0] == VID_ASPECT_FIT);
+    CHECK(uvc_pu_get(UVC_PU_BACKLIGHT_COMP, UVC_GET_MAX) == 2u && uvc_ctrl_buf[0] == VID_ASPECT_MAX && uvc_ctrl_buf[1] == 0u);
+    CHECK(uvc_pu_get(UVC_PU_BACKLIGHT_COMP, UVC_GET_DEF) == 2u && uvc_ctrl_buf[0] == VID_ASPECT_FIT);
     for (i = 0; i < sizeof sets / sizeof sets[0]; i++) {
-        buf[0] = sets[i].lo;
-        buf[1] = sets[i].hi;
-        uvc_pu_set(UVC_PU_BACKLIGHT_COMP, buf);
+        uvc_ctrl_buf[0] = sets[i].lo;
+        uvc_ctrl_buf[1] = sets[i].hi;
+        uvc_pu_set(UVC_PU_BACKLIGHT_COMP);
         CHECK(video_layout == sets[i].want && uvc_get_pillarbox() == sets[i].want);
-        CHECK(uvc_pu_get(UVC_PU_BACKLIGHT_COMP, UVC_GET_CUR, buf) == 2u && buf[0] == sets[i].want);
+        CHECK(uvc_pu_get(UVC_PU_BACKLIGHT_COMP, UVC_GET_CUR) == 2u && uvc_ctrl_buf[0] == sets[i].want);
     }
 #ifdef BOARD_MS2130S
     CHECK(VID_ASPECT_MAX == VID_ASPECT_FIT);

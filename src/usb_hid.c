@@ -130,8 +130,6 @@ static const __code char str_product[] = "MS2131 Capture"; /* many programs show
 static const __code char str_product[] = "MS2130 Capture";
 #endif
 
-static __xdata uint8_t uvc_ctrl_buf[UVC_PROBE_LEN];
-
 /* --- DWC3 Event Ring & EP0 State --- */
 
 enum {
@@ -157,9 +155,9 @@ enum {
 };
 
 static __xdata uint8_t evt_pos;
-static __xdata uint8_t ep0_state = EP0_SETUP;
+static __xdata uint8_t ep0_state;
 static __xdata uint8_t ep0_setup_armed;
-static __xdata uint8_t ep0_pending_out = OUT_NONE;
+static __xdata uint8_t ep0_pending_out;
 static __xdata uint8_t ep0_pu_cs;
 static __bit usb_is_ss;
 
@@ -482,7 +480,7 @@ static uint8_t ep0_class_request(void) {
                 case UVC_GET_MIN:
                 case UVC_GET_MAX:
                 case UVC_GET_DEF:
-                    uvc_fill_probe(uvc_ctrl_buf, bReq, cs == UVC_VS_COMMIT_CONTROL);
+                    uvc_fill_probe(bReq, cs == UVC_VS_COMMIT_CONTROL);
                     ep0_send(uvc_ctrl_buf, UVC_PROBE_LEN);
                     return 1u;
                 case UVC_GET_LEN:
@@ -501,7 +499,7 @@ static uint8_t ep0_class_request(void) {
                 return 1u;
             }
             if (in) {
-                n = uvc_pu_get(cs, bReq, uvc_ctrl_buf);
+                n = uvc_pu_get(cs, bReq);
                 if (n == 0u) return 0u;
                 ep0_send(uvc_ctrl_buf, n);
                 return 1u;
@@ -602,10 +600,10 @@ static void ep0_handle_data_out(void) {
     switch (out) {
         case OUT_UVC_PROBE:
         case OUT_UVC_COMMIT:
-            uvc_apply_probe(uvc_ctrl_buf, out == OUT_UVC_COMMIT);
+            uvc_apply_probe(out == OUT_UVC_COMMIT);
             break;
         case OUT_UVC_PU:
-            uvc_pu_set(ep0_pu_cs, uvc_ctrl_buf);
+            uvc_pu_set(ep0_pu_cs);
             break;
         case OUT_UAC_MUTE:
             audio_set_mute(uvc_ctrl_buf[0]);

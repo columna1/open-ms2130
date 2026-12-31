@@ -589,13 +589,15 @@ void dwc3_set_address(uint8_t addr) {
 #ifdef BOARD_MS2130S
 /* The S clock generator has a 0x40-byte stride. See docs/MS2130S.md
  * for the stock channel 1 trace and the assumed 24 MHz reference. */
-static const __code regop_t usb_clock_stop_table[] = {
+const __code regop_t clocks_on_table[] = {
     REG_SET(0xF003, 0xFC),
     REG_SET(0xF004, 0x6F),
     REG_SET(0xF00B, 0xFC),
     REG_SET(0xF00C, 0x7B),
     REG_CLR(0xF050, 0x01),
-
+    REG_END
+};
+static const __code regop_t usb_clock_stop_table[] = {
     REG_CLR(0xD141, 0x40),
     REG_SET(0xD140, 0x07),
     REG_CLR(0xF00E, 0x02),
@@ -617,6 +619,7 @@ static const __code regop_t usb_clock_stop_table[] = {
 };
 
 static void ms2130s_usb_clock_init(void) {
+    run_table(clocks_on_table);
     run_table(usb_clock_stop_table);
     delay_10us(50u);
     REG_PLL_GATE |= 2u;
@@ -660,7 +663,7 @@ void dwc3_bus_clock(uint8_t level) {
 #ifdef BOARD_MS2130S
 __xdata uint32_t usb_dbg_pipectl;   /* GUSB3PIPECTL after the core reset, before our change */
 #endif
-__xdata uint8_t usb_dbg_halted;
+__xdata uint8_t usb_dbg_halted;  /* after a restart: 1 = the controller stopped by itself, 0 = reset */
 
 void dwc3_stop(void) {
     dwc3_reg_write(DWC3_DCTL, dwc3_reg_read(DWC3_DCTL) & ~DWC3_DCTL_RUN_STOP);

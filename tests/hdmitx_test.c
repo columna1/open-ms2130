@@ -118,7 +118,13 @@ static void reset(void) {
     live_src = EDID_SRC_BUILTIN;
     tx_crc = 0;
     locked = cs_now = 0; bpc_now = 8; clk_now = 0; phy_dead = phy_on_writes = fifo_n = drm_sends = 0; last_addr = 0;
-    tx_hdr = 0; tx_stale = 0; tx_held = 0; rx_drm_left = 0; memset(tx_drm, 0, sizeof tx_drm);
+    /* The start-up code clears the RAM */
+    tx_monitor = tx_hpd_cnt = tx_reading = tx_tries = tx_clk_wait = 0; hdmitx_dbg_out = OUT_OFF;
+    hdmitx_dbg_reads = hdmitx_dbg_errors = hdmitx_dbg_starts = hdmitx_dbg_resyncs = 0;
+#ifdef BOARD_MS2131
+    hdmitx_dbg_led_low = 0;
+#endif
+    tx_hdr = 0; tx_held = 0; rx_drm_left = 0; memset(tx_drm, 0, sizeof tx_drm);
     memset(phy, 0, sizeof phy); memset(packet, 0, sizeof packet);
     hdmitx_init();
     plug(0);
@@ -606,8 +612,7 @@ static void test_led(void) {
     tx_monitor = 1; led_polls(1000); CHECK(!led_driven);
     led_board_high = 1; tx_monitor = 0; led_polls(1000); tx_monitor = 1; led_polls(1); CHECK(!led_driven);  /* a plug goes in */
     tx_monitor = 0; hdmitx_dbg_led_low = 0; codec_dbg_present = 1; led_board_high = 0; led_polls(1000);  /* codec: always the LED */
-    tx_monitor = 1; led_polls(1); CHECK(led_driven); codec_dbg_present = 0; hdmitx_dbg_led_low = 9;
-    hdmitx_init(); CHECK(hdmitx_dbg_led_low == 0);                                  /* until the next start */
+    tx_monitor = 1; led_polls(1); CHECK(led_driven); codec_dbg_present = 0;
 #endif
 }
 

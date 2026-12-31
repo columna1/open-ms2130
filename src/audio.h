@@ -21,14 +21,12 @@ void    audio_rx_pll_lock(uint8_t band);
  * should re-run the RX PHY CDR init followed by audio_on_hdmi_lock(). */
 uint8_t audio_poll_rate(void);
 void    audio_watchdog_poll(void);
-void    audio_poll(void);                /* every main loop pass */
 void    audio_stream_start(uint16_t cur_uframe);
 void    audio_stream_stop(void);
 void    audio_on_xfer_complete(void);
 void    audio_on_xfer_not_ready(uint16_t cur_uframe);
 #ifdef BOARD_MS2130S
 void    audio_stall_poll(void);            /* every 20 ms: restart a stream that stands still */
-void    audio_clock_poll(uint8_t part);   /* parts 0..3 of the clock servo, in turn, ~10 Hz */
 #endif
 void    audio_set_mute(uint8_t muted);
 uint8_t audio_get_mute(void);
@@ -49,9 +47,6 @@ uint8_t audio_get_health(void);    /* b0 RX FIFO wedged, b1 HDMI rate unsupporte
 uint8_t audio_get_fifo_sts(void);  /* raw 0xE27C */
 extern __xdata uint8_t aud_dbg_recovers;
 
-/* Timer0 overflow ISR (crystal time base for the audio clock servo); must be visible in main.c */
-void aclk_t0_isr(void) __interrupt(1) __naked;
-void audio_cpu_clock_changed(void);  /* after cpu_clock_fast(), MS2130 only */
 uint32_t audio_get_rate(void);     /* detected HDMI ACR sample rate (Hz) fed to the ASRC */
 uint8_t audio_is_streaming(void);  /* 1 while the 0xF100 / EP 5 Isoch IN stream is armed */
 

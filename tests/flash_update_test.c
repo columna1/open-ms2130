@@ -306,37 +306,45 @@ static void test_faults(void) {
     }
 }
 
+/* A replug: the start-up code clears the RAM, then settings_init() reads the flash */
+static void replug(void) {
+    settings_dbg_state = SETTINGS_ST_DISABLED;
+    settings_dbg_next_slot = 0;
+    settings_dbg_erases = settings_dbg_write_errs = unsaved = 0;
+    settings_init();
+}
+
 /* Saved settings: kept over a restart, never outside their sector, also during the header rewrite */
 static void test_settings(void) {
     boot(); memset(flash + IMAGE_LEN, 0xFF, FLASH_SIZE - IMAGE_LEN);
-    settings_init(); settings_apply();
+    replug(); settings_apply();
     CHECK(settings_state() == SETTINGS_ST_EMPTY && hpd == HDMI_HPD_ALWAYS);
     CHECK(settings_set(SETTING_HPD_ON_STREAM, 1) == SETTINGS_OK && settings_set(SETTING_FORCE_USB2, 0) == SETTINGS_OK);
-    settings_init(); settings_apply();
+    replug(); settings_apply();
     CHECK(settings_state() == SETTINGS_ST_LOADED && settings_slots_used() == 2 && hpd == HDMI_HPD_ON_STREAM);
     CHECK(settings_get(SETTING_HPD_ON_STREAM) == 1 && settings_get(SETTING_FORCE_USB2) == 0);
     for (int i = 0; i < 600; i++) CHECK(settings_set(SETTING_FORCE_USB2, (uint8_t)(i & 1)) == SETTINGS_OK);   /* wraps */
-    CHECK(erases[0x20] >= 2); settings_init();
+    CHECK(erases[0x20] >= 2); replug();
     CHECK(settings_get(SETTING_FORCE_USB2) == 1 && settings_get(SETTING_HPD_ON_STREAM) == 1);
     /* A save at any point of the header rewrite disturbs neither */
     for (int at = 0; at < 60; at++) {
-        boot(); configured(); settings_init();
+        boot(); configured(); replug();
         for (int i = 0; i < 200 && trial_dbg_state != TRIAL_DONE; i++) {
             if (i == at) CHECK(settings_set(SETTING_FORCE_USB2, (uint8_t)(at & 1)) == SETTINGS_OK);
             flash_trial_poll();
             CHECK(!bootable() || marked());
         }
         CHECK(trial_dbg_state == TRIAL_DONE && bootable() && marked());
-        settings_init(); CHECK(settings_get(SETTING_FORCE_USB2) == (at & 1));
+        replug(); CHECK(settings_get(SETTING_FORCE_USB2) == (at & 1));
     }
     /* An update leaves them alone, and a dead flash is reported */
     flash_update_begin(); update(0, 0x181); CHECK(flash_update_state == FLASH_UPDATE_DONE);
-    settings_init(); CHECK(settings_get(SETTING_HPD_ON_STREAM) == 1);
-    CHECK(settings_reset() == SETTINGS_OK); settings_init(); CHECK(settings_get(SETTING_HPD_ON_STREAM) == SETTINGS_UNSET);
+    replug(); CHECK(settings_get(SETTING_HPD_ON_STREAM) == 1);
+    CHECK(settings_reset() == SETTINGS_OK); replug(); CHECK(settings_get(SETTING_HPD_ON_STREAM) == SETTINGS_UNSET);
     for (unsigned a = 0x18034; a < FLASH_SIZE; a++) CHECK(a >> 12 == 0x20 || flash[a] == 0xFF || a < 0x19000);
     fault = DEAD; fail_at = 0;
     CHECK(settings_set(SETTING_FORCE_USB2, 1) == SETTINGS_ERR_WRITE); CHECK(xfers < 30000000);
-    settings_init(); CHECK(settings_state() == SETTINGS_ST_DISABLED && settings_set(SETTING_FORCE_USB2, 1) == SETTINGS_ERR_DISABLED);
+    replug(); CHECK(settings_state() == SETTINGS_ST_DISABLED && settings_set(SETTING_FORCE_USB2, 1) == SETTINGS_ERR_DISABLED);
 }
 
 int main(void) {

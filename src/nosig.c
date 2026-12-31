@@ -116,22 +116,9 @@ static __xdata uint8_t  ns_bg_rows;
 static __xdata uint16_t ns_trx0, ns_trw, ns_irx0, ns_irw;
 static __xdata uint16_t ns_row_base, ns_row_stride, ns_ind_base, ns_ind_stride;
 
-#define UVC_EOF 0x02u   /* UVC header flag: last payload of a frame */
-
-/* First word of a payload's 12-byte UVC header: length and flags (the rest stays 0) */
-static void write_uvc_flags(uint16_t buf_addr, uint8_t flags) {
-    dwc3_mem_write32(buf_addr, ((uint16_t)flags << 8) | 12u);
-}
-
-static void write_uvc_hdr(uint16_t buf_addr) {
-    write_uvc_flags(buf_addr, 0x80u);
-    dwc3_mem_write32(buf_addr + 4u, 0uL);
-    dwc3_mem_write32(buf_addr + 8u, 0uL);
-}
-
-/* Set the header's flags and send the payload */
+/* Set the header's flags (the rest of it stays 0) and send the payload */
 static void send_payload(uint16_t buf_addr, uint16_t len, uint8_t eof) {
-    write_uvc_flags(buf_addr, 0x80u | ns_fid | eof);
+    dwc3_mem_write32(buf_addr, ((uint16_t)(uint8_t)(UVC_HDR_EOH | ns_fid | eof) << 8) | UVC_HDR_LEN);
     dwc3_ep_bulk_in_start(buf_addr, len);
 }
 
@@ -148,8 +135,9 @@ static void fill_solid_words(uint16_t addr, uint16_t word_cnt, uint32_t yuyv) {
 #ifdef BOARD_MS2130S
     if (ns_bpp != 2u) yuyv = (yuyv & 0xFFuL) * 0x01010101uL;    /* its luma as grey */
 #endif
-    for (uint16_t i = 0; i < word_cnt; i++) {
-        dwc3_mem_write32((uint16_t)(addr + (i << 2)), yuyv);
+    while (word_cnt--) {
+        dwc3_mem_write32(addr, yuyv);
+        addr += 4u;
     }
 }
 
@@ -221,7 +209,7 @@ static void nosig_render_sram(uint16_t width) {
     }
 
     /* 1. Fill BUF_BG4 (4 solid dark-slate rows; 5 when wide) */
-    write_uvc_hdr(NOSIG_BUF_BG4);
+    uvc_put_header(NOSIG_BUF_BG4, UVC_HDR_EOH);
     for (uint8_t r = 0; r < ns_bg_rows; r++) {
         uint16_t dst = (uint16_t)(NOSIG_BUF_BG4 + 12u + (uint16_t)r * row_bytes);
         fill_solid_words(dst, row_bytes >> 2, YUYV_BG);
@@ -231,7 +219,7 @@ static void nosig_render_sram(uint16_t width) {
         usb_hid_poll();
     }
 #ifdef BOARD_MS2130S
-    if (ns_chroma) write_uvc_hdr(NOSIG_BUF_CHROMA);
+    if (ns_chroma) uvc_put_header(NOSIG_BUF_CHROMA, UVC_HDR_EOH);
 #endif
 
     /* 2. Render 7 bitmap font rows for centered "NO SIGNAL" */
@@ -240,7 +228,7 @@ static void nosig_render_sram(uint16_t width) {
         uint16_t pix = (uint16_t)(buf + 12u);
         uint16_t x   = text_x0;
 
-        write_uvc_hdr(buf);
+        uvc_put_header(buf, UVC_HDR_EOH);
         fill_solid_words(pix, px_words(ns_trw), YUYV_BG);
 
         for (uint8_t ci = 0; ci < nglyph; ci++) {
@@ -263,7 +251,7 @@ static void nosig_render_sram(uint16_t width) {
         uint16_t pix = (uint16_t)(buf + 12u);
         uint16_t x   = ind_x0;
 
-        write_uvc_hdr(buf);
+        uvc_put_header(buf, UVC_HDR_EOH);
         fill_solid_words(pix, px_words(ns_irw), YUYV_BG);
 
         for (uint8_t s = 0; s < 4u; s++) {
@@ -349,7 +337,7 @@ static void nosig_send_next_chunk(void) {
 
     ns_cur_y = (uint16_t)(ns_cur_y + rows_this);
     if (ns_cur_y >= ns_total_rows()) {
-        eof = UVC_EOF; /* on the final payload of a frame */
+        eof = UVC_HDR_EOF; /* on the final payload of a frame */
     }
 
     send_payload(buf_addr, pkt_len, eof);
@@ -686,7 +674,7 @@ static void nsj_send_next(void) {
         if (!pkt_len) {
             buf_addr = NSJ_RST_END_BUF;
             pkt_len = 3u;
-            eof = UVC_EOF;
+            eof = UVC_HDR_EOF;
             nsj_row = nsj_mcu_rows;         /* frame done, see nosig_on_xfer_complete() */
         }
         pkt_len += 12u;
@@ -705,7 +693,7 @@ static void nsj_send_next(void) {
             /* Patch marker: RSTn between rows, EOI after the last one */
             sram_patch_byte((uint16_t)(buf_addr + 12u + nsj_row_len[k] + 1u),
                             (r == last) ? 0xD9u : (uint8_t)(0xD0u + (r & 7u)));
-            if (r == last) eof = UVC_EOF;
+            if (r == last) eof = UVC_HDR_EOF;
             nsj_row = (uint16_t)(r + 1u);
         }
     }

@@ -70,10 +70,9 @@
 #define OUT_POWERING    1u
 #define OUT_ON          2u
 
-__xdata uint8_t hdmitx_edid[256];
-__xdata uint8_t hdmitx_dbg_reads;
-__xdata uint8_t hdmitx_dbg_errors;
-
+static __xdata uint8_t hdmitx_edid[256];
+__xdata uint8_t hdmitx_dbg_reads;    /* monitor EDIDs read and passed on since boot */
+__xdata uint8_t hdmitx_dbg_errors;   /* failed attempts (NACK, timeout, bad checksum) */
 static __xdata uint8_t  tx_monitor;
 static __xdata uint8_t  tx_hpd_cnt;
 static __xdata uint8_t  tx_reading;  /* an EDID read is in progress */
@@ -81,9 +80,12 @@ static __xdata uint8_t  tx_off;      /* offset of the burst in flight */
 static __xdata uint8_t  tx_tries;    /* attempts left, 0 = nothing to do */
 static __xdata uint8_t  tx_retry;    /* ticks until the next attempt */
 static __xdata uint16_t tx_polls;
-__xdata uint8_t hdmitx_dbg_out;
-__xdata uint8_t hdmitx_dbg_starts;
-__xdata uint8_t hdmitx_dbg_resyncs;
+#ifdef BOARD_MS2131
+__xdata uint8_t hdmitx_dbg_led_low;  /* main loop passes that P2.6 read low; LED_LOW_POLLS = it is not an LED */
+#endif
+__xdata uint8_t hdmitx_dbg_out;      /* OUT_* */
+__xdata uint8_t hdmitx_dbg_starts;   /* transmitter starts since boot */
+__xdata uint8_t hdmitx_dbg_resyncs;  /* of those, restarts after the source's clock changed */
 static void blank_apply(uint8_t starting);
 static __xdata uint8_t tx_clk_wait;
 
@@ -331,22 +333,7 @@ static void drm_tick(void) {
 }
 
 void hdmitx_init(void) {
-    tx_monitor = 0u;
-    tx_hpd_cnt = 0u;
-    tx_reading = 0u;
-    tx_tries = 0u;
-    tx_stale = 0u;
-    tx_held = 0u;
-    hdmitx_dbg_reads = 0u;
-    hdmitx_dbg_errors = 0u;
-#ifdef BOARD_MS2131
-    hdmitx_dbg_led_low = 0u;
-#endif
-
-    hdmitx_dbg_out = OUT_OFF;
-    hdmitx_dbg_starts = 0u;
-    hdmitx_dbg_resyncs = 0u;
-    tx_clk_wait = 0u;
+    tx_stale = 0u;                          /* settings_apply() may have set it, but nothing was passed on yet */
     run_table(init_table);
 }
 
@@ -369,7 +356,6 @@ __sbit __at(0xB6) LED_OUT_D; /* P3.6: 0 = P2.6 is an output */
 #define LED_LINE()    LED_OUT
 #endif
 #define LED_LOW_POLLS 250u          /* main loop passes in a row: the LED takes a while to pull the pin up */
-__xdata uint8_t hdmitx_dbg_led_low; /* passes so far; LED_LOW_POLLS = P2.6 is not an LED */
 
 void hdmitx_led_poll(void) {
     if (hdmitx_dbg_led_low == LED_LOW_POLLS) return;

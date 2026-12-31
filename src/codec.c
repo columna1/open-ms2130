@@ -50,10 +50,10 @@ static const __code uint8_t codec_table[] = {
     CODEC_REG(5,  0x000),   /* DACs unmuted */
 };
 
-#ifdef BOARD_MS2131S
-/* The audio pins, the 48 kHz clock and the route HDMI RX -> I2S, as the stock firmware sets them.
- * 0xD28E bits 0 and 1 choose what goes to USB: audio.c does that. */
+/* The audio clock for 48 kHz and the route HDMI RX -> I2S, on the MS2131S also the pins. Same values as the stock
+ * firmware of each. MS2131S: 0xD28E bits 0 and 1 choose what goes to USB, audio.c does that. */
 static const __code regop_t audio_table[] = {
+#ifdef BOARD_MS2131S
     REG_CLR(0xF018, 0xF0),          /* pins */
     REG_CLR(0xF01A, 0x0F),
     REG_CLR(0xF015, 0x10),
@@ -64,8 +64,9 @@ static const __code regop_t audio_table[] = {
     REG_SET(0xD281, 0x01),
     REG_SET(0xD282, 0x01),
     REG_WR (0xD292, 0xFF),
-    REG_CLR(0xD095, 0x20),          /* clock */
-    REG_WR (0xD0AB, 0x03),
+    REG_CLR(0xD095, 0x20),
+#endif
+    REG_WR (0xD0AB, 0x03),          /* clock */
     REG_WR (0xD0AC, 0x00),
     REG_WR (0xD0AA, 0x01),
     REG_WR (0xD09B, 0xFF),
@@ -76,9 +77,14 @@ static const __code regop_t audio_table[] = {
     REG_SET(0xF004, 0x20),
     REG_SET(0xD090, 0x02),
     REG_CLR(0xD090, 0x01),
+#ifdef BOARD_MS2131S
     REG_MOD(0xD093, 0x73, 0x10),
+#else
+    REG_MOD(0xD093, 0x73, 0x20),
+#endif
     REG_WR (0xD091, 0x00),
     REG_WR (0xD092, 0x3C),
+#ifdef BOARD_MS2131S
     REG_MOD(0xD096, 0x77, 0x21),
     REG_MOD(0xD28D, 0x18, 0x08),    /* route */
     REG_WR (0xD284, 0x08),
@@ -88,25 +94,7 @@ static const __code regop_t audio_table[] = {
     REG_SET(0xF065, 0x08),
     REG_SET(0xF00D, 0x20),
     REG_SET(0xF015, 0x04),
-    REG_END
-};
 #else
-/* Audio clock for 48 kHz, and the route HDMI RX -> I2S. Same values as the stock firmware. */
-static const __code regop_t audio_table[] = {
-    REG_WR (0xD0AB, 0x03),
-    REG_WR (0xD0AC, 0x00),
-    REG_WR (0xD0AA, 0x01),
-    REG_WR (0xD09B, 0xFF),
-    REG_WR (0xD0A8, 0x30),
-    REG_WR (0xD0A9, 0x20),
-    REG_MOD(0xD0A7, 0xF0, 0xB0),
-    REG_CLR(0xF00C, 0x20),
-    REG_SET(0xF004, 0x20),
-    REG_SET(0xD090, 0x02),
-    REG_CLR(0xD090, 0x01),
-    REG_MOD(0xD093, 0x73, 0x20),
-    REG_WR (0xD091, 0x00),
-    REG_WR (0xD092, 0x3C),
     REG_MOD(0xD096, 0x77, 0x11),
     REG_WR (0xD097, 0x10),
     REG_WR (0xD098, 0x50),
@@ -119,9 +107,9 @@ static const __code regop_t audio_table[] = {
     REG_CLR(0xF015, 0x10),
     REG_CLR(0xF0A6, 0x01),
     REG_WR (0xF0A4, 0x00),
+#endif
     REG_END
 };
-#endif
 
 __xdata uint8_t codec_dbg_present;
 #ifdef BOARD_MS2131S
@@ -209,7 +197,6 @@ void codec_init(void) {
     codec_dbg_inputs = 0u;
     mic_wait = MIC_TICKS;
 #endif
-    mic_level = 0u;
     out_written = CODEC_OUT_MAX;        /* from the table */
     codec_dbg_present = 1u;
     run_table(audio_table);

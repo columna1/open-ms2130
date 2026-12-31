@@ -38,6 +38,7 @@ void uvc_on_hdmi_locked(void) {
 }
 static int blanked;
 uint8_t video_is_live(void) { return (uint8_t)told_locked; }
+uint8_t video_receiver_clock(void) { return 7; }        /* locked; the clock itself is in video_s_test.c */
 void video_blank(uint8_t on) { CHECK(told_locked); blanked = on; }
 uint8_t audio_is_streaming(void) { return 0; }
 static int audio_locked, audio_polls, audio_wedged;
@@ -135,13 +136,22 @@ static void source(uint16_t clk, uint16_t w, uint16_t h, uint16_t htot, uint8_t 
     src.clk = clk; src.w = w; src.h = h; src.htot = htot; src.cd = cd;
 }
 
+/* The start-up code clears the RAM, then the receiver is set up */
+static void power_up(void) {
+    hdmi_locked = 0;
+    hdmi_dbg_hpd_hold = hdmi_dbg_edid_loads = hdmi_stable_cnt = hdmi_unlock_cnt = 0;
+    hdmi_poll_div = 0;
+    hdmi_last_cs = hdmi_last_full = hdmi_dbg_avi_q = hdmi_dbg_avi_vic = hdmi_dbg_hpd_idle = hdmi_dbg_hpd_raises = 0;
+    hdmirx_init(NULL);
+}
+
 static void boot(void) {
     memset(regs, 0, sizeof(regs)); memset(phy, 0, sizeof(phy));
     memset(&src, 0, sizeof(src));
     regs[0xD1D6] = 7; phy[3] = 0x100; phy[0x32] = phy[0x52] = phy[0x72] = 0x4440;
     phy_dead = bad_eq_mask = always_errors = no_timing = hcount = 0;
     hdmi_dbg_rx_state = 0; hdmi_dbg_acquires = 0; hdmi_dbg_eq = 0; hdmi_unlock_cnt = 0; hdmi_s_tries = 0;
-    hdmirx_init(NULL);
+    power_up();
     hardware();
 }
 
@@ -154,9 +164,7 @@ static void expect_size(uint16_t w, uint16_t h) {
 static void test_init(void) {
     uint8_t sum = 0;
     boot();
-    static const uint8_t clk[] = { 0x10, 0x02, 0, 0x20, 0, 0x02, 0, 0x01, 0x35, 0x55, 0x55, 0x05, 0, 0, 0, 0, 1 };
-    CHECK(!memcmp(&regs[0xD1C0], clk, sizeof(clk)));
-    CHECK((regs[0xF005] & 0x20) && regs[0xF00E] == 0x3F && regs[0xF014] == 0x33 && regs[0xF061] == 0x0D);
+    CHECK(hdmi_dbg_rx_clk == 7 && regs[0xF014] == 0x33 && regs[0xF061] == 0x0D);
     CHECK(get32(0xE094) == 0x0112FFF0 && get32(0xE098) == 0xFFFF0800 && get32(0xE080) == 0x30150020);
     CHECK(get32(0xE084) == 0x3F18 && get32(0xE144) == 0x223A && get32(0xE16C) == 0xA92 && get32(0xE174) == 0x11000000);
     CHECK(get32(0xE240) == 0x20000 && get32(0xE800) == 0x4F10 && get32(0xE2C0) == 0x50 && get32(0xE090) == 0x20000000);
@@ -360,7 +368,7 @@ static void test_no_timing(void) {
 static void test_dead_phy(void) {
     int ops;
     boot(); phy_dead = 1; usb_polls = 0;
-    hdmirx_init(NULL);
+    power_up();
     CHECK(hdmi_dbg_phy_err == 1 && (regs[0xF063] & 8) && usb_polls > 0);
     ops = phy_ops; source(11093, 1024, 768, 1344, 0); run(100);
     CHECK(!hdmirx_is_locked() && phy_ops - ops <= 9); /* one bounded wait per attempt */

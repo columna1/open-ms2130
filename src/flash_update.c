@@ -16,7 +16,7 @@
 /* 1 = this boot cleared the flash header */
 __xdata uint8_t trial_dbg_cleared;
 /* How far writing the header back has got, see flash_trial_poll() */
-__xdata uint8_t trial_dbg_state = TRIAL_OFF;
+__xdata uint8_t trial_dbg_state;
 static __xdata uint8_t trial_buf[SPI_PAGE_SIZE];
 static __xdata uint8_t trial_hdr[FLASH_HEADER_LEN];
 static __xdata uint8_t trial_ticks, trial_page;
@@ -163,7 +163,7 @@ void flash_trial_poll(void) {
 }
 
 __xdata uint16_t flash_update_next = NO_UPDATE; /* the only page the update accepts now */
-__xdata uint8_t flash_update_state = FLASH_UPDATE_IDLE;
+__xdata uint8_t flash_update_state;
 static __xdata uint16_t header_sum, code_sum;
 
 void flash_update_abort(void) {

@@ -500,8 +500,8 @@ again:
     XREG(REG_VID_PKT_MODE)    = 0x00;
 
     /* 4. Stamp 12-byte UVC headers & arm circular 3-TRB ring, then start 0xF120 + DWC3 */
-    dwc3_mem_write32(DWC3_DMA_VID_BUF0, UVC_HDR_DEFAULT);
-    dwc3_mem_write32(DWC3_DMA_VID_BUF1, UVC_HDR_DEFAULT);
+    uvc_put_header(DWC3_DMA_VID_BUF0, UVC_HDR_EOH | UVC_HDR_STAMPS);
+    uvc_put_header(DWC3_DMA_VID_BUF1, UVC_HDR_EOH | UVC_HDR_STAMPS);
     wd_last_sig = 0xFFFFFFFFuL;
     wd_good_cnt = 0u;
     wd_grace = (uint8_t)(10u + 2u * wd_frame_ticks); /* ~1 s at the ~10 Hz tick, + 2 frames */

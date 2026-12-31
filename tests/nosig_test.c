@@ -32,6 +32,12 @@ void dwc3_mem_write32(uint16_t addr, uint32_t val) {
     CHECK((addr & 3u) == 0u && addr < 0xE800u);   /* below the audio buffers */
     for (int i = 0; i < 4; i++) sram[addr + i] = (uint8_t)(val >> (8 * i));
 }
+/* as in uvc.c */
+void uvc_put_header(uint16_t buf, uint8_t flags) {
+    dwc3_mem_write32(buf, (uint32_t)flags << 8 | 12u);
+    dwc3_mem_write32(buf + 4u, 0);
+    dwc3_mem_write32(buf + 8u, 0);
+}
 uint16_t dwc3_uframe(void) { return uframe; }
 void dwc3_ep_bulk_in_start(uint16_t buf_addr, uint16_t len) {
     uint8_t flags = sram[buf_addr + 1];

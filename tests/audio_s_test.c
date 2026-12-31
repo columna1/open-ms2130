@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Runs the MS2130S parts of src/audio.c against simulated registers. The register values are
+/* Runs the MS2130S parts of src/audio.c and src/audio_clock.c against simulated registers. The register values are
  * those that gave a healthy receiver FIFO on the test card (docs/MS2130S.md). */
 #define TEST_SFRS
 #include "test_common.h"
@@ -15,6 +15,7 @@ static uint8_t rec[64];
 #define wd_rec rec
 #include "../src/hw.c"
 #include "../src/audio.c"
+#include "../src/audio_clock.c"
 
 static uint32_t cts, n, clk = 11093, fill = 0x100;
 static int fifo_reset, resets, ring, kicks, stops, active, ending, clearstalls;

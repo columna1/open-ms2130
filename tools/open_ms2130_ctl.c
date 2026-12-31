@@ -843,6 +843,13 @@ static int saved_default(uint8_t key, int save, uint8_t v, uint8_t *sv) {
     return r;
 }
 
+/* Set key to val (-1 = leave it as it is), then saved_default(). 0 = *v is the live value, *sv the boot default */
+static int apply_setting(uint8_t key, int val, int save, uint8_t *v, uint8_t *sv) {
+    int r = config_op(key, val >= 0, (uint8_t)(val > 0 ? val : 0), v);
+    if (r != 0) return r == 1 ? no_setting(key) : r;
+    return saved_default(key, save, *v, sv);
+}
+
 #define FIT_ON_DESC "on (over-budget inputs are stored narrower: softer, but shown)"
 #define FIT_OFF_DESC "off (over-budget inputs show OUT OF RANGE)"
 #define FS_ON_DESC "on (282 MHz SDRAM clock at 2560x1440 with latency low, if the chip passed the boot test)"
@@ -890,8 +897,7 @@ static int setting_cmd(const setting_t *c, int argc, char **argv, int argi) {
     uint8_t v = 0, sv = SAVED_UNSET;
     if (c->proto && ((r = read_status(&s)) != 0 || (r = need_proto(&s, c->proto, c->what)) != 0)) return r;
     if ((r = parse_choice(argc, argv, argi, c->words, 2, &val, &save)) != 0) return r;
-    if ((r = config_op(c->key, val >= 0, val == 1, &v)) != 0) return r == 1 ? no_setting(c->key) : r;
-    if ((r = saved_default(c->key, save, v, &sv)) != 0) return r;
+    if ((r = apply_setting(c->key, val, save, &v, &sv)) != 0) return r;
     printf("live : %s\n", v ? c->on_desc : c->off_desc);
     printf("saved: %s\n", saved_name(sv, c->on_desc, c->off_desc));
     /* These switches keep their own values even while extreme forces them on */
@@ -912,9 +918,7 @@ static int latency_cmd(int argc, char **argv, int argi) {
     uint8_t v = 0, sv = SAVED_UNSET;
     if ((r = parse_choice(argc, argv, argi, words, 3, &val, &save)) != 0) return r;
     if (val == 2 && ((r = read_status(&s)) != 0 || (r = need_proto(&s, 20, "extreme mode")) != 0)) return r;
-    r = config_op(CFG_LOW_LATENCY, val >= 0, (uint8_t)(val > 0 ? val : 0), &v);
-    if (r != 0) return r == 1 ? no_setting(CFG_LOW_LATENCY) : r;
-    if ((r = saved_default(CFG_LOW_LATENCY, save, v, &sv)) != 0) return r;
+    if ((r = apply_setting(CFG_LOW_LATENCY, val, save, &v, &sv)) != 0) return r;
     printf("live : %s\n", v == 2 ? LAT_EX_DESC : v ? LAT_LOW_DESC : LAT_TF_DESC);
     printf("saved: %s\n", latency_saved(sv));
     if (val == 2 && !(s.sdram_clock & SDRAM_TESTED))
@@ -1507,6 +1511,8 @@ static void print_status(const status_t *s) {
     print_build(s);
 }
 
+static const char *json_bool(int v) { return v ? "true" : "false"; }
+
 static void print_json(const status_t *s) {
     unsigned ow, oh;
     frame_dims(s, &ow, &oh);
@@ -1519,23 +1525,23 @@ static void print_json(const status_t *s) {
            "\"output\":{\"format\":\"%s\",\"width\":%u,\"height\":%u,\"fps\":%.3f,"
            "\"streaming\":%s,\"nosignal_screen\":%s,\"pillarbox\":%s,\"layout\":\"%s\"},"
            "\"usb_superspeed\":%s,",
-           s->proto, (s->flags & ST_LOCKED) ? "true" : "false", (s->flags & ST_5V) ? "true" : "false",
-           (s->flags & ST_CLOCK) ? "true" : "false", s->in_w, s->in_h, in_fps(s), s->frame_ticks,
+           s->proto, json_bool(s->flags & ST_LOCKED), json_bool(s->flags & ST_5V),
+           json_bool(s->flags & ST_CLOCK), s->in_w, s->in_h, in_fps(s), s->frame_ticks,
            cs_name(s->colorspace), s->proto < 7 ? "unknown" : s->rgb_full ? "full" : "limited",
            s->proto < 7 || s->avi_q == 0xFF ? -1 : (int)s->avi_q, s->avi_vic, s->proto < 7 ? 8u : s->bpc, tmds_mhz(s),
            s->proto < 17 || s->link_err[0] == 0xFFFF ? -1 : (int)s->link_err[0],
            s->proto < 17 || s->link_err[1] == 0xFFFF ? -1 : (int)s->link_err[1],
            s->proto < 17 || s->link_err[2] == 0xFFFF ? -1 : (int)s->link_err[2], s->audio_rate,
-           (s->flags & ST_AUDIO) ? "true" : "false", s->audio_alt, s->audio_mute ? "true" : "false",
-           s->volume / 256.0, s->aud_gain, (s->aud_health & AUD_BAD_RATE) ? "true" : "false",
-           (s->aud_health & AUD_WEDGED) ? "true" : "false", s->aud_recovers, s->aud_fifo_sts,
+           json_bool(s->flags & ST_AUDIO), s->audio_alt, json_bool(s->audio_mute),
+           s->volume / 256.0, s->aud_gain, json_bool(s->aud_health & AUD_BAD_RATE),
+           json_bool(s->aud_health & AUD_WEDGED), s->aud_recovers, s->aud_fifo_sts,
            fmt_name(s), ow, oh,
            s->interval_100ns ? 1e7 / s->interval_100ns : 0.0,
-           (s->flags & ST_STREAMING) ? "true" : "false", (s->flags & ST_SCREEN) ? "true" : "false",
-           (s->flags & ST_ASPECT) ? "true" : "false", layout_name(s->layout), (s->flags & ST_SUPERSPEED) ? "true" : "false");
+           json_bool(s->flags & ST_STREAMING), json_bool(s->flags & ST_SCREEN),
+           json_bool(s->flags & ST_ASPECT), layout_name(s->layout), json_bool(s->flags & ST_SUPERSPEED));
     if (s->proto >= 22 && s->disp_w)
         printf("\"picture\":{\"width\":%u,\"height\":%u,\"top_left\":%s,\"one_to_one\":%s},",
-               s->disp_w, s->disp_h, (s->layout_flags & 1) ? "true" : "false", (s->layout_flags & 2) ? "true" : "false");
+               s->disp_w, s->disp_h, json_bool(s->layout_flags & 1), json_bool(s->layout_flags & 2));
     bw_t b = bandwidth(s);
     if (b.valid)
         printf("\"bandwidth\":{\"video_mb_s\":%.3f,\"video_peak_mb_s\":%.3f,\"link_mb_s\":%.3f,"
@@ -1547,27 +1553,27 @@ static void print_json(const status_t *s) {
     if (s->proto >= 4)
         printf("\"latency\":\"%s\",\"low_latency\":%s,\"build\":{\"git\":\"%08x\",\"count\":%u,\"dirty\":%s,\"valid\":%s},",
                s->extreme ? "extreme" : s->low_latency ? "low" : "tearfree",
-               s->low_latency ? "true" : "false", s->git_hash, s->git_count,
-               (s->build_flags & BUILD_DIRTY) ? "true" : "false", (s->build_flags & BUILD_GIT) ? "true" : "false");
+               json_bool(s->low_latency), s->git_hash, s->git_count,
+               json_bool(s->build_flags & BUILD_DIRTY), json_bool(s->build_flags & BUILD_GIT));
     if (s->proto >= 16)
         printf("\"sdram_mhz\":%s,\"sdram_282_tested\":%s,\"sdram_282_ok\":%s,",
                sdram_mhz[s->sdram_clock & 7u][0] == '?' ? "null" : sdram_mhz[s->sdram_clock & 7u],
-               (s->sdram_clock & SDRAM_TESTED) ? "true" : "false",
-               (s->sdram_clock & SDRAM_PASSED) ? "true" : "false");
+               json_bool(s->sdram_clock & SDRAM_TESTED),
+               json_bool(s->sdram_clock & SDRAM_PASSED));
     if (s->proto >= 20 && !is_s_pid(dev_pid))
         printf("\"usb_bus_mhz\":%s,", USB_MHZ(s)[0] == '?' ? "null" : USB_MHZ(s));
     if (s->proto >= 6)
         printf("\"edid\":{\"live\":\"%s\",\"saved\":%s,\"hpd_pulse\":%s},",
                (const char *[]){ "builtin", "uploaded", "saved", "monitor" }[s->edid_flags & 3],
-               (s->edid_flags & EDID_SAVED) ? "true" : "false", (s->edid_flags & EDID_PULSE) ? "true" : "false");
+               json_bool(s->edid_flags & EDID_SAVED), json_bool(s->edid_flags & EDID_PULSE));
     if (s->proto >= 10)
         printf("\"hpd\":{\"policy\":\"%s\",\"high\":%s},",
-               (s->edid_flags & EDID_ON_STREAM) ? "on-stream" : "always", (s->edid_flags & EDID_HPD_HIGH) ? "true" : "false");
+               (s->edid_flags & EDID_ON_STREAM) ? "on-stream" : "always", json_bool(s->edid_flags & EDID_HPD_HIGH));
     if (s->proto >= 11)
         printf("\"fit\":{\"state\":\"%s\",\"policy\":\"%s\",\"oor_screen\":%s,\"no_frames\":%s,\"stored_width\":%u,"
                "\"sdram_load_mpx_s\":%u,\"raw_width\":%u,\"raw_height\":%u,\"input_htot\":%u},",
                in_state_name(s->in_state), (s->fit_flags & FIT_ON) ? "fit" : "strict",
-               (s->fit_flags & FIT_OOR) ? "true" : "false", (s->fit_flags & FIT_NO_FRAMES) ? "true" : "false",
+               json_bool(s->fit_flags & FIT_OOR), json_bool(s->fit_flags & FIT_NO_FRAMES),
                s->mem_w, s->sdram_load, s->raw_w, s->raw_h,
                s->in_htot);
     printf("\"uid\":");
@@ -1619,12 +1625,14 @@ typedef struct {
     uint8_t hdr;                   /* add BT.2020 Colorimetry + HDR Static Metadata (PQ, HLG) */
 } preset_t;
 
+/* 1280x720, 1280x1024, 1440x900, 1280x800 */
+#define STD_UP_TO_1080P 0x81, 0xC0, 0x81, 0x80, 0x95, 0x00, 0x81, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01
 #define STD_UNUSED 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01
 
 static const preset_t presets[] = {
     { "1080p", "1080p60 preferred, nothing above 1080p (no 1440p / 4K30), 720p and 4:3 modes kept",
       "OMS 1080p", 2, 600, 340, 0x21, 0x08,
-      { 0x81, 0xC0, 0x81, 0x80, 0x95, 0x00, 0x81, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01 },
+      { STD_UP_TO_1080P },
       { &T_1080P60, &T_720P60 }, 24, 75, 15, 90, 15,
       { 16, 31, 34, 32, 4, 19, 2, 1 }, 8, 1, 33, 0 },
     { "1080p60", "1080p60 only (plus the mandatory 640x480): sources can't pick anything else",
@@ -1651,7 +1659,7 @@ static const preset_t presets[] = {
     { "hdr", "1080p60 preferred, 4K30, 720p, + HDR (PQ/HLG) and BT.2020 for HDR sources and splitters; "
              "no deep colour (the capture is 8-bit)",
       "OMS HDR", 6, 600, 340, 0x21, 0x08,
-      { 0x81, 0xC0, 0x81, 0x80, 0x95, 0x00, 0x81, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01 },
+      { STD_UP_TO_1080P },
       { &T_1080P60, &T_720P60 }, 24, 75, 15, 90, 30,
       { 16, 31, 34, 32, 4, 19, 95, 1 }, 8, 1, 60, 1 },
 };
@@ -2057,28 +2065,26 @@ static void usage(const char *p) {
 static long watch_ms = 1000;
 static unsigned long fr_addr, fr_len;
 
-static int status_cmd(int argc, char **argv, int argi) {
+static int with_status(void (*print)(const status_t *)) {
     status_t s;
     int r = read_status(&s);
-    (void)argc; (void)argv; (void)argi;
-    if (r == 0) print_status(&s);
+    if (r == 0) print(&s);
     return r;
+}
+
+static int status_cmd(int argc, char **argv, int argi) {
+    (void)argc; (void)argv; (void)argi;
+    return with_status(print_status);
 }
 
 static int json_cmd(int argc, char **argv, int argi) {
-    status_t s;
-    int r = read_status(&s);
     (void)argc; (void)argv; (void)argi;
-    if (r == 0) print_json(&s);
-    return r;
+    return with_status(print_json);
 }
 
 static int version_cmd(int argc, char **argv, int argi) {
-    status_t s;
-    int r = read_status(&s);
     (void)argc; (void)argv; (void)argi;
-    if (r == 0) print_build(&s);
-    return r;
+    return with_status(print_build);
 }
 
 static int flash_cmd(int argc, char **argv, int argi) {

@@ -104,11 +104,6 @@ void settings_init(void) {
     uint8_t i;
 
     for (i = 0; i < SETTINGS_NUM_FIELDS; i++) cur[i] = SETTINGS_UNSET;
-    settings_dbg_next_slot = 0u;
-    settings_dbg_erases = 0u;
-    settings_dbg_write_errs = 0u;
-    unsaved = 0u;
-    settings_dbg_state = SETTINGS_ST_DISABLED;
 
     spi_flash_read_jedec(settings_dbg_jedec);
     /* Reject absent/odd answers (00/FF manufacturer, capacity > 2^31) */

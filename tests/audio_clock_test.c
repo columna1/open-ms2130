@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Host test for the clock code in src/audio.c: a source, the device's divider and the USB host run at
+/* Host test for src/audio_clock.c and the rate detection in src/audio.c: a source, the device's divider and the USB host run at
  * their own rates, and the FIFO levels between them are followed exactly */
 #include <math.h>
 #define TEST_SFRS
@@ -80,6 +80,7 @@ uint8_t usb_hid_audio_alt(void) { return 1; }
 uint8_t cpu_x = 1;
 #endif
 #include "../src/audio.c"
+#include "../src/audio_clock.c"
 static unsigned pkt_state_now(void) { return pkt_state; }
 void run_table(const regop_t *p) { (void)p; regs[0xF084] = 64; regs[0xF085] = 0x71; regs[0xF086] = 2; }
 
