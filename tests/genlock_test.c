@@ -398,8 +398,9 @@ static void test_steps(void) {
     /* the blanking of 2560x1440 at 60 fps: 6 lines in front */
     defaults(&M_1440P60); match_n = 1; match_in.low = MATCH_60; vid_dbg_frc_big = 1; vid_top = 6;
     locked(&IN_1440P60);
-    CHECK(gl_room() == 1481 - 1440 - 6 - 4);
-    CHECK(vsync_late(360) == 1481u - 31u);
+    CHECK(gl_room() == 1481 - 1440 - 6 - 2);                /* 2 lines after the picture instead of 4 */
+    CHECK(vsync_late(360) == 1481u - 33u);
+    CHECK(1481u - 33u > vid_top + 1440u);                   /* never into the picture: that freezes the output */
     CHECK(vsync_late(-16) == 1481u + 8u && !gl_dbg_jumps);
     /* one buffer and early by more than 16 lines: it tears at the top, so the whole error at once */
     CHECK(vsync_late(-20) == 1481u + 20u && gl_dbg_jumps == 1u);
@@ -458,9 +459,9 @@ static void test_slips(void) {
     CHECK(vt > 1481u + lines * 0.99 - 4.0 && vt < 1481u + lines * 1.03);
     CHECK(gl_dbg_slips == 1u && gl_dbg_jumps == 1u && !gl_leave_60);
     /* late but not falling behind any more, or by less than a quarter period: it catches up in steps */
-    CHECK(vsync_late(600) == 1481u - 31u && gl_dbg_slips == 1u);
+    CHECK(vsync_late(600) == 1481u - 33u && gl_dbg_slips == 1u);
     CHECK(vsync_late(0) == 1481u);
-    CHECK(vsync_late(360) == 1481u - 31u && gl_dbg_slips == 1u);
+    CHECK(vsync_late(360) == 1481u - 33u && gl_dbg_slips == 1u);
     /* the same stream without the mode's flag (a cadence of a smaller output has it too): slips aren't counted */
     match_in.low = 0;
     CHECK(vsync_late(0) == 1481u && vsync_late(540) > 2000u && gl_dbg_slips == 1u);

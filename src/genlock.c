@@ -829,10 +829,14 @@ static uint32_t gl_out_lines(uint16_t n) {
     return (uint32_t)n * cur_htot * (uint16_t)((cur_f006 + 1u) << 1) / 1875uL;
 }
 
+#define GL_FAST      (match_in.low & MATCH_60)
+
 /* Most lines the next frame can lose. From cur_vtot every time: the latency setting changes it in a
- * running stream, and a vtot below the picture freezes the output (see above) */
+ * running stream, and a vtot below the picture freezes the output (see above). So some lines stay after the picture. At
+ * 2560x1440 with 60 fps only 2: the B550 PC (PLL1 in dwc3.c) with USB audio leaves 0.03 ms per frame with 4, and
+ * 0.05 with 2. 1 gave 0.01 more, fewer lines nothing */
 static int16_t gl_room(void) {
-    return (int16_t)(cur_vtot - cur_out_h - vid_top - 4u);
+    return (int16_t)(cur_vtot - cur_out_h - vid_top - (GL_FAST ? 2u : 4u));
 }
 
 static void gl_period(void) {
@@ -979,7 +983,6 @@ __xdata uint8_t  gl_dbg_slips;       /* frames given up, - 1 per 16 frames (~4 a
 /* Longest pass gap (uframes) after which an output event still corrects there. With nonstop control requests most
  * are seen after 0.4..0.6 ms, and ignoring those let the output fall behind. Early by that much is no harm */
 #define GL_LATE_60   6u
-#define GL_FAST      (match_in.low & MATCH_60)
 uint8_t video_is_full_rate(void) { return GL_FAST; }
 #define GL_EARLY     150                     /* 0.3 ms before the target, which is 0.5 behind the input frame */
 
