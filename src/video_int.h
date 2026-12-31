@@ -69,6 +69,7 @@ typedef struct {
     uint32_t tin, treq;      /* input and requested frame period, 24 MHz ticks */
 } match_in_t;
 extern __xdata match_in_t match_in;
+uint8_t video_fill_ms(uint8_t new_clock);   /* time to wait in a stream start for a new picture in the SDRAM */
 /* Most lines and pixels per line of an output frame */
 #define VTOT_MAX     4095u
 #define HTOT_MAX     4094u

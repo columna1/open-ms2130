@@ -1402,6 +1402,18 @@ static void test_poll_host_behind(void) {
     output_frames(1, 133);
     CHECK(gl_dbg_behind == 0u);
     stream_stops();
+    /* the genlock's own jump at a stream start: one long frame to get behind the input. Not the host's fault */
+    tearfree_60();
+    behind_t += 40;                                         /* the output starts 5 ms after the input */
+    for (k = 0; k < 10 && !gl_settle; k++) output_frames(1, 133);
+    CHECK(VTOT > cur_vtot + cur_vtot / 2u);
+    output_frames(1, 133 + 93);
+    CHECK(gl_dbg_behind < gl_p / 2u);
+    output_frames(20, 133);
+    CHECK(!gl_dbg_behind && !gl_behind && !frc_applied);
+    output_frames(8, 163);                                  /* and then the host counts again */
+    CHECK(gl_behind && frc_applied == 1u);
+    stream_stops();
     /* every second input frame: the output takes two periods, and drops frames anyway */
     defaults(&M_1080P30_OF_60); in = &IN_1080P60; par_dbg_on = 0; frc_low_latency = 0;
     video_genlock_reset();

@@ -665,6 +665,20 @@ uint8_t video_one_buffer(void) {
     return match_n ? 1u : 0u;
 }
 
+/*
+ * How long a stream start holds the output back after the input has been set up, in ms. The output reads the SDRAM from
+ * its first frame on, and until the input has filled the buffers that is the picture of an earlier stream: up to two
+ * frames of it, whole or with the old line length, in 8 of 12 starts at 60 fps after 2560x1440. Two input periods, for a
+ * frame that has begun already and a whole one: with one it still came with two buffers.
+ * Never seen, and so not waited for: at a fraction of the input's rate, and with low latency where that reads the newest
+ * frame (match_locked()), unless the SDRAM got a new clock.
+ */
+uint8_t video_fill_ms(uint8_t new_clock) {
+    if (match_n > 1u || (frc_low_latency && match_locked() && !new_clock)) return 0u;
+    if (!match_in.tin) return 34u;                       /* not known yet: as for 60 Hz */
+    return (uint8_t)(match_in.tin / 12000uL) + 1u;       /* at most 101: inputs have 20 Hz or more */
+}
+
 void video_apply_frc_drop(void) {
     video_frc_apply_buffers();
     if (!vid_dbg_frc_big && !video_one_buffer() && (match_frc_drop || ((frc_low_latency || gl_behind) && match_locked()))) REG_FRC_SYNC |= FRC_SYNC_DROP;

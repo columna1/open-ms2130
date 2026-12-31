@@ -81,6 +81,25 @@ static double fps(double in_hz, unsigned w, unsigned h, double want, uint8_t mjp
 }
 #define NEAR(a, b) ((a) > (b) * 0.999 && (a) < (b) * 1.001)
 
+/* A stream start waits for two input periods, or the first frames show the picture of an earlier stream */
+static void test_fill(void) {
+    (void)fps(60, 1920, 1080, 60, 0, 0);    CHECK(video_fill_ms(0) == 34 && video_fill_ms(1) == 34);
+    (void)fps(24, 1920, 1080, 60, 0, 0);    CHECK(video_fill_ms(0) == 84);
+    (void)fps(20, 1920, 1080, 60, 0, 0);    CHECK(video_fill_ms(1) == 101);
+    (void)fps(120, 1280, 720, 120, 0, 0);   CHECK(video_fill_ms(1) == 17);
+    /* a new SDRAM clock: with low latency too */
+    (void)fps(60, 1920, 1080, 60, 0, 1);    CHECK(video_fill_ms(0) == 0 && video_fill_ms(1) == 34);
+    /* a fraction of the input's rate */
+    (void)fps(60, 1920, 1080, 30, 0, 0);    CHECK(video_fill_ms(1) == 0);
+    /* free-running, and 5 of 6 frames */
+    (void)fps(50, 1920, 1080, 30, 0, 0);    CHECK(video_fill_ms(0) == 41);
+    (void)fps(60, 1920, 1080, 50, 0, 1);    CHECK(match_cad && video_fill_ms(0) == 34 && video_fill_ms(1) == 34);
+    (void)fps(60, 1280, 720, 120, 0, 1);    CHECK(!match_n && video_fill_ms(0) == 34);
+    (void)fps(60, 2560, 1440, 30, 0, 0);    CHECK(video_fill_ms(1) == 0);
+    /* the input's rate isn't known yet */
+    (void)fps(0, 1920, 1080, 60, 0, 0);     CHECK(video_fill_ms(0) == 34);
+}
+
 /* 720p YUY2 at 120 fps: an input up to about 69 Hz is shown twice */
 static void test_120hz(void) {
     for (uint8_t low = 0; low <= 1; low++) {
@@ -293,6 +312,7 @@ int main(void) {
     test_others();
     test_two_periods();
     test_shape();
+    test_fill();
     test_wants_210();
     test_stored_width();
     test_120hz();

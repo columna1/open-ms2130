@@ -10,6 +10,7 @@
 #include "hw.h"
 #include "ms2130_regs.h"
 #include "dwc3.h"
+#include "usb_hid.h"
 #include "hdmirx.h"
 #include "uvc.h"
 
@@ -436,7 +437,7 @@ progress:
 }
 
 uint8_t video_stream_start(uint16_t width, uint16_t height, uint32_t frame_interval_100ns, uint8_t is_mjpeg) {
-    uint8_t gated;
+    uint8_t gated, new_clock = 0u;
     video_set_mode(width, height, frame_interval_100ns, is_mjpeg);
     video_pkt_flush_end();
     wd_reset();
@@ -464,6 +465,7 @@ again:
             return 0u;
         }
         gated = 1u;
+        new_clock = 1u;
     }
     dwc3_bus_clock(usb_level);               /* after the power-down above, which resets it */
     video_power_up(match_f006);
@@ -475,6 +477,10 @@ again:
 
     /* 1. Apply frame-rate matched VPLL/pixel clock (0xF006) & Timing Gen */
     video_timing_configure();
+    for (gated = video_fill_ms(new_clock); gated; gated--) {
+        delay_ms(1u);
+        usb_hid_drain_long();
+    }
 
     /* 2. Release bridge reset, select MJPEG vs YUY2 mode (0xF04C bit 1), init JPEG if
      *    needed, and enable bridge output right at VBLANK BEFORE arming 0xF120 + DWC3

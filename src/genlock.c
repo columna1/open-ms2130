@@ -1049,16 +1049,24 @@ static int16_t gl_cadence(void) {
  * It is the lag that counts, added up: what each output frame took longer than an input period, less what later ones make
  * up for. A host that is slower than the input gets to a whole period sooner or later, single hold-ups (a status read)
  * don't, because the genlock makes up for them. BEHIND_SLACK per frame lets it go down again.
+ * While the bit is clear, the two frames after a jump don't count: at a stream start the genlock itself makes one longer, by
+ * up to a period, to get behind the input. That alone set the bit in 1 of 40 starts, and left half of the margin on average
+ * for seconds.
  */
 #define BEHIND_SLACK  32u                    /* 62 us: at 60 Hz back to normal after 4 to 6 s in time */
 __xdata uint16_t gl_dbg_behind;              /* the lag, 1/64 uframe */
 __bit gl_behind;
+
+static __xdata uint8_t gl_jumped;            /* frames to leave out */
 
 static void gl_watch_host(void) {
     uint16_t t = gl_now - gl_t_out;
     uint16_t want = gl_p + BEHIND_SLACK;
     if (vid_dbg_frc_big || frc_low_latency || match_n != 1u) {
         gl_dbg_behind = 0u;
+    } else if (gl_jumped && !gl_behind) {
+        gl_jumped--;
+        return;
     } else if (t > want) {
         t -= want;
         gl_dbg_behind += (t > gl_p) ? gl_p : t;
@@ -1116,6 +1124,7 @@ static void gl_on_output(void) {
             room = gl_room();
             if (gl_first || gl_catch) {
                 if (!vid_dbg_frc_big) gl_settle = gl_dbg_settle;
+                gl_jumped = 2u;
                 gl_dbg_jumps++;
                 if (corr > room) {
                     if (gl_first) {
@@ -1215,6 +1224,7 @@ void video_genlock_poll(void) {
         gl_cnt = 0u;
         gl_dbg_slips = 0u;
         gl_dbg_behind = 0u;
+        gl_jumped = 1u;                      /* the time up to the first output VSYNC is no frame */
         par_reset();
         par_place();
         gl_setup();
