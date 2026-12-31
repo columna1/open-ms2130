@@ -3,9 +3,11 @@
  * it is locked to the input, and totals that the timing generator and the genlock can take. video_calc_geometry():
  * the width that is stored of inputs wider than 1920.
  * Only what it reaches has a stand-in (LINK_REACHED in the Makefile). */
+#define TEST_REG_ARRAY
 #include "test_common.h"
 
 #include "../src/ms2130_regs.h"
+#include "../src/hw.h"
 #include "../src/video.h"
 #include "../src/video_int.h"
 
@@ -30,6 +32,32 @@ uint8_t hdmirx_is_interlaced(void) { return interlaced; }
 static uint16_t size_htot;                      /* 0 = 280 more than the width */
 uint16_t hdmirx_get_input_htot(void) { return size_htot ? size_htot : (uint16_t)(size_w + 280u); }
 uint32_t u32_abs_diff(uint32_t a, uint32_t b) { return a > b ? a - b : b - a; }
+/* handover.c: on while a half fills faster than USB sends it */
+static uint8_t fast_fill, handover_on;
+uint8_t video_is_fast_fill(void) { return fast_fill; }
+void handover_start(uint8_t rsc, uint8_t fast) { (void)rsc; (void)fast; }
+void handover_stop(void) { handover_on = 0; }
+void handover_rate(uint8_t fast) { handover_on = fast; }
+void handover_isr(void) {}
+
+/* what video_update_framerate() calls */
+__bit video_streaming, gl_latched;
+uint8_t wd_dbg_force, cur_f006, cur_is_120hz;
+uint16_t cur_htot, cur_vtot, cur_out_w, cur_out_h;
+void usb_hid_poll(void) {}
+void delay_10us(uint8_t n) { (void)n; }
+void run_table(const regop_t *t) { (void)t; }
+uint8_t hdmirx_is_locked(void) { return 1; }
+uint8_t hdmirx_input_unsupported(void) { return 0; }
+void video_bridge_hold(void) {}
+void video_want_fast(uint16_t out_w) { (void)out_w; }
+static uint8_t clock_after_stop;
+void video_apply_pixel_clock(uint8_t div) { (void)div; clock_after_stop = !handover_on; }
+void video_bridge_restart(void) {}
+void video_genlock_retime(void) {}
+void uvc_on_input_changed(void) {}
+uint8_t hdmirx_get_colorspace(void) { return 0; }
+
 #include "../src/video_timing.c"
 
 static double fps(double in_hz, unsigned w, unsigned h, double want, uint8_t mjpeg, uint8_t low) {
@@ -234,7 +262,34 @@ static void test_frc(void) {
     vid_dbg_frc_big = 0;
 }
 
+/* A running 2560x1440 stream whose input goes from 60 to 50 Hz: a half now fills slower than USB sends it, so the early
+ * handover has to end, before the new timing is written. As long as the fill stays fast it goes on */
+static void test_handover_ends(void) {
+    uint8_t slow;
+    for (slow = 0; slow < 2; slow++) {
+        video_streaming = 1;
+        size_w = 2560; size_h = 1440; in_raw = 0;
+        in_ticks = 24000000uL / 60;
+        video_set_mode(2560, 1440, 333333uL, 0);
+        cur_out_w = 2560; cur_out_h = 1440;
+        video_timing_forget();
+        handover_on = 1; fast_fill = !slow;
+        vid_dbg_frc_big = 1;                   /* as in every stream over 1080p */
+        in_ticks = 24000000uL / 50;
+        video_compute_matched_timing();        /* the scaler fits already: only the timing changes */
+        applied_state = video_calc_geometry(cur_out_w, cur_out_h);
+        applied_mem_w = g_mem_w;
+        applied_top = vid_top;
+        cur_htot = 0; cur_f006 = 0xFF; clock_after_stop = 0;     /* any change of the timing */
+        video_update_framerate();
+        CHECK(handover_on == !slow && (!slow || clock_after_stop));
+    }
+    video_streaming = 0;
+    vid_dbg_frc_big = 0;
+}
+
 int main(void) {
+    test_handover_ends();
     test_others();
     test_two_periods();
     test_shape();

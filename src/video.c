@@ -4,6 +4,7 @@
  * picture controls
  */
 #include "video.h"
+#include "handover.h"
 #include "video_int.h"
 #include "video_common.h"
 #include "hw.h"
@@ -227,6 +228,7 @@ void video_bridge_hold(void) {
 
 /* After a stall or a pixel clock change: the current stream goes on with a clean bridge and encoder */
 void video_bridge_restart(void) {
+    handover_stop();
     video_bridge_hold();
     delay_ms(1u);
     video_bridge_enable(cur_is_mjpeg);
@@ -330,6 +332,7 @@ static uint32_t video_pkt_progress(void) {
 }
 
 static void video_wd_escalate(void) {
+    handover_stop();
     if (!wd_recover_phase) {
         /* Phase 0: hold 0xF12A=0x80 across one watchdog tick (>= 1 VSYNC while
          * 0xF120=0x89 runs), cleared next tick. Fixes a wedged USB-side packetizer

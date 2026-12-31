@@ -67,7 +67,7 @@ else
 # 0xF6EB bytes of code whatever the firmware's own size; the bytes in between stay 0xFF, which the flash tool does
 # not write.
 # PACK_CHECK: `make verify` fails when the bytes are not there, or when the firmware has grown into them.
-SRCS += src/reload.c src/reload_catch.c
+SRCS += src/reload.c src/reload_catch.c src/handover.c
 LDFLAGS += -Wl-bRLDSW=0xF20B -Wl-bRLDCATCH=0xF6E3
 # hw.c, main.c and video_want.c go between the two pieces (RLDGAP, 1,203 B from 0xF230 on): they are there on every board, and the MS2131
 # needs the room below. No code is shared with them there (tools/outline.py only does CSEG).
@@ -119,7 +119,7 @@ OUTLINE_KEEP = aclk_t0_isr evt_waiting evt_next video_genlock_poll gl_time gl_av
             spi_xfer spi_read_end spi_flash_write_page dwc3_mem_read_bytes ep0_put ep0_flush \
             dwc_hdmi_read32 dwc_hdmi_write32 dwc_hdmi_mod32 \
             hdmirx_get_pixclk_raw video_pkt_progress hdmitx_poll hdmitx_has_monitor \
-            reload_switch reload_go reload_catch
+            reload_switch reload_go reload_catch handover_isr
 ifdef S_TEMPLATE
 # Every pass or every byte; wd_restart and restart_go move the stack, so they can't call anything
 OUTLINE_KEEP += wd_restart restart_go restart_go_rom audio_stall_poll uvc_stall_poll flash_trial_poll \
@@ -320,6 +320,8 @@ test: $(wildcard tests/*_test.c tests/test_*.h) tests/nosig_check.py tests/pack_
 	$(B)/cpu_clock_test
 	$(TEST_CC) tests/dwc3_test.c -o $(B)/dwc3_test
 	$(B)/dwc3_test
+	$(TEST_CC) $(AS_MS2130) tests/handover_test.c -o $(B)/handover_test
+	$(B)/handover_test
 	$(TEST_CC) tests/video_clock_test.c -o $(B)/video_clock_test
 	$(B)/video_clock_test
 	$(TEST_CC) $(AS_MS2130) tests/video_clock_test.c -o $(B)/video_clock_test_ms2130
@@ -337,7 +339,7 @@ GENERATED = raw/* outline.stamp *.rel *.asm *.lst *.rst *.sym open_ms2130.ihx op
             ctl_win_test.exe hdmitx_test hdmitx_s_test codec_test codec_s_test audio_clock_test flash_tool_test spi_flash_test flash_update_test restart_test hdmirx_s_test hdmirx_test hdmirx_test_ms2130 video_s_test audio_s_test audio_s31_test nosig_test nosig_s_test nosig_frames/* \
             open-ms2130-flash open-ms2130-flash.exe settings_test audio_clock_test_ms2130 usb_hid_test usb_hid_test_ms2130 usb_hid_s_test uvc_test uvc_s_test \
             flash_tool_hid_test flash_select_test flash_win_select_test ctl_test \
-            settings_test_ms2130 cpu_clock_test dwc3_test video_clock_test video_clock_test_ms2130 video_timing_test genlock_test
+            settings_test_ms2130 cpu_clock_test dwc3_test handover_test video_clock_test video_clock_test_ms2130 video_timing_test genlock_test
 clean:
 	rm -f $(foreach dir,build build-ms2131 build-ms2130s build-ms2131s,$(addprefix $(dir)/,$(GENERATED)))
 

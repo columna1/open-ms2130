@@ -49,7 +49,7 @@ __xdata uint8_t frc_low_latency;   /* see video_frc_apply_buffers */
 /* SDRAM clock of the stream (SDRAM_*). Fixed while it runs, also when the latency setting changes */
 __xdata uint8_t sd_level = SDRAM_180;
 __xdata uint8_t lat_extreme;         /* latency setting: 1 = as if first-copy, fast-sdram and fast-usb were on */
-__xdata uint8_t usb_turbo;           /* setting: 1 = 336 MHz USB bus clock allowed */
+__xdata uint8_t usb_turbo;           /* setting: 1 = 320 MHz USB bus clock allowed */
 __xdata uint8_t usb_level;
 
 /*
@@ -502,7 +502,7 @@ static const __code regop_t video_init_table[] = {
 
 /* The packetizer stamps the headers with half the USB bus clock (usb_dbg_pll1_n), measured with uvcvideo's metadata.
  * The host asks before the stream starts, or while another mode runs: so nothing here may stay changed */
-static const __code uint32_t header_hz[2] = { 125333333uL, 168000000uL };
+static const __code uint32_t header_hz[3] = { 125333333uL, 160000000uL, 154666667uL };
 
 uint32_t video_header_clock(uint16_t width, uint32_t frame_interval_100ns, uint8_t is_mjpeg) {
     uint16_t w = match_in.w;

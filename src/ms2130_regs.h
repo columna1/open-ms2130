@@ -10,12 +10,20 @@ __sfr  __at(0x82) DPL;
 __sfr  __at(0x83) DPH;
 __sfr  __at(0x88) TCON;
 __sbit __at(0x8C) TR0;      /* TCON.4 Timer0 run */
+__sbit __at(0x8E) TR1;      /* TCON.6 Timer1 run */
+__sbit __at(0x8F) TF1;      /* TCON.7 Timer1 overflow */
 __sfr  __at(0x80) P0;
 __sfr  __at(0xA0) P2;
 __sbit __at(0xA0) P2_0;
 __sbit __at(0xA2) SPI_CS;   /* P2.2 = external SPI NOR flash CS# (active low) */
 __sfr  __at(0xA8) IE;
 __sbit __at(0xA9) ET0;      /* Timer0 interrupt enable */
+__sbit __at(0xAB) ET1;      /* Timer1 interrupt enable */
+/* Timer1: 32 bits, counts CPU clocks up and interrupts at the overflow */
+__sfr  __at(0xBC) T1_CNT0;
+__sfr  __at(0xBD) T1_CNT1;
+__sfr  __at(0xBE) T1_CNT2;
+__sfr  __at(0xBF) T1_CNT3;
 __sbit __at(0xAF) EA;       /* Global Interrupt Enable */
 __sfr  __at(0xB0) P3;
 __sbit __at(0xB0) P3_0;
@@ -173,6 +181,7 @@ __xdata __at(0xF6BF) volatile uint8_t REG_CHROMA_PROC;
 #define REG_VID_PKT_HALF_L      (PKT_REG_BASE + 0x26u)
 #define REG_VID_PKT_TRB_L       (PKT_REG_BASE + 0x28u)
 #define REG_VID_PKT_MODE        (PKT_REG_BASE + 0x2Au)
+#define REG_VID_PKT_AGE        0xF138u /* time since the packetizer started on the half it fills, in clocks of half the USB bus clock */
 #define REG_USB_FRAME           0xF1ACu  /* steps when a USB frame ends (MS2130, MS2131) */
 
 #define AUD_PKT_STOP            0x00u

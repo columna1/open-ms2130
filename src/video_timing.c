@@ -3,6 +3,7 @@
  * Output timing for an input and a UVC mode, input fit (SDRAM bandwidth) and scaler
  */
 #include "video.h"
+#include "handover.h"
 #include "video_int.h"
 #include "hw.h"
 #include "ms2130_regs.h"
@@ -735,6 +736,7 @@ void video_update_framerate(void) {
         cur_f006 = match_f006;
         cur_htot = match_htot;
         cur_vtot = match_vtot;
+        handover_rate(video_is_fast_fill());                 /* a 60 Hz input that goes on with 50 or 30, or comes back */
         if (f006_changed) {
             video_apply_pixel_clock(cur_f006);
         }

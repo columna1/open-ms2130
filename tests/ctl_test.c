@@ -577,8 +577,8 @@ static void test_fast_usb(void) {
     sim_proto = 17;
 }
 
-/* The USB bus clock in status and json: 250 MHz, or 336 while a stream needs it (status page 9, d4). Before protocol
- * 23 it was 320 with fast-usb and 309 for 2560x1440 at 60 fps; firmware without fast-usb has no such line */
+/* The USB bus clock in status and json: 250 MHz, 320 while a stream runs with fast-usb, or 309 for 2560x1440 at
+ * 60 fps (status page 9, d4). With protocol 23 it was 336 for both; firmware without fast-usb has no such line */
 static void test_usb_bus_status(void) {
     int code;
     sim_n = 1;
@@ -596,11 +596,17 @@ static void test_usb_bus_status(void) {
     CHECK(output("status", "USB bus    : 309 MHz", &code) == 1 && code == 0);
     CHECK(output("json", "\"usb_bus_mhz\":309,", &code) == 1 && code == 0);
     sim_proto = 23;
-    CHECK(output("status", "USB bus    : ? MHz", &code) == 1 && code == 0);     /* 2 is gone */
+    CHECK(output("status", "USB bus    : ? MHz", &code) == 1 && code == 0);     /* 23 had no 2 */
     CHECK(output("json", "\"usb_bus_mhz\":null,", &code) == 1 && code == 0);
     sim_usb_fast = 1;
     CHECK(output("status", "USB bus    : 336 MHz", &code) == 1 && code == 0);
     CHECK(output("json", "\"usb_bus_mhz\":336,", &code) == 1 && code == 0);
+    sim_proto = 24;
+    CHECK(output("status", "USB bus    : 320 MHz", &code) == 1 && code == 0);
+    CHECK(output("json", "\"usb_bus_mhz\":320,", &code) == 1 && code == 0);
+    sim_usb_fast = 2;
+    CHECK(output("status", "USB bus    : 309 MHz", &code) == 1 && code == 0);
+    CHECK(output("json", "\"usb_bus_mhz\":309,", &code) == 1 && code == 0);
     sim_usb_fast = 0;
     CHECK(output("status", "USB bus    : 250 MHz", &code) == 1 && code == 0);
     sim_usb_fast = 3;                                       /* a level this tool doesn't know */

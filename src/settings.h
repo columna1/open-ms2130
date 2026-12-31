@@ -27,7 +27,7 @@
 #define SETTING_HDR           6u      /* MS2131: 1 = pass the monitor's HDR support on to the source */
 #define SETTING_OUT_LEVEL     7u      /* MS2131 output jack level, 0..0x7F (codec.h); not a boolean */
 #define SETTING_FAST_SDRAM    8u      /* 1 = SDRAM at 282 MHz if the chip passes the boot test, 0 = never above 210 (default) */
-#define SETTING_FAST_USB      9u      /* 1 = USB bus clock at 336 MHz for 2560x1440 with low latency, 0 = 250 (default) */
+#define SETTING_FAST_USB      9u      /* 1 = USB bus clock at 320 MHz for 2560x1440 with low latency, 0 = 250 (default) */
 #define SETTING_LINE_IN       10u     /* MS2131S: 1 = line-in jack mixed into the USB audio, 0 = not (default) */
 #define SETTINGS_NUM_FIELDS   12u
 

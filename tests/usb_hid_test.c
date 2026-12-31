@@ -316,7 +316,7 @@ static void test_reload(void) {
     CHECK(!reload_armed && !hid_reload_now);
     /* "not in this build" is a number hosts know, and nothing here answers it */
     CHECK(RELOAD_ERR_BOARD == 1u);
-    CHECK(HID_STATUS_PROTO_VER == 23u);
+    CHECK(HID_STATUS_PROTO_VER == 24u);
 }
 
 /* "restart" is a write of the host to 0xFFFF. The 8051 must not run from its PLL then (MS2130), and no other write
@@ -440,13 +440,13 @@ static void test_status_layout(void) {
 }
 
 /* Status page 9: d3 = the SDRAM clock as video_get_sdram_clock() has it (since protocol 21 also 4 = 273 MHz), d4 = the
- * USB bus clock now: the stream's (0 = 250 MHz, 1 = 336) while the pipeline runs, and the normal one when it is powered
- * down, which resets it */
+ * USB bus clock now: the stream's (0 = 250 MHz, 1 = 320, 2 = 309; 23 had 336 for both) while the pipeline runs, and the
+ * normal one when it is powered down, which resets it */
 static void test_status_clocks(void) {
     const uint8_t *d = &hid_resp_buf[2];
     uint8_t level;
-    CHECK(HID_STATUS_PROTO_VER >= 23u);
-    for (level = 0u; level < 2u; level++) {
+    CHECK(HID_STATUS_PROTO_VER >= 24u);
+    for (level = 0u; level < 3u; level++) {
         usb_level = level;
         vid_dbg_pwr_gated = 0u;
         sdram_clock = (uint8_t)(0xC0u | (4u - level));

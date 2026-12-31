@@ -2,6 +2,7 @@
 /* Host test for the video endpoint's event enables, the start of the audio transfer, the end of a control transfer and
  * the USB bus clock in src/dwc3.c: a simulated core that notes every endpoint command with its parameters, in order */
 #define TEST_REG_ARRAY
+#define TEST_SFRS
 #include "test_common.h"
 
 #define DWC3_TEST
@@ -47,6 +48,11 @@ void delay_10us(uint8_t n) {                   /* dwc3_bus_clock() waits after e
 }
 void pll_start(uint16_t base, uint8_t bit, uint8_t gate, const uint8_t *cfg) { (void)base; (void)bit; (void)gate; (void)cfg; }
 uint8_t settings_get(uint8_t field) { (void)field; return 0xFF; }
+static uint8_t fast_fill, handovers, handover_rsc;     /* 2560x1440 at 60 fps?; is the early handover on? */
+uint8_t video_is_fast_fill(void) { return fast_fill; }
+void handover_start(uint8_t rsc, uint8_t fast) { handovers = 1u + fast; handover_rsc = rsc; }
+void handover_stop(void) { handovers = 0; }
+void handover_isr(void) {}
 
 #include "../src/dwc3.c"
 
@@ -131,12 +137,14 @@ static void test_leave(void) {
 }
 
 /* PLL1: 24 MHz / 3 x N / 3 with N = 2 x 0xD113 + 2 (0xD112 = 1), so MHz = 16 x (0xD113 + 1) / 3:
- * 0x2E = 250.7 MHz, 0x3E = 336.0 MHz. Moved one step (5.3 MHz) at a time, with a wait after each */
+ * 0x2E = 250.7 MHz, 0x3B = 320.0 MHz, 0x39 = 309.3 MHz (2560x1440 at 60 fps). Moved one step (5.3 MHz) at a
+ * time, with a wait after each, between any two of the three levels */
 #define N_250 0x2Eu
-#define N_336 0x3Eu
+#define N_320 0x3Bu
+#define N_309 0x39u
 static void test_bus_clock(void) {
-    static const uint8_t n[2] = { N_250, N_336 };
-    static const uint8_t walk[] = { 0, 1, 1, 0, 0, 1, 0 };
+    static const uint8_t n[3] = { N_250, N_320, N_309 };
+    static const uint8_t walk[] = { 0, 1, 1, 0, 2, 2, 1, 2, 0 };
     unsigned i, steps = 0;
     uint8_t at = N_250;
     xreg[0xD113] = clock_was = N_250;                       /* as pll_start() leaves it */
@@ -148,9 +156,9 @@ static void test_bus_clock(void) {
         at = to;
         CHECK(xreg[0xD113] == to && clock_steps == steps && !clock_jumps);
     }
-    CHECK(steps == 4u * 16u);
+    CHECK(steps == 13u + 13u + 11u + 2u + 2u + 11u);
     /* the numbers themselves: 16 x (n + 1) / 3 MHz */
-    CHECK(16u * (N_250 + 1u) / 3u == 250u && 16u * (N_336 + 1u) / 3u == 336u);
+    CHECK(16u * (N_250 + 1u) / 3u == 250u && 16u * (N_320 + 1u) / 3u == 320u && 16u * (N_309 + 1u) / 3u == 309u);
 }
 
 /* The audio transfer starts at a 1 ms boundary after the event's microframe. The event may have waited: then the
@@ -199,7 +207,34 @@ static void test_ep0_end(void) {
     ends_ep0(1);
 }
 
+/* The early handover runs only where the packetizer is fast enough, with the resource index of the transfer, and ends before it */
+static void test_handover(void) {
+    dwc3_ep_bulk_in_cfg(1024u, 15u);
+    fast_fill = 0; handovers = 0;
+    dwc3_ep_bulk_in_kick_hw_ring();
+    CHECK(handovers == 1);                     /* known to it, but not on */
+    dwc3_ep_bulk_in_stop();
+    CHECK(!handovers);
+    dwc3_ep_bulk_in_on_cmd_complete();
+    fast_fill = 1;
+    dwc3_ep_bulk_in_kick_hw_ring();
+    CHECK(handovers == 2 && handover_rsc == 5u);
+    dwc3_ep_bulk_in_stop();
+    CHECK(!handovers);
+    dwc3_ep_bulk_in_on_cmd_complete();
+    /* its interrupt is off during a command and back on after it */
+    ET1 = 1;
+    dwc3_ep_cmd0(0u, DWC3_DEPCMD_SETSTALL);
+    CHECK(ET1);
+    ET1 = 0;
+    dwc3_ep_cmd0(0u, DWC3_DEPCMD_SETSTALL);
+    CHECK(!ET1);
+    fast_fill = 0;
+}
+
 int main(void) {
+    test_handover();
+    n_cmds = 0;
     test_ep0_end();
     test_video_endpoint_events();
     test_leave();

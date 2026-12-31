@@ -80,8 +80,9 @@ __bit hid_reload_now;
  * 20: fast USB bus clock (HID_CFG_FAST_USB; page 9 d4), HID_CFG_LOW_LATENCY = 2 (page 4 d3 b1)
  * 21: 2560x1440 at 60 fps: 273 MHz SDRAM clock (page 9 d3 b2..0 = 4), 309 MHz USB bus clock (d4 = 2)
  * 22: HID_CFG_PILLARBOX = 2 native (MS2130/MS2131), page 18 (where the picture is in the UVC frame)
- * 23: the fast USB bus clock is 336 MHz, for 2560x1440 at 60 fps too (page 9 d4 = 1, no 2 any more) */
-#define HID_STATUS_PROTO_VER    23u
+ * 23: the fast USB bus clock was 336 MHz, for 2560x1440 at 60 fps too (page 9 d4 = 1, no 2)
+ * 24: page 9 d4 as in 20 to 22 again: 1 = 320 MHz, 2 = 309 */
+#define HID_STATUS_PROTO_VER    24u
 #define HID_STATUS_NUM_PAGES    19u
 #define HID_BUILD_RELOAD        0x04u  /* page 4 d4 b2 */
 
@@ -107,7 +108,7 @@ __bit hid_reload_now;
 #define HID_CFG_BLANK           0x0Bu  /* live only: bits 2:0 = 0 off, 1..5 black/white/red/green/blue; bit 4 = HDMI OUT,
                                         * bit 5 = USB capture (neither = both); bit 6 = their audio too. Read back:
                                         * what is blanked now, and bit 7 = this chip has an HDMI OUT */
-#define HID_CFG_FAST_USB        0x0Cu  /* 1 = 336 MHz USB bus clock for 2560x1440 YUY2 with low latency, 0 = 250; from the next stream start */
+#define HID_CFG_FAST_USB        0x0Cu  /* 1 = 320 MHz USB bus clock for 2560x1440 YUY2 with low latency, 0 = 250; from the next stream start */
 #define HID_CFG_LINE_IN         0x0Du  /* MS2131S with a codec: 1 = line-in jack mixed into the USB audio */
 #define HID_CFG_SAVED           0x80u
 #define HID_CFG_RESET_SAVED     0xFEu  /* set: clear every saved default; value = settings store state */

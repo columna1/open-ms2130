@@ -5,6 +5,8 @@
 #include "audio.h"
 #include "ms2130_regs.h"
 #include "settings.h"
+#include "handover.h"
+#include "video.h"
 #ifdef BOARD_MS2130S
 #include "restart.h"
 #endif
@@ -169,6 +171,16 @@ static __xdata uint16_t cmd_polls;
 
 /* Send a command to an endpoint. No command here uses its parameter 2 */
 void dwc3_ep_cmd(uint8_t ep, uint32_t cmd, uint32_t p0, uint32_t p1) {
+#ifndef BOARD_MS2130S
+    /* One at a time: handover_isr() sends some too */
+    static __bit handover;
+    handover = ET1;
+    ET1 = 0;
+    if (handover) {
+        for (cmd_polls = 100u; cmd_polls; cmd_polls--)
+            if ((dwc3_reg_read(DWC3_DEPCMD(DWC3_EP_BULK_IN_PHYS)) & DWC3_DEPCMD_CMDACT) == 0uL) break;
+    }
+#endif
     dwc3_reg_write(DWC3_DEPCMDPAR2(ep), 0uL);
     dwc3_reg_write(DWC3_DEPCMDPAR1(ep), p1);
     dwc3_reg_write(DWC3_DEPCMDPAR0(ep), p0);
@@ -179,6 +191,9 @@ void dwc3_ep_cmd(uint8_t ep, uint32_t cmd, uint32_t p0, uint32_t p1) {
          * was observed never to clear, blocking the main loop (USB/EP0/HID) for
          * ~1 s per stop. Callers must not issue another command to this EP until
          * EPCMDCMPLT (or the audio watchdog's ending timeout). */
+#ifndef BOARD_MS2130S
+        ET1 = handover;
+#endif
         return;
     }
 #ifdef BOARD_MS2130S
@@ -201,6 +216,11 @@ void dwc3_ep_cmd(uint8_t ep, uint32_t cmd, uint32_t p0, uint32_t p1) {
         dwc3_dbg_max_ep = ep;
         dwc3_dbg_max_cmd = (uint8_t)(cmd & 0xFFu);
     }
+#ifndef BOARD_MS2130S
+    /* After a slow command handover_isr() can't know any more where the frame is: off until the next stream start or
+     * output timing */
+    ET1 = (cmd_polls > 255u) ? 0 : handover;
+#endif
 }
 
 static __xdata uint32_t cfg_p0;
@@ -404,6 +424,7 @@ void dwc3_ep_bulk_in_on_xfer_complete(void) {
 }
 
 void dwc3_ep_bulk_in_stop(void) {
+    handover_stop();
     ep_stop(&bulk, DWC3_EP_BULK_IN_PHYS);
 }
 
@@ -447,6 +468,9 @@ void dwc3_ep_bulk_in_kick_hw_ring(void) {
     /* At BUF0, which the packetizer fills first too */
     ep_start(&bulk, DWC3_EP_BULK_IN_PHYS, 0u, DWC3_DMA_BULK_TRB);
     bulk.active = 1u;
+#ifndef BOARD_MS2130S
+    handover_start(bulk.rsc, video_is_fast_fill());
+#endif
 }
 
 void dwc3_ep_isoch_in_prepare_hw_ring(void) {
@@ -611,16 +635,13 @@ static void ms2130s_usb_clock_init(void) {
  * PLL1: the clock of the USB core's bus and SRAM and of the 0xF120 packetizer (not of the USB link: that has
  * its own). Fout = 24 MHz / 3 x N / 3 with N - 1 = 0xD113 << 1 | 0xD112: stock N = 94 = 250.7 MHz.
  * The packetizer moves 1.527 B per clock, so this is what limits a video stream: 383 MB/s at 250.7 MHz, 429 at
- * 283, 452 at 309, and from 320 MHz on the 458 MB/s that the USB link takes. One PC (AMD B550, Windows 11) needs more
- * for 2560x1440 at 60 fps: with USB audio as well a frame took 16.9 ms at 320 and 325 MHz, more than the 16.68 it
- * has, and 16.6 from 331 on. So 336, one step above. No fix for every AMD host: a B650E board on Linux takes ~17.4 ms
- * with USB audio, at 309 to 336 MHz.
+ * 283, 452 at 309, and from 320 MHz on the 458 MB/s that the USB link takes.
  */
 #define PLL1_N_LOW   0x01u               /* 0xD112 */
 #define PLL1_N_250   0x2Eu               /* 0xD113 */
 static const __code uint8_t pll1_cfg[8] = { 0x02, PLL1_N_LOW, PLL1_N_250, 0xF2, 0x02, 0x00, 0x10, 0x04 };
-/* 0xD113 of the clocks (usb_level): MHz = 16 x (n + 1) / 3 */
-__xdata uint8_t usb_dbg_pll1_n[2] = { PLL1_N_250, 0x3Eu };
+/* 0xD113 of the clocks (usb_level): MHz = 16 x (n + 1) / 3. 309 MHz: 2560x1440 at 60 fps (video_is_60) */
+__xdata uint8_t usb_dbg_pll1_n[3] = { PLL1_N_250, 0x3Bu, 0x39u };
 
 /* The bus clock. Works with USB up and transfers running: the PLL stays locked
  * and is moved in steps of 5.3 MHz, so it doesn't overshoot */

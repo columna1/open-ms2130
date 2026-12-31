@@ -84,7 +84,7 @@ static void fastest(void) {
     sdram_dbg_cal[SDRAM_273].win = 0xFF;                    /* not tested yet */
 }
 
-/* fast-usb: the 336 MHz bus clock, only for 2560x1440 YUY2 with low latency (447 MB/s need SuperSpeed, and
+/* fast-usb: the 320 MHz bus clock, only for 2560x1440 YUY2 with low latency (447 MB/s need SuperSpeed, and
  * MJPEG never comes near what 250 MHz carries) */
 static void test_fast_usb_streams(void) {
     fastest(); video_want_fast(2560);                   CHECK(usb_level == 1u);
@@ -125,20 +125,21 @@ static void test_wide_input_sdram(void) {
 /* The clock of the payload headers follows the USB clock the mode would get, and asking changes nothing */
 static void test_header_clock(void) {
     fastest(); match_in.w = 1234; cur_ival = 5; cur_is_mjpeg = 1; sd_level = SDRAM_210; usb_level = 0;
-    CHECK(video_header_clock(2560, IVAL(30), 0) == 168000000u);              /* fast-usb */
+    CHECK(video_header_clock(2560, IVAL(30), 0) == 160000000u);              /* fast-usb */
     CHECK(video_header_clock(2560, IVAL(30), 1) == 125333333u);
     CHECK(video_header_clock(1920, IVAL(60), 0) == 125333333u);
     usb_turbo = 0;
-    CHECK(video_header_clock(2560, IVAL(60), 0) == 168000000u);
+    CHECK(video_header_clock(2560, IVAL(60), 0) == 154666667u);
     CHECK(video_header_clock(2560, IVAL(30), 0) == 125333333u);
     CHECK(match_in.w == 1234 && cur_ival == 5 && cur_is_mjpeg == 1 && sd_level == SDRAM_210 && usb_level == 0);
     /* The host was too slow for 60 fps: the running stream stays at 30, but the next one tries 60 again */
     usb_turbo = 0; big_60_off = 1;
-    CHECK(video_header_clock(2560, IVAL(60), 0) == 168000000u && big_60_off == 1);
+    CHECK(video_header_clock(2560, IVAL(60), 0) == 154666667u && big_60_off == 1);
     video_allow_60(); match_in.w = 2560; cur_ival = IVAL(60); cur_is_mjpeg = 0; video_want_fast(2560);
-    CHECK(usb_level == 1u);
+    CHECK(usb_level == 2u);
     /* half of the bus clock: 24 MHz / 3 x N / 3 with N = 2 x 0xD113 + 2 */
-    CHECK(8000000u * (2u * 0x2E + 2u) / 3u / 2u == 125333333u && 8000000u * (2u * 0x3E + 2u) / 3u / 2u == 168000000u);
+    CHECK(8000000u * (2u * 0x2E + 2u) / 3u / 2u == 125333333u && 8000000u * (2u * 0x3B + 2u) / 3u / 2u == 160000000u
+          && 8000000u * (2u * 0x39 + 2u) / 3u / 2u + 1u == 154666667u);
 }
 
 /* --- video_is_60(): 2560x1440 at the input's rate --- */
@@ -181,17 +182,17 @@ static void test_is_60(void) {
     CHECK(RAW(248.0) == 42325u);
 }
 
-/* Its clocks: the SDRAM at 273 MHz unless the chip failed the test for it, and the USB bus at 336 MHz for inputs
+/* Its clocks: the SDRAM at 273 MHz unless the chip failed the test for it, and the USB bus at 309 MHz for inputs
  * above 52 Hz. Whatever the latency setting is; with low latency the settings' clocks come on top */
 static void test_60_streams(void) {
-    sixty(); video_want_fast(2560);                         CHECK(sd_level == SDRAM_273 && usb_level == 1u);
-    sixty(); frc_low_latency = 1; video_want_fast(2560);    CHECK(sd_level == SDRAM_273 && usb_level == 1u);
+    sixty(); video_want_fast(2560);                         CHECK(sd_level == SDRAM_273 && usb_level == 2u);
+    sixty(); frc_low_latency = 1; video_want_fast(2560);    CHECK(sd_level == SDRAM_273 && usb_level == 2u);
     /* a 50 Hz input: 2560x1440 YUY2 at 50 fps fits the normal bus clock */
     sixty(); in_ticks = TICKS(50); video_want_fast(2560);   CHECK(sd_level == SDRAM_273 && usb_level == 0u);
-    sixty(); in_ticks = 0x06FFFFuL; video_want_fast(2560);  CHECK(usb_level == 1u);     /* 52.3 Hz */
+    sixty(); in_ticks = 0x06FFFFuL; video_want_fast(2560);  CHECK(usb_level == 2u);     /* 52.3 Hz */
     sixty(); in_ticks = 0x070000uL; video_want_fast(2560);  CHECK(usb_level == 0u);
     /* the chip: untested (0xFF) and 7 taps or more are fit, fewer aren't, and then neither clock is raised */
-    sixty(); sdram_dbg_cal[SDRAM_273].win = 7;  video_want_fast(2560); CHECK(sd_level == SDRAM_273 && usb_level == 1u);
+    sixty(); sdram_dbg_cal[SDRAM_273].win = 7;  video_want_fast(2560); CHECK(sd_level == SDRAM_273 && usb_level == 2u);
     sixty(); sdram_dbg_cal[SDRAM_273].win = 6;  video_want_fast(2560); CHECK(sd_level == SDRAM_210 && usb_level == 0u);
     sixty(); sdram_dbg_cal[SDRAM_273].win = 0;  video_want_fast(2560); CHECK(sd_level == SDRAM_210 && usb_level == 0u);
     /* not such a stream: as before */
@@ -201,18 +202,18 @@ static void test_60_streams(void) {
     /* the debug switch for the SDRAM clock: 1 = never fast, 2 = 210 MHz for every width */
     sixty(); vid_dbg_pll2_mode = 1; video_want_fast(2560);  CHECK(sd_level == SDRAM_180 && usb_level == 0u);
     sixty(); vid_dbg_pll2_mode = 2; video_want_fast(1920);  CHECK(sd_level == SDRAM_210 && usb_level == 0u);
-    /* low latency with fast-usb, fast-sdram or extreme: 282 MHz replaces 273 */
+    /* low latency with fast-usb, fast-sdram or extreme: 320 and 282 MHz replace 309 and 273 */
     sixty(); frc_low_latency = 1; usb_turbo = 1; video_want_fast(2560);   CHECK(sd_level == SDRAM_273 && usb_level == 1u);
-    sixty(); frc_low_latency = 1; sdram_turbo = 1; video_want_fast(2560); CHECK(sd_level == SDRAM_282 && usb_level == 1u);
+    sixty(); frc_low_latency = 1; sdram_turbo = 1; video_want_fast(2560); CHECK(sd_level == SDRAM_282 && usb_level == 2u);
     sixty(); frc_low_latency = 1; lat_extreme = 1; video_want_fast(2560); CHECK(sd_level == SDRAM_282 && usb_level == 1u);
-    sixty(); usb_turbo = 1; sdram_turbo = 1; video_want_fast(2560);       CHECK(sd_level == SDRAM_273 && usb_level == 1u);
+    sixty(); usb_turbo = 1; sdram_turbo = 1; video_want_fast(2560);       CHECK(sd_level == SDRAM_273 && usb_level == 2u);
     vid_dbg_pll2_mode = 0;
 }
 
 /* --- video_power_down(): what a stream leaves behind --- */
 
 /* The bus clock belongs to the stream: without one (idle, the NO SIGNAL screen, before a restart) it is the
- * normal one again, so a chip that can't take 336 MHz works after the stream is closed */
+ * normal one again, so a chip that can't take 320 or 309 MHz works after the stream is closed */
 static void test_power_down_gives_bus_clock_back(void) {
     vid_dbg_pwr_gated = 0; vid_dbg_pwr_save = 1;
     bus_fast = 2;

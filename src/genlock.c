@@ -4,6 +4,7 @@
  * 30 fps games (par_*), the two-speed read (rd_*) and the switch of the latency setting
  */
 #include "video.h"
+#include "handover.h"
 #include "video_int.h"
 #include "hw.h"
 #include "ms2130_regs.h"
@@ -833,8 +834,8 @@ static uint32_t gl_out_lines(uint16_t n) {
 
 /* Most lines the next frame can lose. From cur_vtot every time: the latency setting changes it in a
  * running stream, and a vtot below the picture freezes the output (see above). So some lines stay after the picture. At
- * 2560x1440 with 60 fps only 2: the B550 PC (PLL1 in dwc3.c) with USB audio leaves 0.03 ms per frame with 4, and
- * 0.05 with 2. 1 gave 0.01 more, fewer lines nothing */
+ * 2560x1440 with 60 fps only 2: an AMD B550 PC with USB audio (336 MHz, no early handover) left 0.03 ms
+ * per frame with 4, and 0.05 with 2. 1 gave 0.01 more, fewer lines nothing */
 static int16_t gl_room(void) {
     return (int16_t)(cur_vtot - cur_out_h - vid_top - (GL_FAST ? 2u : 4u));
 }
@@ -984,6 +985,9 @@ __xdata uint8_t  gl_dbg_slips;       /* frames given up, - 1 per 16 frames (~4 a
  * are seen after 0.4..0.6 ms, and ignoring those let the output fall behind. Early by that much is no harm */
 #define GL_LATE_60   6u
 uint8_t video_is_full_rate(void) { return GL_FAST; }
+/* handover.c: do the pixels come fast enough for a half to be full before USB has sent it? A half has 6 lines of 2560, and
+ * USB takes 67 us for it. True at 60 fps (11.2 us a line), not at 50 (13.5) */
+uint8_t video_is_fast_fill(void) { return (usb_level && GL_FAST && cur_f006 == 1u && cur_htot <= 2720u) ? 1u : 0u; }
 #define GL_EARLY     150                     /* 0.3 ms before the target, which is 0.5 behind the input frame */
 
 /*
@@ -1129,6 +1133,7 @@ void video_leave_60(void) {
     }
     if (gl_now - gl_t_out > MS(40u)) gl_leave_60 = 2u;       /* the host stopped reading: the time below would wrap */
     if (XREG(REG_USB_FRAME) == rd_frm) return;
+    handover_stop();                         /* the read gets slower than USB */
     t_out = gl_t_out;
     line = gl_line4;
     if (rd_htot < RD_HTOT_SAFE) rd_htot = RD_HTOT_SAFE;

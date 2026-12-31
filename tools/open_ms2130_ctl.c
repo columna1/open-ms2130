@@ -63,7 +63,7 @@
 #define CFG_HPD_ON_STREAM 0x04 /* protocol >= 10: 1 = HPD high only while a UVC/UAC stream is open */
 #define CFG_FIT 0x05           /* protocol >= 11: 1 = fit over-budget inputs, 0 = OUT OF RANGE */
 #define CFG_FAST_SDRAM 0x09    /* protocol >= 16: 1 = 282 MHz SDRAM clock at 2560x1440 (low latency) */
-#define CFG_FAST_USB 0x0C      /* protocol >= 20: 1 = 336 MHz USB bus clock at 2560x1440 YUY2 (low latency) */
+#define CFG_FAST_USB 0x0C      /* protocol >= 20: 1 = 320 MHz USB bus clock at 2560x1440 YUY2 (low latency) */
 #define CFG_FIRST_COPY 0x06    /* protocol >= 15: 1 = first-copy search (low latency) */
 #define CFG_HDR 0x07           /* MS2131, MS2131S: 1 = pass the monitor's HDR support on to the source */
 #define CFG_OUT_LEVEL 0x08     /* MS2131, MS2131S with a codec: output jack level, 0x7F = +6 dB, 1 dB steps */
@@ -80,8 +80,8 @@
 #define SAVED_UNSET 0xFF
 
 static const char *const sdram_mhz[8] = { "180", "210", "282", "?", "273", "?", "?", "?" };   /* ?: PLL2 not locked */
-static const char *const usb_mhz[2][4] = { { "250", "320", "309", "?" }, { "250", "336", "?", "?" } };   /* [1]: protocol >= 23 */
-#define USB_MHZ(s) usb_mhz[(s)->proto >= 23][(s)->usb_fast & 3u]
+static const char *const usb_mhz[2][4] = { { "250", "320", "309", "?" }, { "250", "336", "?", "?" } };   /* [1]: protocol 23 */
+#define USB_MHZ(s) usb_mhz[(s)->proto == 23][(s)->usb_fast & 3u]
 
 /* status_t.flags */
 #define ST_LOCKED     0x01
@@ -129,7 +129,7 @@ typedef struct {
     /* protocol >= 2 */
     uint32_t jpeg_last, jpeg_avg, jpeg_peak;
     uint8_t sdram_clock;      /* protocol >= 16: b2..0 = 180/210/282 MHz/unknown/273 (>= 21), b6 = tested for 282 at boot, b7 = passed */
-    uint8_t usb_fast;         /* protocol >= 20: USB bus clock now: 0 = 250 MHz, 1 = 336 (before 23: 320), 2 = 309 (21, 22) */
+    uint8_t usb_fast;         /* protocol >= 20: USB bus clock now: 0 = 250 MHz, 1 = 320 (23: 336), 2 = 309 (>= 21, not 23) */
     uint8_t pclk_div, hw_live;
     uint16_t htot, vtot;
     /* protocol >= 4 */
@@ -847,8 +847,8 @@ static int saved_default(uint8_t key, int save, uint8_t v, uint8_t *sv) {
 #define FIT_OFF_DESC "off (over-budget inputs show OUT OF RANGE)"
 #define FS_ON_DESC "on (282 MHz SDRAM clock at 2560x1440 with latency low, if the chip passed the boot test)"
 #define FS_OFF_DESC "off (up to 210 MHz unless latency is extreme; 273 for 2560x1440 at 60 fps)"
-#define FU_ON_DESC "on (336 MHz USB bus clock at 2560x1440 YUY2 with latency low)"
-#define FU_OFF_DESC "off (250 MHz unless latency is extreme; 336 for 2560x1440 at 60 fps)"
+#define FU_ON_DESC "on (320 MHz USB bus clock at 2560x1440 YUY2 with latency low)"
+#define FU_OFF_DESC "off (250 MHz unless latency is extreme; 309 for 2560x1440 at 60 fps)"
 #define FC_ON_DESC "on (finds the first copy of 30 fps games in 30 fps YUY2 with latency low)"
 #define FC_OFF_DESC "off (no search unless latency is extreme)"
 #define HPD_ON_DESC "on-stream (HPD only while a UVC/UAC stream is open, lowest idle power)"
@@ -2008,7 +2008,7 @@ static void usage(const char *p) {
         "                uses 282 MHz if that passes (see 'status'). extreme overrides off\n"
         "  fast-usb [on|off] [--save]\n"
         "                At 2560x1440 YUY2 with latency low on USB 3.0: run the bus of the USB core at\n"
-        "                336 MHz instead of 250 while the stream runs, for ~3 ms less latency together\n"
+        "                320 MHz instead of 250 while the stream runs, for ~3 ms less latency together\n"
         "                with fast-sdram on. An overclock, so off by default; works from the next stream\n"
         "                start. extreme overrides off. If USB fails, close the capture app, replug and\n"
         "                run latency low --save, fast-usb off --save and fast-sdram off --save\n"

@@ -67,20 +67,21 @@ void    video_blank(uint8_t on);        /* 1 = black instead of the picture unti
 
 /* 1 = single-buffer low-latency (can tear), 0 = double-buffer tear-free (default) */
 uint8_t video_get_low_latency(void);
-/* The latency setting: VID_LAT_*. Extreme = low, and the first-copy search, the 282 MHz SDRAM clock and the 336 MHz
+/* The latency setting: VID_LAT_*. Extreme = low, and the first-copy search, the 282 MHz SDRAM clock and the 320 MHz
  * USB bus clock are on whatever their own settings say. The clocks change at the next stream start */
 #define VID_LAT_TEARFREE 0u
 #define VID_LAT_LOW      1u
 #define VID_LAT_EXTREME  2u
 void    video_set_latency(uint8_t mode);
 uint8_t video_is_full_rate(void);       /* 2560x1440 at 50 or 60 fps, which needs nearly all of USB 3.0 (not on the S boards) */
+uint8_t video_is_fast_fill(void);       /* ... at 60 fps: the packetizer is faster than USB (handover.c) */
 uint8_t video_get_latency(void);
 /* First-copy search with the low-latency setting, for YUY2 at half the input rate (default on) */
 void    video_set_first_copy(uint8_t enabled);
 /* 282 MHz SDRAM clock for 2560x1440 with low latency, if the chip passed the boot test (HID_CFG_FAST_SDRAM).
  * Off by default; the test only runs with SETTING_FAST_SDRAM saved as 1 */
 void video_set_fast_sdram(uint8_t enabled);
-/* 336 MHz USB bus clock for 2560x1440 YUY2 with low latency (HID_CFG_FAST_USB), from the next stream start. Off by
+/* 320 MHz USB bus clock for 2560x1440 YUY2 with low latency (HID_CFG_FAST_USB), from the next stream start. Off by
  * default. Only while such a stream runs: the stick always boots at the normal clock, so a chip that can't take it
  * works again after a replug */
 void video_set_fast_usb(uint8_t enabled);
@@ -131,7 +132,7 @@ uint16_t video_get_mem_w(void);
  */
 extern __xdata uint8_t  cur_f006, vid_dbg_fit, vid_dbg_pwr_gated, par_dbg_on, sdram_turbo, usb_turbo, lat_extreme;
 extern __xdata uint16_t cur_htot, cur_vtot, vid_dbg_mem_w, vid_dbg_load;
-extern __xdata uint8_t  usb_level;                  /* USB bus clock of the stream: 0 = 250, 1 = 336 MHz */
+extern __xdata uint8_t  usb_level;                  /* USB bus clock of the stream: 0 = 250, 1 = 320, 2 = 309 MHz */
 extern __xdata uint8_t  big_60_off;                 /* 1 = the USB host can't take 2560x1440 at 60 fps: 30 until it opens the next stream */
 #define video_allow_60()       (big_60_off = 0u)    /* that stream starts */
 #define video_get_pclk_div()   (cur_f006)           /* live 0xF006 (pixel clock = 480 MHz / (div + 1)) */

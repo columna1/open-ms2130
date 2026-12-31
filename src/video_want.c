@@ -11,7 +11,8 @@
  * 2560x1440 at the input's rate (50 and 60 fps, YUY2). Written and read at the same speed, a frame is whole in any
  * phase from the start of its write to one input period later, so one buffer is enough and the timing and
  * genlock are those of the outputs up to 1080p. It takes a 240 MHz read next to the write, so the SDRAM at 273 MHz
- * (see pll2_n), and 442 MB/s from USB, more than the normal bus clock can move: 336 MHz (see usb_dbg_pll1_n).
+ * (see pll2_n), and 442 MB/s from USB, more than the normal bus clock can move: 309 MHz (with USB audio
+ * as well, 304 just keeps up and 299 doesn't).
  * The read may take 16.68 ms and needs 16.4 of it, so the blanking is as short as it gets (vid_top): what is left
  * makes up for what the host was late.
  */
@@ -35,7 +36,7 @@ void video_want_fast(uint16_t out_w) {
     if (out_w <= 1920u) return;
     if (video_is_60() && sdram_dbg_cal[SDRAM_273].win >= SDRAM_WIN_MIN) {   /* passed, or not tested yet */
         sd_level = SDRAM_273;
-        if ((uint8_t)(hdmirx_get_frame_ticks() >> 16) < 7u) usb_level = 1u;  /* inputs up to 52 Hz fit the normal clock */
+        if ((uint8_t)(hdmirx_get_frame_ticks() >> 16) < 7u) usb_level = 2u;  /* inputs up to 52 Hz fit the normal clock */
     }
     if (!frc_low_latency) return;
     if ((usb_turbo || lat_extreme) && !cur_is_mjpeg && usb_hid_is_superspeed()) usb_level = 1u;

@@ -56,6 +56,11 @@ static uint16_t usb_uframe;
 uint32_t dwc3_reg_read(uint16_t addr) { CHECK(addr == 0xC70Cu); return (uint32_t)usb_uframe << 3; }
 
 static void par_sample(void);                  /* the firmware's is assembly */
+uint8_t usb_level;
+static unsigned handover_stops;
+void handover_stop(void) { handover_stops++; }
+void handover_start(uint8_t rsc, uint8_t fast) { (void)rsc; (void)fast; }
+void handover_isr(void) {}
 #include "../src/genlock.c"
 static uint16_t sampled_at;
 static unsigned samples;
@@ -1454,7 +1459,20 @@ static void test_latency_in_stream(void) {
     par_dbg_on = 1; frc_low_latency = 1;
 }
 
+/* The early handover of the video halves (handover.c): only where a half is full before USB has sent the other one */
+static void test_fast_fill(void) {
+    match_in.low = MATCH_60; usb_level = 2; cur_f006 = 1; cur_htot = 2690;       /* 2560x1440 at 60 fps */
+    CHECK(video_is_fast_fill());
+    cur_htot = 3232;                           /* at 50: longer lines, USB would overtake the packetizer */
+    CHECK(!video_is_fast_fill());
+    cur_htot = 2690; usb_level = 0;            /* the normal bus clock: the packetizer is slower than USB */
+    CHECK(!video_is_fast_fill());
+    usb_level = 2; match_in.low = 0;           /* every other mode */
+    CHECK(!video_is_fast_fill());
+}
+
 int main(void) {
+    test_fast_fill();
     test_line_place();
     test_line_half();
     test_search_only_for_60hz_inputs();

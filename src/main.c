@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+#include "handover.h"
 #include "ms2130_regs.h"
 #include "spi_flash.h"
 #include "hw.h"
