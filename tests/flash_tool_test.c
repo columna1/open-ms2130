@@ -428,7 +428,7 @@ int main(void) {
         CHECK(run(names[im], NULL) == 0 && WRITTEN() && sim_reloads == 1);
     }
 
-    /* the S card's own header: another date or a magic taken out is fine, another kind is refused before the erase */
+    /* the S card's own header: another date, USB names or a magic taken out are fine, another kind is refused before the erase */
     for (int im = 2; im < 4; im++) for (int fast = 0; fast < 2; fast++) {
         make_image(pids[im], 1, 0x18000);
         make_card(VID, pids[im], fast);
@@ -440,8 +440,8 @@ int main(void) {
         for (unsigned i = 2; i < HEADER_LEN; i++) {
             make_card(VID, pids[im], fast);
             sim_flash[i] ^= 1;
-            int date = i >= 0x0C && i <= 0x0F;
-            CHECK(run(NULL, NULL) == !date && (date ? WRITTEN() : UNTOUCHED()));
+            int ok = i >= 0x0C;
+            CHECK(run(NULL, NULL) == !ok && (ok ? WRITTEN() : UNTOUCHED()));
             if (i != 4) continue;
             CHECK(run(names[im], NULL) == 1 && UNTOUCHED());                /* nor with -b */
             CHECK(run(NULL, "-v") == 1 && backup() == 0 && UNTOUCHED());    /* reading is fine */
