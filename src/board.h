@@ -8,6 +8,9 @@
 #define HAS_CODEC               /* codec.c: 3.5 mm jacks, if the card has them */
 #endif
 
+/* flash_update.c: a new image that never gets USB working is not started again. The S boards always have it */
+#define HAS_TRIAL_BOOT
+
 /*
  * The 8051's fastest clock in units of the 24 MHz crystal. An MS2130 runs from PLL0 from the first video stream on
  * (cpu_clock_fast()): a status read at 24 MHz keeps the main loop from the genlock for so long that frames come late.

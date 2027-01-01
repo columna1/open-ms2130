@@ -3,20 +3,29 @@
 #include "spi_flash.h"
 #include "restart.h"
 
+/* How far writing the header back has got, see flash_trial_poll() */
+__xdata uint8_t trial_dbg_state;
+
+#ifdef HAS_TRIAL_BOOT
 /*
- * MS2130S image in flash: 48-byte header, 96 KB code, header and code checksums (big endian).
+ * Image in flash: 48-byte header, code (96 KB on the MS2130S), header and code checksums (big endian).
  * The header magic decides whether the mask ROM may boot it. It is written when a whole new image
  * with matching checksums has been programmed. The image's first boot clears it, and writes it back
  * with a mark (FLASH_MARK_AT) when USB has proven to work. An image with the mark is left alone.
  */
+#ifdef BOARD_MS2130S
 #define LAST_PAGE    0x0180u     /* 0x18000: last 48 code bytes, then the checksums */
 #define ERASE_END    0x019000uL
 #define NO_UPDATE    0xFFFFu
+#define SUMS_AT      (((uint32_t)LAST_PAGE << 8) + FLASH_HEADER_LEN)
+#else                            /* behind the code, whose length is in the header */
+#define SUMS_AT      (uint16_t)(((uint16_t)trial_hdr[2] << 8 | trial_hdr[3]) + FLASH_HEADER_LEN)
+#define spi_flash_read_page_fast(addr, buf)  spi_flash_read(addr, buf, SPI_PAGE_SIZE)
+#define spi_flash_write_page_fast(addr, buf) spi_flash_write_page(addr, buf, SPI_PAGE_SIZE)
+#endif
 
 /* 1 = this boot cleared the flash header */
 __xdata uint8_t trial_dbg_cleared;
-/* How far writing the header back has got, see flash_trial_poll() */
-__xdata uint8_t trial_dbg_state;
 static __xdata uint8_t trial_buf[SPI_PAGE_SIZE];
 static __xdata uint8_t trial_hdr[FLASH_HEADER_LEN];
 static __xdata uint8_t trial_ticks, trial_page;
@@ -34,12 +43,12 @@ static void write_magic(uint8_t m0, uint8_t m1) {
 
 /*
  * Trial boot of a new image: it runs from RAM, so clear its own header magic in flash before touching
- * USB. If USB never comes up, a replug finds no valid image and the ROM's USB loader (345f:0001)
- * takes over, without opening the case. Only write after reading the magic, and give up after two
+ * USB. If USB never comes up, a replug finds no valid image and the ROM's USB loader (534d:2130, on the
+ * MS2130S 345f:0001) takes over, without opening the case. Only write after reading the magic, and give up after two
  * failed writes: USB must come up even when the flash does not answer.
  *
  * One with the mark has passed that, and a boot must not wear the flash. If it hangs before USB has
- * worked in this run, the watchdog restarts it (RESTART_HUNG), and then its header is cleared as well.
+ * worked in this run, the MS2130S's watchdog restarts it (RESTART_HUNG), and then its header is cleared as well.
  *
  * After any other restart (restart.c) a valid header stays: the program in RAM may no longer be the
  * image in flash, and then it could not write the header back. A header that this program had cleared
@@ -119,7 +128,7 @@ static uint8_t trial_load_header(void) {
     spi_flash_read(0uL, trial_hdr, FLASH_HEADER_LEN);
     if (spi_flash_error) return 0u;
     sum = header_checksum(trial_hdr);
-    spi_flash_read(((uint32_t)LAST_PAGE << 8) + FLASH_HEADER_LEN, trial_buf, 2u);
+    spi_flash_read(SUMS_AT, trial_buf, 2u);
     return !spi_flash_error && trial_hdr[0] == 0u && trial_hdr[1] == 0u
         && trial_buf[0] == (uint8_t)(sum >> 8) && trial_buf[1] == (uint8_t)sum;
 }
@@ -152,7 +161,9 @@ void flash_trial_poll(void) {
 failed:
     trial_dbg_state = TRIAL_FAILED;
 }
+#endif   /* HAS_TRIAL_BOOT */
 
+#ifdef BOARD_MS2130S
 __xdata uint16_t flash_update_next = NO_UPDATE; /* the only page the update accepts now */
 __xdata uint8_t flash_update_state;
 static __xdata uint16_t header_sum, code_sum;
@@ -229,3 +240,9 @@ void flash_update_page(uint32_t addr, __xdata uint8_t *buf, uint16_t len, uint8_
     flash_update_next = page + 1u;
     flash_update_state = FLASH_UPDATE_ACTIVE;
 }
+#else
+/* The host erases the image to write a new one: the header is that one's business now */
+void flash_trial_stop(void) {
+    trial_dbg_state = TRIAL_OFF;
+}
+#endif

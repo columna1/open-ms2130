@@ -3,21 +3,28 @@
 #define FLASH_UPDATE_H
 
 #include <stdint.h>
+#include "board.h"
 
 /* The image in the flash: a header, then the code. The mask ROM only boots an image that starts with the magic */
 #define FLASH_HEADER_LEN 0x30u
 #define FLASH_MAGIC0     0x3Cu
 #define FLASH_MAGIC1     0xC3u
-/* MS2130S only: "this image has had USB working" in the header bytes that its checksum leaves out. The stock build
+/* "This image has had USB working" in the header bytes that its checksum leaves out. The stock build
  * date is there in stock images (0x14 first), FF in a new one of ours */
 #define FLASH_MARK_AT    0x0Cu
 #define FLASH_MARK0      0x4Fu
 #define FLASH_MARK1      0x4Bu
 
-/* MS2130S only: trial boot and HID firmware update (docs/MS2130S.md) */
+/* Trial boot (docs/MS2130S.md) */
+#ifdef HAS_TRIAL_BOOT
 void flash_trial_clear_header(uint8_t why);         /* before USB, with restart_init()'s answer */
 void flash_trial_tick(uint8_t configured);          /* ~10 Hz */
 void flash_trial_poll(void);                        /* main loop */
+#else
+#define flash_trial_clear_header(why) ((void)0)
+#define flash_trial_tick(configured)  ((void)0)
+#define flash_trial_poll()            ((void)0)
+#endif
 #define TRIAL_OFF    0u /* header not cleared by this boot, or an update took over */
 #define TRIAL_WAIT   1u /* cleared, waiting for USB */
 #define TRIAL_CHECK  2u
@@ -26,6 +33,9 @@ void flash_trial_poll(void);                        /* main loop */
 #define TRIAL_DONE   5u /* header valid again */
 #define TRIAL_FAILED 6u /* the next power-up enters the ROM loader */
 extern __xdata uint8_t trial_dbg_state;
+void flash_trial_stop(void);                        /* MS2130, MS2131: the host is about to erase the image */
+
+/* MS2130S only: HID firmware update */
 void flash_update_begin(void);                      /* HID 0xFE */
 void flash_update_abort(void);                      /* USB reset */
 /* A completed HID 0xF8 write. May change the magic and the mark in buf. */

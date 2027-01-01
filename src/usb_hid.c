@@ -792,11 +792,11 @@ uint8_t usb_hid_audio_alt(void) {
     return audio_alt;
 }
 
-#ifdef BOARD_MS2130S
 uint8_t usb_hid_is_configured(void) {
     return usb_config_val == 1u;
 }
 
+#ifdef BOARD_MS2130S
 /*
  * A host that has found the card but hasn't configured it within 8 s has given up, or gets no answers:
  * connect anew, which used to take a replug. Three times at most, for a host that never configures it.

@@ -710,10 +710,10 @@ static void test_reload(void) {
     sim_proto = 19; sim_build = 0x03;
     CHECK(run("restart --reload") == 1 && count(-1, 0xA4, -1) == 0 && count(-1, 0xB6, -1) == 0);
 
-    /* the firmware refuses (no image, image without the catch, chip state, anything new) */
+    /* the firmware refuses (no image, image without the catch, anything new). 5 means that it has only just started */
     sim_build = 0x06;
     for (sim_reload_result = 1; sim_reload_result <= 6; sim_reload_result++)
-        CHECK(run("restart --reload") == 1 && count(0, 0xA4, 1) == 1 && !sim_away);
+        CHECK(run("restart --reload") == 1 && count(0, 0xA4, 1) == (sim_reload_result == 5 ? 20 : 1) && !sim_away);
     sim_reload_result = 0;
 
     /* agreed: 'L' 'D', and the stick comes back */
@@ -778,7 +778,7 @@ static void test_reload(void) {
     }
     sim_ms2131 = 0;
 
-    /* an MS2130S: its ROM loader has another ID, and refusal 5 means that it has only just started */
+    /* an MS2130S: its ROM loader has another ID */
     {
         int code;
         sim_ms2130s = 1;

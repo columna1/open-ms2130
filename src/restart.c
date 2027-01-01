@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "ms2130_regs.h"
+#include "board.h"
 #include "restart.h"
 #include "flash_update.h"
 #include "uvc.h"
@@ -10,9 +11,11 @@
 #endif
 
 __xdata uint8_t restart_dbg_why;
+#ifdef BOARD_MS2130S
 __xdata uint8_t restart_due;
 static __xdata uint8_t restart_load;    /* restart through the ROM */
 static __xdata uint8_t restart_ticks;   /* 10 Hz polls until the restart, 0 = none asked for */
+#endif
 
 uint8_t restart_init(void) {
     restart_dbg_why = RESTART_COLD;
@@ -28,6 +31,7 @@ void restart_usb_works(void) {
     restart_note[4] = 1u;
 }
 
+#ifdef BOARD_MS2130S
 void restart_request(uint8_t val) {
     /* The old firmware is still the one in RAM, but a half-written image needs it to go on */
     if (!(val & 1u) || flash_update_state == FLASH_UPDATE_ACTIVE) return;
@@ -59,7 +63,17 @@ void restart_tick(void) {
     restart_due = restart_load ? RESTART_DUE_ROM : RESTART_DUE_RAM;
 }
 
-/* Like the watchdog: no interrupts, bank 0, a fresh stack, and "return" to address 0 */
+#else
+void restart_request(uint8_t val) {
+    /* While the image's first 4 KB are being written again, the header is only in RAM */
+    if (!(val & 1u) || (trial_dbg_state >= TRIAL_CHECK && trial_dbg_state <= TRIAL_WRITE)) return;
+    restart_note[3] = RESTART_REQUEST;
+    restart_go();
+}
+#endif
+
+/* Leave the note. Then the MS2130S goes on like its watchdog: no interrupts, bank 0, a fresh stack, and "return" to
+ * address 0. The others reset the 8051, an MS2130 from the crystal: reset while it ran from PLL0, it hung until a replug */
 void restart_go(void) __naked {
 #ifdef __SDCC
     __asm
@@ -74,11 +88,24 @@ void restart_go(void) __naked {
         inc     dptr
         inc     a
         movx    @dptr,a
+#ifdef BOARD_MS2130S
         mov     sp,#7
         clr     a
         push    acc
         push    acc
         reti
+#else
+#if CPU_X > 1u
+        mov     dptr,#0xFF13        ; REG_CPU_CLK
+        clr     a
+        movx    @dptr,a
+#endif
+        mov     dptr,#0xFFFF        ; REG_CPU_RESET
+        mov     a,#1
+        movx    @dptr,a
+00001$:
+        sjmp    00001$
+#endif
     __endasm;
 #endif
 }

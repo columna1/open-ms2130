@@ -1,12 +1,20 @@
 /* SPDX-License-Identifier: MIT */
-/* Host test for src/flash_update.c and the S waits in src/spi_flash.c, on a simulated SPI NOR */
+/* Host test for src/flash_update.c and the waits in src/spi_flash.c, on a simulated SPI NOR. Built for the MS2130S, and
+ * for the MS2130, which has the same trial boot as the MS2131, and where the host erases and writes the image itself */
 #define TEST_SFRS
 #include "test_common.h"
 
 #include "../src/ms2130_regs.h"
 
 #define FLASH_SIZE 0x80000u
+#ifdef BOARD_MS2130S
 #define IMAGE_LEN  0x18034u
+#define SETTINGS   0x20             /* their sector */
+#else
+#define IMAGE_LEN  0xFC00u          /* the largest: code up to 0xFBCC */
+#define SETTINGS   0x10
+#endif
+#define PAGES      ((IMAGE_LEN + 255u) / 256u)
 static uint8_t flash[FLASH_SIZE];
 static uint8_t cs = 1, dat, spif, sent, wren, cmd[5 + 256];
 static unsigned pos, busy, erases[FLASH_SIZE / 4096], writes;
@@ -24,6 +32,10 @@ static uint8_t *cs_pin(void) { /* called for each assignment: ends a transaction
             CHECK(wren); wren = 0; writes++; busy = 50;
             memset(&flash[cmd_addr() & ~0xFFFu], 0xFF, 4096);
             erases[cmd_addr() >> 12]++;
+        }
+        if (cmd[0] == 0xD8 && pos == 4) {
+            CHECK(wren); wren = 0; writes++; busy = 500;
+            memset(&flash[cmd_addr() & ~0xFFFFu], 0xFF, 0x10000);
         }
         if (cmd[0] == 0x02) {
             CHECK(wren); CHECK((cmd_addr() & 0xFF) + pos - 4 <= 256); wren = 0; writes++; busy = 5;
@@ -96,6 +108,12 @@ void restart_usb_works(void) { usb_works = 1; }
 #include "../src/settings.c"
 static uint8_t hpd;
 void hdmirx_set_hpd_policy(uint8_t p) { hpd = p; }
+#ifndef BOARD_MS2130S
+void video_set_latency(uint8_t v) { (void)v; }
+void video_set_fit(uint8_t v) { (void)v; }
+void video_set_first_copy(uint8_t v) { (void)v; }
+void video_set_fast_usb(uint8_t v) { (void)v; }
+#endif
 static int pillarbox = -1;
 void uvc_set_pillarbox(uint8_t enabled) { pillarbox = enabled; }
 
@@ -105,11 +123,26 @@ static void reset(void) {
     writes = 0; fault = OK; fail_at = 0; busy = 0; wren = 0; xfers = 0;
     queued = answers = 0; SPICFG = 0; SPICON = 0xC0; SPI_CTRL2 = 0xD0; pos = 0; cs = 1;
 }
+#ifdef BOARD_MS2130S
 static void put_page(unsigned page) {
     uint8_t buf[256];
     memcpy(buf, &image[page * 256], 256);
     flash_update_page(page * 256u, buf, 256, fast);
 }
+#else   /* flash_erase_image() in hid_cmd.c, then plain writes of pages, the first one last */
+uint8_t flash_update_state;
+void flash_update_abort(void) { flash_update_state = FLASH_UPDATE_IDLE; }
+void flash_update_begin(void) {
+    flash_trial_stop();
+    spi_flash_block_erase(0);
+}
+static void put_page(unsigned page) {
+    if (page) spi_flash_write_page(page * 256u, &image[page * 256], 256);
+    if (page < PAGES - 1) return;
+    spi_flash_write_page(0, image, 256);
+    flash_update_state = FLASH_UPDATE_DONE;
+}
+#endif
 static void update(unsigned from, unsigned to) { for (unsigned p = from; p < to; p++) put_page(p); }
 /* What the flash holds after the trial: the image with the mark */
 static int marked(void) {
@@ -184,7 +217,7 @@ static void test_restore(void) {
     flash_trial_tick(1); flash_trial_poll(); CHECK(writes == ops);
 
     /* flash holds something else than the running program: nothing is erased */
-    static const unsigned at[] = { 0x08, 0x30, 0x123, 0xFFF, 0x18030, 0x18031 };
+    static const unsigned at[] = { 0x08, 0x30, 0x123, 0xFFF, IMAGE_LEN - 4, IMAGE_LEN - 3 };
     for (unsigned i = 0; i < sizeof at / sizeof *at; i++) {
         boot(); flash[at[i]] ^= 1; configured(); steps(1000);
         CHECK(trial_dbg_state == TRIAL_FAILED && writes == 1 && !bootable());
@@ -199,8 +232,8 @@ static void test_restore(void) {
     /* an update at any point wins */
     for (unsigned n = 0; n <= total; n++) {
         boot(); configured(); steps(n);
-        flash_update_begin(); steps(5); update(0, 0x100); steps(5); CHECK(!bootable());
-        update(0x100, 0x181); steps(100);
+        flash_update_begin(); steps(5); update(0, 0x80); steps(5); CHECK(!bootable());
+        update(0x80, PAGES); steps(100);
         CHECK(flash_update_state == FLASH_UPDATE_DONE && !memcmp(flash, image, IMAGE_LEN));
     }
     /* the flash fails somewhere */
@@ -236,6 +269,7 @@ static void test_mark(void) {
     start(RESTART_REQUEST);
     for (int i = 0; i < 30; i++) flash_trial_tick(1);
     steps(1000); CHECK(usb_works && trial_dbg_state == TRIAL_DONE && bootable() && marked());
+#ifdef BOARD_MS2130S
     /* A backup with the mark is written without it, one with the stock date as it is */
     for (int stock = 0; stock < 2; stock++) {
         uint8_t was[2] = { image[0x0C], image[0x0D] };
@@ -246,6 +280,7 @@ static void test_mark(void) {
         start(RESTART_COLD); CHECK(!bootable() && trial_dbg_state == TRIAL_WAIT);
         image[0x0C] = was[0]; image[0x0D] = was[1];
     }
+#endif
     /* Half a mark is none */
     for (int i = 0; i < 2; i++) {
         reset(); memcpy(flash, image, IMAGE_LEN);
@@ -254,6 +289,7 @@ static void test_mark(void) {
     }
 }
 
+#ifdef BOARD_MS2130S
 static void test_update(void) {
     memset(flash, 0x55, sizeof flash);
     reset(); flash_update_begin(); update(0, 0x180);
@@ -305,6 +341,7 @@ static void test_faults(void) {
         CHECK(!memcmp(flash, image, IMAGE_LEN));
     }
 }
+#endif
 
 /* A replug: the start-up code clears the RAM, then settings_init() reads the flash */
 static void replug(void) {
@@ -324,7 +361,7 @@ static void test_settings(void) {
     CHECK(settings_state() == SETTINGS_ST_LOADED && settings_slots_used() == 2 && hpd == HDMI_HPD_ON_STREAM);
     CHECK(settings_get(SETTING_HPD_ON_STREAM) == 1 && settings_get(SETTING_FORCE_USB2) == 0);
     for (int i = 0; i < 600; i++) CHECK(settings_set(SETTING_FORCE_USB2, (uint8_t)(i & 1)) == SETTINGS_OK);   /* wraps */
-    CHECK(erases[0x20] >= 2); replug();
+    CHECK(erases[SETTINGS] >= 2); replug();
     CHECK(settings_get(SETTING_FORCE_USB2) == 1 && settings_get(SETTING_HPD_ON_STREAM) == 1);
     /* A save at any point of the header rewrite disturbs neither */
     for (int at = 0; at < 60; at++) {
@@ -338,10 +375,10 @@ static void test_settings(void) {
         replug(); CHECK(settings_get(SETTING_FORCE_USB2) == (at & 1));
     }
     /* An update leaves them alone, and a dead flash is reported */
-    flash_update_begin(); update(0, 0x181); CHECK(flash_update_state == FLASH_UPDATE_DONE);
+    flash_update_begin(); update(0, PAGES); CHECK(flash_update_state == FLASH_UPDATE_DONE);
     replug(); CHECK(settings_get(SETTING_HPD_ON_STREAM) == 1);
     CHECK(settings_reset() == SETTINGS_OK); replug(); CHECK(settings_get(SETTING_HPD_ON_STREAM) == SETTINGS_UNSET);
-    for (unsigned a = 0x18034; a < FLASH_SIZE; a++) CHECK(a >> 12 == 0x20 || flash[a] == 0xFF || a < 0x19000);
+    for (unsigned a = PAGES * 256; a < FLASH_SIZE; a++) CHECK(a >> 12 == SETTINGS || flash[a] == 0xFF);
     fault = DEAD; fail_at = 0;
     CHECK(settings_set(SETTING_FORCE_USB2, 1) == SETTINGS_ERR_WRITE); CHECK(xfers < 30000000);
     replug(); CHECK(settings_state() == SETTINGS_ST_DISABLED && settings_set(SETTING_FORCE_USB2, 1) == SETTINGS_ERR_DISABLED);
@@ -359,16 +396,21 @@ int main(void) {
     memset(image, 0xFF, sizeof image);
     for (unsigned i = 0; i < IMAGE_LEN - 4; i++) image[i] = (uint8_t)(i * 7 + (i >> 8));
     image[0] = 0x3C; image[1] = 0xC3;
+#ifndef BOARD_MS2130S
+    image[2] = (IMAGE_LEN - 0x34) >> 8; image[3] = (IMAGE_LEN - 0x34) & 0xFF;
+#endif
     for (unsigned i = 2; i < 0x30; i++) if (i < 0xC || i > 0xF) h += image[i];
     for (unsigned i = 0x30; i < IMAGE_LEN - 4; i++) c += image[i];
-    image[0x18030] = h >> 8; image[0x18031] = h; image[0x18032] = c >> 8; image[0x18033] = c;
+    image[IMAGE_LEN - 4] = h >> 8; image[IMAGE_LEN - 3] = h; image[IMAGE_LEN - 2] = c >> 8; image[IMAGE_LEN - 1] = c;
     memcpy(code, image + 0x30, sizeof code);
     test_trial(); test_trial_restart();
     test_restore();
     for (fast = 0; fast < 2; fast++) {
+#ifdef BOARD_MS2130S
         test_update();
         test_refused();
         test_faults();
+#endif
         test_mark();
         test_settings();
     }

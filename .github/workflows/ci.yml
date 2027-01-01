@@ -66,10 +66,18 @@ jobs:
           make -j2 BOARD=ms2130 verify
           python3 tools/stack_depth.py build --summary MS2130
 
+      - name: Boot MS2130 in the simulator
+        if: matrix.role == 'release'
+        run: make BOARD=ms2130 test-boot
+
       - name: Build and verify MS2131
         run: |
           make -j2 BOARD=ms2131 verify
           python3 tools/stack_depth.py build-ms2131 --summary MS2131
+
+      - name: Boot MS2131 in the simulator
+        if: matrix.role == 'release'
+        run: make BOARD=ms2131 test-boot
 
       - name: Build and verify MS2130S
         run: |
