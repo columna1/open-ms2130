@@ -798,15 +798,16 @@ static int read_page(unsigned page, uint8_t *p, int fast) {
     return r == (int)PAGE ? 0 : fail("Reading", r);
 }
 
-/* An MS2130S or MS2131S that runs from its flash: does the image have the header its ROM takes? The two cards seen so
- * far differ only in the stock build date at 0x0C, which the checksum leaves out. The magic isn't compared: open-ms213x
- * takes it out for the first seconds of a new image. Blank = after a broken update, nothing to compare with. */
+/* An MS2130S or MS2131S that runs from its flash: does the image have the header its ROM takes? Only the bytes up to
+ * 0x0B count. After them come the stock build date and two USB names (0x10 and 0x20, FF = none), which only the stock
+ * firmware reads. The magic isn't compared: open-ms213x takes it out for the first seconds of a new image. Blank = after
+ * a broken update, nothing to compare with. */
 static int same_header(const struct image *m, int fast) {
     uint8_t p[PAGE];
     if (read_page(0, p, fast)) return -1;
     if (page_blank(p)) return 0;
-    for (unsigned i = 2; i < HEADER_LEN; i++) {
-        if ((i >= 0x0C && i <= 0x0F) || p[i] == m->d[i]) continue;
+    for (unsigned i = 2; i < 0x0C; i++) {
+        if (p[i] == m->d[i]) continue;
         fprintf(stderr, "REFUSED: this card's flash header is of a kind not seen before (byte 0x%02x is %02x, the image\n"
                         "has %02x), so the card might not start the image. Nothing was written. Please report it, and\n"
                         "see \"Offline firmware build\" in docs/MS2130S.md for an image with the card's own header.\n",
