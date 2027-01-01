@@ -237,6 +237,13 @@ void spi_flash_write_page_fast(uint32_t addr, const __xdata uint8_t *buf) {
 }
 #endif
 
+static void spi_erase_cmd(uint8_t op, uint32_t addr) {
+    SPI_OP_BEGIN();
+    spi_write_enable();
+    spi_begin_addr(op, addr);
+    SPI_CS = 1;
+}
+
 #ifndef BOARD_MS2130S   /* it never erases more than a sector at a time: flash_update.c */
 /* Also for a flash whose ID can't be read, so its size and time are unknown. A busy flash would ignore the MS2131's
  * serial number, which is written back next, so the waits together last over 18 s. An erase that takes longer than the
@@ -251,10 +258,7 @@ void spi_flash_chip_erase(void) {
 #else
 /* Sector erase without the wait, which can take longer than the main loop should stand still */
 void spi_flash_erase_start(uint32_t addr) {
-    SPI_OP_BEGIN();
-    spi_write_enable();
-    spi_begin_addr(SPI_CMD_SECTOR_ERASE, addr);
-    SPI_CS = 1;
+    spi_erase_cmd(SPI_CMD_SECTOR_ERASE, addr);
     spi_erasing = 1u;
 }
 
@@ -268,20 +272,15 @@ uint8_t spi_flash_erase_busy(void) {
 }
 #endif
 
-static void spi_erase_cmd(uint8_t op, uint32_t addr) {
-    SPI_OP_BEGIN();
-    spi_write_enable();
-    spi_begin_addr(op, addr);
-    spi_end_busy();
-}
-
 void spi_flash_sector_erase(uint32_t addr) {
     spi_erase_cmd(SPI_CMD_SECTOR_ERASE, addr);
+    spi_wait_busy();
 }
 
 #ifndef BOARD_MS2130S
 void spi_flash_block_erase(uint32_t addr) {
     spi_erase_cmd(SPI_CMD_BLOCK_ERASE, addr);
+    spi_wait_busy();
 }
 #endif
 

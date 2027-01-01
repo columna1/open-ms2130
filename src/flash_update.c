@@ -21,13 +21,15 @@ static __xdata uint8_t trial_buf[SPI_PAGE_SIZE];
 static __xdata uint8_t trial_hdr[FLASH_HEADER_LEN];
 static __xdata uint8_t trial_ticks, trial_page;
 
-/* Is this the start of an image that the ROM boots? */
-static uint8_t magic_ok(const __xdata uint8_t *p) {
-    return p[0] == FLASH_MAGIC0 && p[1] == FLASH_MAGIC1;
-}
+/* Is this the start of an image that the ROM boots? Has it had USB working? */
+#define magic_ok(p) ((p)[0] == FLASH_MAGIC0 && (p)[1] == FLASH_MAGIC1)
+#define mark_ok(p)  ((p)[FLASH_MARK_AT] == FLASH_MARK0 && (p)[FLASH_MARK_AT + 1u] == FLASH_MARK1)
 
-static uint8_t mark_ok(const __xdata uint8_t *p) {
-    return p[FLASH_MARK_AT] == FLASH_MARK0 && p[FLASH_MARK_AT + 1u] == FLASH_MARK1;
+/* Over the old one: 00 00 in any state of the flash, a valid one only after an erase */
+static void write_magic(uint8_t m0, uint8_t m1) {
+    trial_buf[0] = m0;
+    trial_buf[1] = m1;
+    spi_flash_write_page(0uL, trial_buf, 2u);
 }
 
 /*
@@ -51,9 +53,7 @@ void flash_trial_clear_header(uint8_t why) {
             if (failed == 2u) return;
             if (why != RESTART_HUNG && (why != RESTART_COLD || mark_ok(trial_buf))) return;
             seen = 1u;
-            trial_buf[0] = 0u;
-            trial_buf[1] = 0u;
-            spi_flash_write_page(0uL, trial_buf, 2u);
+            write_magic(0u, 0u);
             if (spi_flash_error) failed++;
         } else if (seen && trial_buf[0] == 0u && trial_buf[1] == 0u) {
             trial_dbg_cleared = 1u;
@@ -88,11 +88,11 @@ void flash_trial_tick(uint8_t configured) {
     }
 }
 
-/* The header's checksum: all of it but the magic and bytes 0x0C to 0x0F */
+/* The header's checksum: all of it but the magic and bytes 0x0C to 0x0F (the mark) */
 static uint16_t header_checksum(const __xdata uint8_t *p) {
     uint16_t sum = 0u;
     for (uint8_t i = 2u; i < FLASH_HEADER_LEN; i++) {
-        if (i < 0x0Cu || i > 0x0Fu) sum += p[i];
+        if ((i & 0xFCu) != FLASH_MARK_AT) sum += p[i];
     }
     return sum;
 }
@@ -102,12 +102,13 @@ static uint8_t trial_byte(uint8_t i) {
     return CODE_BYTE((((uint16_t)trial_page << 8) | i) - FLASH_HEADER_LEN);
 }
 
-static uint8_t trial_page_matches(void) {
-    uint8_t i = 0u;
-    spi_flash_read_page_fast((uint32_t)trial_page << 8, trial_buf);
-    if (spi_flash_error) return 0u;
+/* Put this page into trial_buf, or compare it with what is there */
+static uint8_t trial_page_data(uint8_t fill) {
+    uint8_t i = 0u, b;
     do {
-        if (trial_buf[i] != trial_byte(i)) return 0u;
+        b = trial_byte(i);
+        if (fill) trial_buf[i] = b;
+        else if (trial_buf[i] != b) return 0u;
     } while (++i);
     return 1u;
 }
@@ -124,42 +125,32 @@ static uint8_t trial_load_header(void) {
 }
 
 void flash_trial_poll(void) {
-    uint8_t i = 0u;
-    switch (trial_dbg_state) {
-    case TRIAL_CHECK:
-        if ((trial_page == 0u && !trial_load_header()) || !trial_page_matches()) {
-            trial_dbg_state = TRIAL_FAILED;
-        } else if (++trial_page == 16u) {
-            spi_flash_erase_start(0uL);
-            trial_dbg_state = spi_flash_error ? TRIAL_FAILED : TRIAL_ERASE;
-        }
-        break;
-    case TRIAL_ERASE:
-        if (spi_flash_erase_busy()) break;
+    if (trial_dbg_state < TRIAL_CHECK || trial_dbg_state > TRIAL_WRITE) return;
+    if (trial_dbg_state == TRIAL_ERASE) {
+        if (spi_flash_erase_busy()) return;
         trial_hdr[0] = 0xFFu;
         trial_hdr[1] = 0xFFu;
         trial_hdr[FLASH_MARK_AT] = FLASH_MARK0;
         trial_hdr[FLASH_MARK_AT + 1u] = FLASH_MARK1;
-        trial_page = 0u;
         trial_dbg_state = TRIAL_WRITE;
-        break;
-    case TRIAL_WRITE:
-        do {
-            trial_buf[i] = trial_byte(i);
-        } while (++i);
-        spi_flash_write_page_fast((uint32_t)trial_page << 8, trial_buf);
-        if (spi_flash_error || !trial_page_matches()) {
-            trial_dbg_state = TRIAL_FAILED;
-        } else if (++trial_page == 16u) {
-            trial_buf[0] = FLASH_MAGIC0;
-            trial_buf[1] = FLASH_MAGIC1;
-            spi_flash_write_page(0uL, trial_buf, 2u);
-            trial_dbg_state = spi_flash_error ? TRIAL_FAILED : TRIAL_DONE;
-        }
-        break;
-    default:
-        break;
+        return;
     }
+    if (trial_dbg_state == TRIAL_WRITE) {
+        trial_page_data(1u);
+        spi_flash_write_page_fast((uint32_t)trial_page << 8, trial_buf);
+        if (spi_flash_error) goto failed;
+    } else if (trial_page == 0u && !trial_load_header()) goto failed;
+    spi_flash_read_page_fast((uint32_t)trial_page << 8, trial_buf);
+    if (spi_flash_error || !trial_page_data(0u)) goto failed;
+    if (++trial_page != 16u) return;
+    trial_page = 0u;
+    if (trial_dbg_state == TRIAL_CHECK) spi_flash_erase_start(0uL);
+    else write_magic(FLASH_MAGIC0, FLASH_MAGIC1);
+    if (spi_flash_error) goto failed;
+    trial_dbg_state++;      /* TRIAL_ERASE, TRIAL_DONE */
+    return;
+failed:
+    trial_dbg_state = TRIAL_FAILED;
 }
 
 __xdata uint16_t flash_update_next = NO_UPDATE; /* the only page the update accepts now */
@@ -231,9 +222,7 @@ void flash_update_page(uint32_t addr, __xdata uint8_t *buf, uint16_t len, uint8_
     else      spi_flash_write_page(addr, buf, SPI_PAGE_SIZE);
     if (spi_flash_error) return;
     if (page == LAST_PAGE) {
-        buf[0] = FLASH_MAGIC0;
-        buf[1] = FLASH_MAGIC1;
-        spi_flash_write_page(0uL, buf, 2u);
+        write_magic(FLASH_MAGIC0, FLASH_MAGIC1);
         if (!spi_flash_error) flash_update_state = FLASH_UPDATE_DONE;
         return;
     }
