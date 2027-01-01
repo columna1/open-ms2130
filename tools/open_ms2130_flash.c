@@ -718,8 +718,8 @@ static unsigned image_len(const uint8_t *d, unsigned len, int s) {
     return d[0] == h >> 8 && d[1] == (h & 0xFF) && d[2] == c >> 8 && d[3] == (c & 0xFF) ? n : 0;
 }
 
-/* The firmware of an MS2130S or MS2131S marks its image in the flash once USB has worked (src/flash_update.h), in header
- * bytes that the checksum leaves out. It is no part of the image: a backup with it would get no trial boot. */
+/* The firmware marks its image in the flash once USB has worked (src/flash_update.h), in header bytes that the checksum
+ * leaves out. It is no part of the image: a backup with it would get no trial boot. */
 static void drop_mark(uint8_t *d) {
     if (d[0x0C] == 0x4F && d[0x0D] == 0x4B) d[0x0C] = d[0x0D] = 0xFF;
 }
@@ -755,7 +755,7 @@ static int load_image(const char *name, struct image *m) {
         fprintf(stderr, "%s: not a firmware image, or damaged (header, length or checksums)\n", name);
         return -1;
     }
-    if (m->s) drop_mark(m->d);
+    drop_mark(m->d);
     m->pid = image_pid(m->d, n);
     return 0;
 }
@@ -1023,7 +1023,7 @@ int main(int argc, char **argv) {
     }
     t1 = now();
     if (fast ? fast_read(got, len) : hid_read(got, 0, len)) goto done;
-    if (card.s) drop_mark(got);
+    drop_mark(got);
     if (!out && !verify_only) fprintf(stderr, "Write %.1f s, ", t1 - t0);
     fprintf(stderr, "read %.1f s\n", now() - t1);
     if (out) {
@@ -1050,6 +1050,7 @@ int main(int argc, char **argv) {
                 if (started == 0) puts("The card restarted and runs the new firmware");
                 else if (started > 0) puts("Unplug and replug the card to start it");
                 else r = 1;
+                if (!r) puts("Leave it connected for 5 more seconds: unplugged earlier, it may have to be flashed again");
             }
         } else if (target->pid == PID_MS2131 && i >= SERIAL_ADDR && i < SERIAL_ADDR + 8)
             puts("DIFFERENT: MS2131 serial number");

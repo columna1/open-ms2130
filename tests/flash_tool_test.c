@@ -465,6 +465,18 @@ int main(void) {
         make_card(VID, 0x0001, 0); sim_board = pids[im];
         CHECK(run(names[im], NULL) == 0 && sim_flash[0x0C] == 0xFF && sim_flash[0x0D] == 0xFF);
     }
+    for (int im = 0; im < 2; im++) for (int fast = 0; fast < 2; fast++) {
+        make_image(pids[im], 0, 0xF6EB);
+        make_card(VID, pids[im], fast);
+        CHECK(run(NULL, NULL) == 0 && WRITTEN());
+        sim_flash[0x0C] = 0x4F; sim_flash[0x0D] = 0x4B;
+        CHECK(run(NULL, "-v") == 0);
+        CHECK(backup() == 0 && !memcmp(backup_data, file, file_len));
+        sim_vid = 0x534D; sim_pid = 0x2130;                     /* the same from the ROM loader */
+        CHECK(backup() == 0 && !memcmp(backup_data, file, file_len));
+        file[0x0C] = 0x4F; file[0x0D] = 0x4B;
+        CHECK(run(names[im], NULL) == 0 && sim_flash[0x0C] == 0xFF && sim_flash[0x0D] == 0xFF);
+    }
 
     /* the stock MS2131S firmware leaves the flash off its pins: the tool connects it */
     make_image(0x2133, 1, 0x18000);
