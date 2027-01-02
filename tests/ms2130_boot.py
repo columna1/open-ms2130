@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Run the linked MS2130 or MS2131 firmware in uCsim: it must reach the main loop, take a new image out of the ROM loader's
-hands before it touches USB, and know a restart from a power-up."""
+hands before it touches USB, and know a restart from a power-up.
+A release build has no trial boot: the same, but it never writes to the flash."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import random
@@ -85,6 +86,7 @@ def simulate(build, board, case):
     # hdmirx_poll() runs in the main loop only, usb_hid_poll() also in waits
     poll = symbol(build, "usb_hid_poll" if case in ('new', 'known') else "hdmirx_poll")
     state, why = symbol(build, "trial_dbg_state"), symbol(build, "restart_dbg_why")
+    trial = "_flash_trial_poll " in (build / "open_ms2130.map").read_text()
     answer = static(build, "hid_cmd", "hid_resp_buf")
     cmds = start(build, poll, KNOWN if case in ('known', 'restart', 'reload') else NEW) + ['run'] * 6
     fast_clock = put(CPU_CLK, [int(board == "ms2130")])
@@ -116,11 +118,16 @@ def simulate(build, board, case):
     sent = b"".join(rows[a][-1] for a in range(0x6200, 0x6228, 8))
     cleared = CLEAR_HEADER.index(bytes([0x02, 0, 0, 0, 0, 0])) + 6
     restarted = case in ('early', 'restart')
-    reloads = rows[0x6000][-1][5]
-    assert reloads == (case == 'reload'), (case, reloads)
+    reloads = case == 'reload' or case == 'refused' and not trial
+    count = rows[0x6000][-1][5]
+    assert count == reloads, (case, count)
     if case in ('reload', 'refused'):       # 5: not while the header is cleared
-        assert rows[answer][0][:3] == bytes([0xa4, 1, 0 if case == 'reload' else 5]), rows[answer][0].hex()
+        assert rows[answer][0][:3] == bytes([0xa4, 1, 0 if reloads else 5]), rows[answer][0].hex()
     assert (resets, fast, rows[why][-1][0]) == (restarted, 0, restarted), (case, resets, fast, rows[why][-1].hex())
+    if not trial and not case.startswith('signal'):
+        # (writing another image is a write, of course)
+        assert (6 not in sent or case == 'flash') and not any(states), (case, states, sent.hex())
+        return f"Release: {case}: the same start, without a trial and without a write to the flash"
     if case in ('new', 'reload'):           # its magic is overwritten, and only then comes USB
         assert sent[:cleared] == CLEAR_HEADER[:cleared] and before_usb >= cleared and states == [1], (before_usb, sent.hex())
         assert before_clock >= cleared or board == "ms2131", before_clock    # the MS2131 stays at the crystal

@@ -1050,7 +1050,9 @@ int main(int argc, char **argv) {
                 if (started == 0) puts("The card restarted and runs the new firmware");
                 else if (started > 0) puts("Unplug and replug the card to start it");
                 else r = 1;
-                if (!r) puts("Leave it connected for 5 more seconds: unplugged earlier, it may have to be flashed again");
+                /* The image doesn't tell a release from a development build, and only the S boards have a trial boot in both */
+                if (!r) printf("Leave it connected for 5 more seconds%s: unplugged earlier, it may have to be flashed again\n",
+                               img.s ? "" : " if this is a development build");
             }
         } else if (target->pid == PID_MS2131 && i >= SERIAL_ADDR && i < SERIAL_ADDR + 8)
             puts("DIFFERENT: MS2131 serial number");

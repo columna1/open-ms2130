@@ -8,8 +8,11 @@
 #define HAS_CODEC               /* codec.c: 3.5 mm jacks, if the card has them */
 #endif
 
-/* flash_update.c: a new image that never gets USB working is not started again. The S boards always have it */
+/* flash_update.c: a new image that never gets USB working is not started again. The S boards always have it. An MS2130 or
+ * MS2131 release (make release) doesn't: its images have run on cards before */
+#if defined(BOARD_MS2130S) || !defined(RELEASE)
 #define HAS_TRIAL_BOOT
+#endif
 
 /*
  * The 8051's fastest clock in units of the 24 MHz crystal. An MS2130 runs from PLL0 from the first video stream on

@@ -35,6 +35,12 @@ else
 $(error Unsupported BOARD=$(BOARD). Choose ms2130, ms2131, ms2130s or ms2131s)
 endif
 
+# A release build (make release), in a folder of its own, e.g. build-release. RELEASE only switches the trial boot (src/board.h)
+ifdef RELEASE
+override B := $(B)-release
+BOARD_FLAGS += -DRELEASE
+endif
+
 CFLAGS = -mmcs51 --model-large --opt-code-size --std-c99 -Isrc -I$(B) $(BOARD_FLAGS)
 # Above 0x1FC0: the restart note (src/restart.h) and the S boards' watchdog record (src/watchdog.h)
 LDFLAGS = -mmcs51 --model-large --code-loc 0x0000 --code-size 0xFC00 --xram-loc 0x1000 --xram-size 0xFC0
@@ -179,6 +185,13 @@ endif
 
 verify: $(B)/open_ms2130.bin
 	$(PYTHON) tools/pack_fw.py $(VERIFY) $(PACK_CHECK) $<
+
+# The images of a release, for all boards. To test them: make RELEASE=1 BOARD=... test-boot, or flash
+BOARDS = ms2130 ms2131 ms2130s ms2131s
+.PHONY: release $(BOARDS:%=release-%)
+release: $(BOARDS:%=release-%)
+$(BOARDS:%=release-%): release-%:
+	$(MAKE) RELEASE=1 BOARD=$* verify
 
 # Exercise the linked program without physical hardware.
 .PHONY: test-boot
@@ -357,7 +370,7 @@ GENERATED = raw/* long/* outline.stamp short.stamp *.rel *.asm *.lst *.rst *.sym
             flash_tool_hid_test flash_select_test flash_win_select_test ctl_test \
             settings_test_ms2130 cpu_clock_test dwc3_test handover_test video_clock_test video_clock_test_ms2130 video_timing_test genlock_test
 clean:
-	rm -f $(foreach dir,build build-ms2131 build-ms2130s build-ms2131s,$(addprefix $(dir)/,$(GENERATED)))
+	rm -f $(foreach dir,$(foreach b,build build-ms2131 build-ms2130s build-ms2131s,$(b) $(b)-release),$(addprefix $(dir)/,$(GENERATED)))
 
 .PHONY: all verify flash flash-tool flash-tool-win flash-test flash-select-test flash-win-select-test ctl ctl-win ctl-test ctl-win-test test clean FORCE
 FORCE:
