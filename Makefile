@@ -36,7 +36,7 @@ $(error Unsupported BOARD=$(BOARD). Choose ms2130, ms2131, ms2130s or ms2131s)
 endif
 
 # A release build (make release), in a folder of its own, e.g. build-release. RELEASE only switches the trial boot (src/board.h)
-ifdef RELEASE
+ifeq ($(RELEASE),1)
 override B := $(B)-release
 BOARD_FLAGS += -DRELEASE
 endif
