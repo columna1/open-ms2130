@@ -718,7 +718,7 @@ static unsigned image_len(const uint8_t *d, unsigned len, int s) {
     return d[0] == h >> 8 && d[1] == (h & 0xFF) && d[2] == c >> 8 && d[3] == (c & 0xFF) ? n : 0;
 }
 
-/* The firmware marks its image in the flash once USB has worked (src/flash_update.h), in header bytes that the checksum
+/* The firmware marks its image in the flash once USB has worked (src/trial_boot.c), in header bytes that the checksum
  * leaves out. It is no part of the image: a backup with it would get no trial boot. */
 static void drop_mark(uint8_t *d) {
     if (d[0x0C] == 0x4F && d[0x0D] == 0x4B) d[0x0C] = d[0x0D] = 0xFF;

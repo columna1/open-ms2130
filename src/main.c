@@ -3,7 +3,7 @@
 #include "ms2130_regs.h"
 #include "spi_flash.h"
 #include "hw.h"
-#include "flash_update.h"
+#include "trial_boot.h"
 #include "restart.h"
 #ifdef BOARD_MS2130S
 #include "dwc3.h"
@@ -130,7 +130,7 @@ void main(void) {
 #else
     restart_init();
 #endif
-    /* Until a new image has had USB working for a while, the next power-up enters the ROM loader (flash_update.c) */
+    /* Until a new image has had USB working for a while, the next power-up enters the ROM loader (trial_boot.c) */
     flash_trial_clear_header(restart_dbg_why);
 #if CPU_X > 1u
     cpu_clock_init();   /* after that, because it could hang */

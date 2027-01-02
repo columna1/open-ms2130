@@ -324,7 +324,9 @@ If a write is interrupted, the card has no header page and starts the ROM loader
 - `src/genlock.c` — Output VSYNC locked to the input, first copy of 30 fps games, two-speed read, latency switch
 - `src/video_int.h` — What these five share
 - `src/video_common.c` / `.h` — What they share with the MS2130S driver `src/video_s.c`: test pattern and blank, JPEG tables
-- `src/flash_update.c` / `.h` — Trial boot of a new image, and the firmware update of the MS2130S and MS2131S ([docs/MS2130S.md](docs/MS2130S.md#trial-boot))
+- `src/trial_boot.c` / `.h` — Trial boot of a new image ([docs/MS2130S.md](docs/MS2130S.md#trial-boot)), not in a release
+- `src/flash_image.c` / `.h` — The header of the image in the flash
+- `src/flash_update.c` / `.h` — MS2130S and MS2131S only: the firmware update
 - `src/restart.c` / `.h` — Restart without a power cycle, and how the next start knows about it
 - `src/video_s.c`, `src/restart_rom.c`, `src/watchdog.h` — MS2130S and MS2131S only: its video driver, restart through the ROM and watchdog ([docs/MS2130S.md](docs/MS2130S.md))
 - `src/hdmitx.c` / `.h`, `src/codec.c` / `.h` — MS2131 and MS2131S only: HDMI output with the monitor's EDID, audio codec of the 3.5 mm jacks

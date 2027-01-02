@@ -10,7 +10,9 @@
 #include "ms2130_regs.h"
 #include "board.h"
 #include "spi_flash.h"
+#include "flash_image.h"
 #include "flash_update.h"
+#include "trial_boot.h"
 #include "uvc.h"
 #include "audio.h"
 #include "restart.h"
@@ -586,14 +588,12 @@ static void hid_handle_edid(void) {
 #endif
 
 static uint8_t reload_check(void) {
-    /* In the first seconds of a run the header is still cleared (trial boot): not now, but soon */
-    if (trial_dbg_state >= TRIAL_WAIT && trial_dbg_state <= TRIAL_WRITE) return RELOAD_ERR_STATE;
 #ifndef BOARD_MS2130S
     if (XREG(REG_ROM_SWITCH_OK) != 0x02u) return RELOAD_ERR_STATE;
 #endif
     flash_write_len = 0u; /* flash_page_buf is used here */
     spi_flash_read(0uL, flash_page_buf, 4u);
-    if (flash_page_buf[0] != FLASH_MAGIC0 || flash_page_buf[1] != FLASH_MAGIC1) return RELOAD_ERR_NO_IMAGE;
+    if (!flash_magic_ok(flash_page_buf)) return RELOAD_ERR_NO_IMAGE;
 #ifdef BOARD_MS2130S
     /* The ROM checks the rest. No image needs special code here: the ROM is entered by a reset (restart.c) */
     if (spi_flash_error) return RELOAD_ERR_NO_IMAGE;
@@ -619,7 +619,8 @@ static void hid_handle_reload(void) {
     uint8_t r = RELOAD_ERR_KEY;
     hid_resp_head();
     if (hid_cmd[1] <= 1u && hid_cmd[2] == 'L' && hid_cmd[3] == 'D') {
-        r = reload_check();
+        /* In the first seconds of a run the header is still cleared (trial boot): not now, but soon */
+        r = flash_trial_pending() ? RELOAD_ERR_STATE : reload_check();
         if (r == RELOAD_OK && hid_cmd[1]) reload_armed = 1u;
     }
     hid_resp_buf[2] = r;

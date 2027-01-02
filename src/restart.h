@@ -3,6 +3,7 @@
 #define RESTART_H
 
 #include <stdint.h>
+#include "board.h"
 
 /*
  * Start the firmware in code RAM again without a power cycle. The host writes XDATA 0xFFFF = 1 for that
@@ -12,7 +13,7 @@
  *
  * restart_reload() is the MS2130S's start after a flash (HID_OP_RELOAD; the other boards: reload.h): it resets
  * the 8051 into the mask ROM, which loads the image from the flash as after a power-up. No note then, so the
- * new run is a cold start with its own trial boot (flash_update.c). With an image it does not accept, the ROM
+ * new run is a cold start with its own trial boot (trial_boot.c). With an image it does not accept, the ROM
  * starts its USB loader.
  *
  * A note above the linker's area, which the startup code does not clear, tells main() about it:
@@ -27,6 +28,11 @@
 extern __xdata uint8_t restart_dbg_why;   /* how this run began: one of these */
 uint8_t restart_init(void);          /* early in main(): returns restart_dbg_why */
 void restart_usb_works(void);        /* a host has used the card for a while, or writes a new image */
+#if defined(BOARD_MS2130S) || defined(HAS_TRIAL_BOOT)
+void restart_usb_tick(uint8_t configured);  /* ~10 Hz: once a host has kept the card configured for 3 s, USB works */
+#else
+#define restart_usb_tick(configured) ((void)0)
+#endif
 void restart_request(uint8_t val);   /* the host wrote val to 0xFFFF */
 void restart_go(void);               /* now, with restart_note[3] set (also from the S boards' watchdog). Does not return */
 

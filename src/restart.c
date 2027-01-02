@@ -3,6 +3,7 @@
 #include "board.h"
 #include "restart.h"
 #include "flash_update.h"
+#include "trial_boot.h"
 #include "uvc.h"
 #include "audio.h"
 
@@ -31,6 +32,19 @@ void restart_usb_works(void) {
     restart_note[4] = 1u;
 }
 
+#if defined(BOARD_MS2130S) || defined(HAS_TRIAL_BOOT)
+#define USB_WORKS_TICKS  30u     /* ~3 s */
+void restart_usb_tick(uint8_t configured) {
+    static __xdata uint8_t ticks;
+    if (ticks >= USB_WORKS_TICKS) return;
+    if (!configured) ticks = 0u;
+    else if (++ticks >= USB_WORKS_TICKS) {
+        restart_usb_works();
+        flash_trial_usb_works();
+    }
+}
+#endif
+
 #ifdef BOARD_MS2130S
 void restart_request(uint8_t val) {
     /* The old firmware is still the one in RAM, but a half-written image needs it to go on */
@@ -48,13 +62,12 @@ void restart_reload(void) {
 
 /* 100..200 ms after the request, so that the host has had its answer. The streams end one poll earlier. */
 void restart_tick(void) {
-    if (!restart_ticks) return;
+    /* While the image's first 4 KB are being written again, the header is only in RAM until that is done */
+    if (!restart_ticks || flash_trial_writing()) return;
     if (flash_update_state == FLASH_UPDATE_ACTIVE) {
         restart_ticks = 0u;
         return;
     }
-    /* The image's first 4 KB are being written again; the header is only in RAM until that is done */
-    if (trial_dbg_state >= TRIAL_CHECK && trial_dbg_state <= TRIAL_WRITE) return;
     if (--restart_ticks) {
         audio_stream_stop();
         uvc_stream_stop();
@@ -66,7 +79,7 @@ void restart_tick(void) {
 #else
 void restart_request(uint8_t val) {
     /* While the image's first 4 KB are being written again, the header is only in RAM */
-    if (!(val & 1u) || (trial_dbg_state >= TRIAL_CHECK && trial_dbg_state <= TRIAL_WRITE)) return;
+    if (!(val & 1u) || flash_trial_writing()) return;
     restart_note[3] = RESTART_REQUEST;
     restart_go();
 }

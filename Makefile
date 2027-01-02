@@ -59,7 +59,7 @@ ifeq ($(BOARD),ms2131s)
 SRCS += src/hdmitx.c src/codec.c
 endif
 # Its own video driver instead of these. It enters its ROM loader with a reset (src/restart_rom.c), so no reload.c
-SRCS := $(filter-out src/video.c src/video_clock.c src/video_want.c src/video_timing.c src/genlock.c,$(SRCS)) src/video_s.c src/flash_update.c src/restart.c src/restart_rom.c
+SRCS := $(filter-out src/video.c src/video_clock.c src/video_want.c src/video_timing.c src/genlock.c,$(SRCS)) src/video_s.c src/flash_update.c src/flash_image.c src/restart.c src/restart_rom.c
 # That reset must be at an address where it was seen to work (src/restart_rom.c). The image has a fixed size, so this
 # makes it no longer, but the firmware must end below. `make verify` checks the bytes there.
 LDFLAGS += -Wl-bRSTROM=0xF800
@@ -70,7 +70,7 @@ else
 # 0xF6EB bytes of code whatever the firmware's own size; the bytes in between stay 0xFF, which the flash tool does
 # not write.
 # PACK_CHECK: `make verify` fails when the bytes are not there, or when the firmware has grown into them.
-SRCS += src/reload.c src/reload_catch.c src/handover.c src/flash_update.c src/restart.c
+SRCS += src/reload.c src/reload_catch.c src/handover.c src/restart.c
 LDFLAGS += -Wl-bRLDSW=0xF20B -Wl-bRLDCATCH=0xF6E3
 # hw.c, main.c and video_want.c go between the two pieces (RLDGAP, 1,203 B from 0xF230 on): they are there on every board, and the MS2131
 # needs the room below.
@@ -88,6 +88,12 @@ SEG_edid = --codeseg RLDEND
 PACK_CHECK += --max-code-len FBCC
 else
 PACK_CHECK += --code-len F6EB
+endif
+endif
+ifneq ($(RELEASE),1)
+SRCS += src/trial_boot.c
+ifndef S_TEMPLATE
+SRCS += src/flash_image.c    # the S boards' update needs it in a release, too
 endif
 endif
 # The flash is nearly full, so each file gets the optimizations that make it smallest, as far as the
@@ -301,6 +307,7 @@ test: $(wildcard tests/*_test.c tests/test_*.h) tests/nosig_check.py tests/pack_
 	$(TEST_CC) $(AS_MS2130S) tests/flash_update_test.c -o $(B)/flash_update_test
 	$(TEST_CC) $(AS_MS2130) tests/flash_update_test.c -o $(B)/flash_trial_test
 	$(TEST_CC) $(AS_MS2130S) tests/restart_test.c -o $(B)/restart_test
+	$(TEST_CC) $(AS_MS2130S) -DRELEASE tests/restart_test.c -o $(B)/restart_test_release
 	$(TEST_CC) $(AS_MS2130S) -Wno-int-to-pointer-cast -Wno-unknown-pragmas -fno-sanitize=alignment tests/hdmirx_s_test.c -o $(B)/hdmirx_s_test
 	$(TEST_CC) $(AS_MS2130S) -Wno-int-to-pointer-cast -Wno-unknown-pragmas -fno-sanitize=alignment tests/video_s_test.c -o $(B)/video_s_test
 	$(TEST_CC) $(AS_MS2130S) -Wno-int-to-pointer-cast -Wno-unknown-pragmas -fno-sanitize=alignment,shift tests/audio_s_test.c -o $(B)/audio_s_test
@@ -316,6 +323,7 @@ test: $(wildcard tests/*_test.c tests/test_*.h) tests/nosig_check.py tests/pack_
 	$(B)/flash_update_test
 	$(B)/flash_trial_test
 	$(B)/restart_test
+	$(B)/restart_test_release
 	$(B)/hdmirx_s_test
 	$(TEST_CC) -Wno-unknown-pragmas -Wno-unused -Wno-int-to-pointer-cast $(LINK_REACHED) tests/hdmirx_test.c -o $(B)/hdmirx_test
 	$(B)/hdmirx_test
@@ -365,7 +373,7 @@ test: $(B)/fw_version.h
 # Leave local research, backups and release artifacts alone.
 GENERATED = raw/* long/* outline.stamp short.stamp *.rel *.asm *.lst *.rst *.sym open_ms2130.ihx open_ms2130.lk open_ms2130.map \
             open_ms2130.mem open_ms2130.bin fw_version.h open-ms2130-ctl open-ms2130-ctl.exe \
-            ctl_win_test.exe hdmitx_test hdmitx_s_test codec_test codec_s_test audio_clock_test flash_tool_test spi_flash_test flash_update_test flash_trial_test restart_test hdmirx_s_test hdmirx_test hdmirx_test_ms2130 video_s_test audio_s_test audio_s31_test nosig_test nosig_s_test nosig_frames/* \
+            ctl_win_test.exe hdmitx_test hdmitx_s_test codec_test codec_s_test audio_clock_test flash_tool_test spi_flash_test flash_update_test flash_trial_test restart_test restart_test_release hdmirx_s_test hdmirx_test hdmirx_test_ms2130 video_s_test audio_s_test audio_s31_test nosig_test nosig_s_test nosig_frames/* \
             open-ms2130-flash open-ms2130-flash.exe settings_test audio_clock_test_ms2130 usb_hid_test usb_hid_test_ms2130 usb_hid_s_test uvc_test uvc_s_test \
             flash_tool_hid_test flash_select_test flash_win_select_test ctl_test \
             settings_test_ms2130 cpu_clock_test dwc3_test handover_test video_clock_test video_clock_test_ms2130 video_timing_test genlock_test

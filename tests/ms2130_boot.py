@@ -85,8 +85,9 @@ def signal(build, seed):
 def simulate(build, board, case):
     # hdmirx_poll() runs in the main loop only, usb_hid_poll() also in waits
     poll = symbol(build, "usb_hid_poll" if case in ('new', 'known') else "hdmirx_poll")
-    state, why = symbol(build, "trial_dbg_state"), symbol(build, "restart_dbg_why")
+    why = symbol(build, "restart_dbg_why")
     trial = "_flash_trial_poll " in (build / "open_ms2130.map").read_text()
+    state = symbol(build, "trial_dbg_state") if trial else 0x6006     # a release has none: a byte that stays 0
     answer = static(build, "hid_cmd", "hid_resp_buf")
     cmds = start(build, poll, KNOWN if case in ('known', 'restart', 'reload') else NEW) + ['run'] * 6
     fast_clock = put(CPU_CLK, [int(board == "ms2130")])

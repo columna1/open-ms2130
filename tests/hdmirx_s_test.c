@@ -393,7 +393,7 @@ static unsigned trial_calls;
 uint8_t usb_hid_is_configured(void) { return 1; }
 void usb_hid_retry_tick(void) {}
 void restart_tick(void) { }
-void flash_trial_tick(uint8_t configured) { CHECK(configured == 1); trial_calls++; }
+void restart_usb_tick(uint8_t configured) { CHECK(configured == 1); trial_calls++; }
 
 int main(void) {
     test_init(); test_modes(); test_slow_loop(); test_loss(); test_first_range(); test_colour_after_loss(); test_late_infoframe(); test_dvi_after_hdmi(); test_watch(); test_avmute(); test_deep_colour(); test_equalizer(); test_no_timing(); test_dead_phy(); test_edid();

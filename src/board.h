@@ -8,7 +8,7 @@
 #define HAS_CODEC               /* codec.c: 3.5 mm jacks, if the card has them */
 #endif
 
-/* flash_update.c: a new image that never gets USB working is not started again. A release (make release) doesn't have
+/* trial_boot.c: a new image that never gets USB working is not started again. A release (make release) doesn't have
  * it: its images have run on cards before */
 #ifndef RELEASE
 #define HAS_TRIAL_BOOT

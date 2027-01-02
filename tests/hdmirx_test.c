@@ -31,7 +31,7 @@ void video_genlock_poll(void) {}
 void audio_watchdog_poll(void) {}
 uint8_t usb_hid_is_configured(void) { return 1; }
 static unsigned trial_ticks;
-void flash_trial_tick(uint8_t configured) { CHECK(configured == 1); trial_ticks++; }
+void restart_usb_tick(uint8_t configured) { CHECK(configured == 1); trial_ticks++; }
 uint8_t audio_poll_rate(void) { return 0; }
 void audio_on_hdmi_lock(void) {}
 uint8_t settings_get(uint8_t field) { (void)field; return 0xFFu; }

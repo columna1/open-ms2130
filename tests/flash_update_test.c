@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* Host test for src/flash_update.c and the waits in src/spi_flash.c, on a simulated SPI NOR. Built for the MS2130S, and
- * for the MS2130, which has the same trial boot as the MS2131, and where the host erases and writes the image itself */
+/* Host test for src/trial_boot.c, src/flash_update.c and the waits in src/spi_flash.c, on a simulated SPI NOR. Built for
+ * the MS2130S, and for the MS2130, which has the same trial boot as the MS2131, and where the host erases and writes the image itself */
 #define TEST_SFRS
 #include "test_common.h"
 
@@ -104,7 +104,13 @@ void usb_hid_drain_long(void) { drains++; }
 static int usb_works;
 void restart_usb_works(void) { usb_works = 1; }
 #include "../src/spi_flash.c"
+#include "../src/flash_image.c"
+#include "../src/trial_boot.c"
+#ifdef BOARD_MS2130S
 #include "../src/flash_update.c"
+#else
+#include "../src/flash_update.h"
+#endif
 #include "../src/settings.c"
 static uint8_t hpd;
 void hdmirx_set_hpd_policy(uint8_t p) { hpd = p; }
@@ -197,24 +203,21 @@ static int steps(int n) {
 }
 static void boot(void) {
     reset(); memcpy(flash, image, IMAGE_LEN); flash_update_abort();
-    trial_dbg_cleared = 0; trial_dbg_state = TRIAL_OFF; trial_ticks = 0; spi_erasing = 0;
+    trial_dbg_cleared = 0; trial_dbg_state = TRIAL_OFF; spi_erasing = 0;
     flash_trial_clear_header(0);
     CHECK(trial_dbg_state == TRIAL_WAIT && !bootable());
 }
-static void configured(void) { for (int i = 0; i < 30; i++) flash_trial_tick(1); CHECK(trial_dbg_state == TRIAL_CHECK); }
+static void configured(void) { flash_trial_usb_works(); CHECK(trial_dbg_state == TRIAL_CHECK); }    /* restart_usb_tick() */
 
 static void test_restore(void) {
     unsigned total, ops;
     boot(); steps(100); CHECK(writes == 1);              /* no host, no write */
-    for (int i = 0; i < 100; i++) flash_trial_tick(i % 30 != 29); /* never 3 s in one go */
-    steps(100); CHECK(writes == 1 && trial_dbg_state == TRIAL_WAIT);
-    flash_trial_tick(0); configured();
-    flash_trial_tick(0);                                 /* once begun it carries on */
+    configured();
     total = steps(1000); ops = writes;
     CHECK(trial_dbg_state == TRIAL_DONE && bootable() && marked());
     CHECK(erases[0] == 1 && ops == 1 + 1 + 16 + 1);
     for (unsigned s = 1; s < FLASH_SIZE / 4096; s++) CHECK(!erases[s]);
-    flash_trial_tick(1); flash_trial_poll(); CHECK(writes == ops);
+    flash_trial_usb_works(); flash_trial_poll(); CHECK(writes == ops);
 
     /* flash holds something else than the running program: nothing is erased */
     static const unsigned at[] = { 0x08, 0x30, 0x123, 0xFFF, IMAGE_LEN - 4, IMAGE_LEN - 3 };
@@ -244,7 +247,7 @@ static void test_restore(void) {
 }
 
 static void start(uint8_t why) {                         /* what the startup code clears, then main() */
-    trial_dbg_cleared = 0; trial_dbg_state = TRIAL_OFF; trial_ticks = 0; spi_erasing = 0; usb_works = 0;
+    trial_dbg_cleared = 0; trial_dbg_state = TRIAL_OFF; spi_erasing = 0; usb_works = 0;
     flash_trial_clear_header(why);
 }
 
@@ -255,8 +258,7 @@ static void test_mark(void) {
     for (int i = 0; i < 50; i++) {
         start(RESTART_COLD); CHECK(trial_dbg_state == TRIAL_OFF && !trial_dbg_cleared);
         if (i & 1) {
-            for (int k = 0; k < 29; k++) flash_trial_tick(1);
-            CHECK(!usb_works); flash_trial_tick(1); CHECK(usb_works);
+            flash_trial_usb_works();
             steps(20);
         }
     }
@@ -267,8 +269,8 @@ static void test_mark(void) {
     start(RESTART_HUNG); CHECK(writes == 1 && trial_dbg_state == TRIAL_WAIT);
     /* ...until a host has used the card after all, also across one more restart */
     start(RESTART_REQUEST);
-    for (int i = 0; i < 30; i++) flash_trial_tick(1);
-    steps(1000); CHECK(usb_works && trial_dbg_state == TRIAL_DONE && bootable() && marked());
+    flash_trial_usb_works();
+    steps(1000); CHECK(trial_dbg_state == TRIAL_DONE && bootable() && marked());
 #ifdef BOARD_MS2130S
     /* A backup with the mark is written without it, one with the stock date as it is */
     for (int stock = 0; stock < 2; stock++) {
