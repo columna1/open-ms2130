@@ -645,14 +645,19 @@ static int hid_read(uint8_t *buf, unsigned addr, unsigned len) {
     return 0;
 }
 
+/* The first 8 bytes of the flash, over HID, which every firmware has */
+static int read_start(uint8_t v[8]) {
+    int r = hid_page_cmd(OP_FLASH_READ, 0);
+    if (!r) r = hid_set((uint8_t[8]){ OP_FLASH_READ }, TIMEOUT);
+    return r ? r : hid_get(v);
+}
+
 /* Without the fast protocol: firmware that does not know the report framing of a HID class
  * driver answers every report with zeros. No image and no erased flash starts like that. */
 static int hid_check(void) {
     static const uint8_t none[8] = { 0 };
     uint8_t v[8];
-    int r = hid_page_cmd(OP_FLASH_READ, 0);
-    if (!r) r = hid_set((uint8_t[8]){ OP_FLASH_READ }, TIMEOUT);
-    if (!r) r = hid_get(v);
+    int r = read_start(v);
     if (r) return fail("Reading", r);
     if (memcmp(v, none, 8)) return 0;
     fprintf(stderr, "REFUSED: the card answers with zeros only. Nothing was written. open-ms213x from before the\n"
@@ -877,7 +882,7 @@ static int not_back(void) {
  * before, so a second card with the same serial number, or without one, is not taken for it.
  * With LEFT_BY_LISTING that only counts after a listing with fewer: the old device may still be
  * listed for a moment after the first error. The card is let go of before the first of these
- * listings, and not opened again.
+ * listings.
  */
 static int start_image(const struct image *m, uint16_t pid) {
     uint8_t v[8];
@@ -949,6 +954,37 @@ static int start_from_rom(uint16_t pid) {
     }
     if (!left) return 1;
     return not_back();
+}
+
+/*
+ * After a start by this tool: may the card be unplugged? The first start of a development build takes the magic out of the
+ * flash before USB, and writes it back once USB has worked for 3 s (src/trial_boot.c). A release leaves it there.
+ * Returns 1 = it is there, 0 = not within 10 s, -1 = can't tell: an image with a build date, so perhaps not one of ours,
+ * more than one card that it could be, or a card that can't be opened or read.
+ */
+#define HEADER_TRIES 20
+#define HEADER_MS    500        /* not more often: constant requests would make the card's 3 s longer */
+static int wait_header(const struct image *m, uint16_t pid) {
+    char sn[sizeof card_sn] = "";
+    uint8_t v[8];
+    int roms, same, answered = 0;
+
+    if (m->d[0x0C] != 0xFF || m->d[0x0D] != 0xFF) return -1;
+    sleep_ms(HEADER_MS);        /* the system may still be setting up the device and its access rights */
+    if ((same = scan_cards(pid, &roms)) < 0) return -1;
+    /* out of an MS2130S ROM loader, the card has another serial number now */
+    if (same == 1) memcpy(sn, card_sn, sizeof sn);
+    if (!sn[0] && (listed != 1 || roms)) return -1;
+    close_card();               /* libusb: a new context, see count_cards() */
+    if (usb_init() || open_card(sn[0] ? sn : NULL)) return -1;
+    for (int i = 0; i < HEADER_TRIES; i++) {
+        if (!read_start(v)) {
+            if (v[0] == 0x3C && v[1] == 0xC3) return 1;
+            answered = 1;
+        }
+        sleep_ms(HEADER_MS);
+    }
+    return answered ? 0 : -1;
 }
 
 static void usage(void) {
@@ -1046,12 +1082,21 @@ int main(int argc, char **argv) {
             puts("Verified: the flash matches the image");
             r = 0;
             if (!verify_only) {
-                int started = no_start ? 1 : !card.board && card.s ? start_from_rom(target->pid) : start_image(&img, target->pid);
-                if (started == 0) puts("The card restarted and runs the new firmware");
+                int ready = -1, started = no_start ? 1 : !card.board && card.s ? start_from_rom(target->pid) : start_image(&img, target->pid);
+                if (started == 0) {
+                    puts("The card restarted and runs the new firmware");
+                    ready = wait_header(&img, target->pid);
+                }
                 else if (started > 0) puts("Unplug and replug the card to start it");
                 else r = 1;
+                if (ready > 0) puts("The card can be unplugged now");
+                else if (ready == 0) {
+                    puts("It has not made its image bootable within 10 s. Leave it connected and check with -v: as long as that\n"
+                         "says DIFFERENT, the card has to be flashed again after it was unplugged");
+                    r = 1;
+                }
                 /* The image doesn't tell a release from a development build */
-                if (!r) puts("Leave it connected for 5 more seconds if this is a development build: unplugged earlier, it may have to be\n"
+                else if (!r) puts("Leave it connected for 5 more seconds if this is a development build: unplugged earlier, it may have to be\n"
                              "flashed again");
             }
         } else if (target->pid == PID_MS2131 && i >= SERIAL_ADDR && i < SERIAL_ADDR + 8)
