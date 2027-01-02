@@ -39,7 +39,7 @@
 
 /* The firmware must reach USB with a flash that does not answer: after an error the rest of that operation returns
  * at once, the next one starts afresh. */
-__xdata uint8_t spi_flash_error;
+__bit spi_flash_error;
 static __xdata uint8_t spi_erasing;   /* spi_flash_erase_start() not finished yet */
 static void spi_op_begin(void);
 

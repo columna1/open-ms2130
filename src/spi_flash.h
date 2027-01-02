@@ -7,8 +7,8 @@
 #define SPI_PAGE_SIZE 256
 #define SPI_UID_LEN   16u
 
-/* Nonzero if the last operation got no answer from the flash or the flash stayed busy */
-extern __xdata uint8_t spi_flash_error;
+/* The last operation got no answer from the flash, or the flash stayed busy. A bit, because it is read for every byte */
+extern __bit spi_flash_error;
 #ifdef BOARD_MS2130S
 /* Whole-page transfers through the controller's 4-byte queue, like stock */
 void spi_flash_read_page_fast(uint32_t addr, __xdata uint8_t *buf);
