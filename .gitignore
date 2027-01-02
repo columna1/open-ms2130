@@ -2,6 +2,7 @@ build/
 build-ms2131/
 build-ms2130s/
 build-ms2131s/
+build*-release/
 *.ihx
 *.lk
 *.lst

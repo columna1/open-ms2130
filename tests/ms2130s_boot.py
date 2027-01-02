@@ -76,7 +76,7 @@ def run_simulator(build, cmds, poll):
     return out.decode()
 
 
-MARK = [0x4f, 0x4b]     # in the header of an image that has had USB working (src/flash_update.h)
+MARK = [0x4f, 0x4b]     # in the header of an image that has had USB working (src/flash_image.h)
 # SPI bytes at the start: read the header's first 14 bytes, program the magic to 00 00, read again
 CLEAR_HEADER = bytes.fromhex("03 00 00 00" + "ff" * 14 + "06 02 00 00 00 00 00 05 ff 03 00 00 00 ff ff")
 
@@ -84,7 +84,10 @@ CLEAR_HEADER = bytes.fromhex("03 00 00 00" + "ff" * 14 + "06 02 00 00 00 00 00 0
 def simulate(build, ss, dead_flash=False, hang=False, restart=False, reload=False):
     symbols = (build / "open_ms2130.map").read_text()
     poll = int(re.search(r"C:\s+([\dA-Fa-f]+)\s+_usb_hid_poll\b", symbols)[1], 16)
-    cleared = int(re.search(r"D:\s+([\dA-Fa-f]+)\s+_trial_dbg_cleared\b", symbols)[1], 16)
+    trial_boot = "_flash_trial_poll " in symbols        # not in a release: no byte to the flash before USB
+    # a release has none of the trial boot's variables: bytes that stay 0
+    cleared, trial_state = (int(re.search(rf"D:\s+([\dA-Fa-f]+)\s+_trial_dbg_{s}\b", symbols)[1], 16) if trial_boot else a
+                            for s, a in (("cleared", 0x6010), ("state", 0x6018)))
     listing = (build / "spi_flash.rst").read_text()
     store = re.search(r"^ +([0-9A-F]+) F5 C9 .*mov\s+_SPIDAT,a", listing, re.M)
     after_store = int(store[1], 16) + 2
@@ -132,14 +135,16 @@ def simulate(build, ss, dead_flash=False, hang=False, restart=False, reload=Fals
         for a, h in found:
             first.setdefault(int(a, 16), bytes.fromhex(h))
         boot, again = (b"".join(r[a] for a in range(0x6200, 0x6228, 8)) for r in (first, rows))
-        assert boot[:18] == CLEAR_HEADER[:18] and 6 not in boot and not first[cleared][0], boot.hex()
+        assert (boot[:18] == CLEAR_HEADER[:18] or not trial_boot) and 6 not in boot and not first[cleared][0], boot.hex()
         record = rows[0x1fc0] + rows[0x1fc8]
         assert record[:3] == bytes([0xa5, 0x5a, 1]), record.hex()
         assert record[8:10] == bytes([0xff, 0xf0]), record.hex()  # PC of the loop
         if hang == 'late':
             assert rows[why][0] == 0x80 and 6 not in again and not rows[cleared][0], again.hex()
         else:
-            assert rows[why][0] == 0x81 and again[:33] == CLEAR_HEADER and rows[cleared][0] == 1, again.hex()
+            assert rows[why][0] == 0x81, rows[why].hex()
+            if trial_boot: assert again[:33] == CLEAR_HEADER and rows[cleared][0] == 1, again.hex()
+            else: assert 6 not in again, again.hex()
         print(f"A simulated hang {'after' if hang == 'late' else 'before'} USB had worked restarted the firmware and left its address")
         return
     pos = 0
@@ -189,8 +194,8 @@ def simulate(build, ss, dead_flash=False, hang=False, restart=False, reload=Fals
 
     if restart:
         # "open-ms2130-ctl restart" writes FFFF = 1. The flash header is valid by now
-        core, why, trial = (int(re.search(rf"[CD]:\s+([\dA-Fa-f]+)\s+_{s}\b", symbols)[1], 16)
-                            for s in ("dwc3_core_init", "restart_dbg_why", "trial_dbg_state"))
+        core, why = (int(re.search(rf"[CD]:\s+([\dA-Fa-f]+)\s+_{s}\b", symbols)[1], 16)
+                     for s in ("dwc3_core_init", "restart_dbg_why"))
         cmds.extend([f'break {core:#x}', 'commands 7 dx 0x5700 0x5707;run'])
         cmds.extend(['run'] * 150)      # the waits in hdmirx_init() poll USB too: get to the main loop
         report("b6 ff ff 01")
@@ -198,7 +203,7 @@ def simulate(build, ss, dead_flash=False, hang=False, restart=False, reload=Fals
                      put(0x4704, [0, 0, 0, 0x80])])   # DCTL reads as running
         for n in range(1, 4):   # the 10 Hz poll looks at the USB time in DSTS every 8th pass, then takes 8 more
             cmds.extend([put(0x470c, struct.pack("<I", (1 << 22) | (n * 900) << 3 | (4 if ss else 0)))] + ['run'] * 20)
-        cmds.extend(['dx 0x6200 0x620f', f'dx {why:#x} {why + 7:#x}', f'dx {trial:#x} {trial + 7:#x}', 'dx 0x1fc0 0x1fc7',
+        cmds.extend(['dx 0x6200 0x620f', f'dx {why:#x} {why + 7:#x}', f'dx {trial_state:#x} {trial_state + 7:#x}', 'dx 0x1fc0 0x1fc7',
                      'dx 0x1fe4 0x1feb', 'dx 0xf060 0xf067'])
         pos = 0                 # a new event buffer
         events(0x101, 0x201)
@@ -209,36 +214,38 @@ def simulate(build, ss, dead_flash=False, hang=False, restart=False, reload=Fals
         assert rows[0x5700][-1][4:] == bytes.fromhex("00 00 00 40"), rows[0x5700][-1].hex()
         # The header was read and left alone, with nothing to put back; not a watchdog restart
         sent = rows[0x6200][-1] + rows[0x6208][-1]
-        assert sent[:4] == bytes([3, 0, 0, 0]) and 6 not in sent, sent.hex()
-        assert rows[trial][-1][0] == 0 and rows[0x1fc0][-1][:3] == bytes([0xa5, 0x5a, 0]) and rows[0x1fe4][-1][0] == 0
+        assert (sent[:4] == bytes([3, 0, 0, 0]) or not trial_boot) and 6 not in sent, sent.hex()
+        assert rows[trial_state][-1][0] == 0 and rows[0x1fc0][-1][:3] == bytes([0xa5, 0x5a, 0]) and rows[0x1fe4][-1][0] == 0
         assert rows[0x3c08][-1][:4] == bytes.fromhex(f"5f 34 {PID} 21"), rows[0x3c08][-1].hex()   # USB ID
         print("A simulated restart on request connected again")
         return
 
     if reload:
         # HID A4: into the ROM with a reset. Here the "ROM" starts the same program again
-        why, trial, clear = (int(re.search(rf"D:\s+([\dA-Fa-f]+)\s+_{s}\b", symbols)[1], 16)
-                                   for s in ("restart_dbg_why", "trial_dbg_state", "trial_dbg_cleared"))
+        why = int(re.search(r"D:\s+([\dA-Fa-f]+)\s+_restart_dbg_why\b", symbols)[1], 16)
         ask, answer = "a4 01 4c 44", "a1 01 01 03 04 00 09 00"
         cmds.extend(['set mem sfr 0xfa 1', 'break sfr w 0xfe',
                      'commands 7 expression xram[0x6008]=sfr[0xfa]+2;expression xram[0x6009]=xram[0x6009]+1;pc 0;run'])
         cmds.extend(['run'] * 150)
         header = ['fill xram 0x6100 0x61ff 0x5a', put(0x6104, [0x3c, 0xc3]), put(0x6000, [0])]
-        cmds.extend([put(trial, [1])] + header)
-        report(ask)             # the header is not written back yet: refused
-        control(answer)
-        cmds.extend([put(trial, [5])] + header)
+        if trial_boot:
+            cmds.extend([put(trial_state, [1])] + header)
+            report(ask)             # the header is not written back yet: refused
+            control(answer)
+            cmds.append(put(trial_state, [5]))
+        cmds.extend(header)
         report(ask)
         control(answer)
         cmds.extend(header + [put(0x611f, [0, 0]), put(0x4704, [0, 0, 0, 0x80])])
         for n in range(1, 4):
             cmds.extend([put(0x470c, struct.pack("<I", (1 << 22) | (n * 900) << 3 | (4 if ss else 0)))] + ['run'] * 20)
-        cmds.extend(['dx 0x6008 0x600f', f'dx {why:#x} {why + 7:#x}', f'dx {clear:#x} {clear + 7:#x}'])
+        cmds.extend(['dx 0x6008 0x600f', f'dx {why:#x} {why + 7:#x}', f'dx {cleared:#x} {cleared + 7:#x}'])
         rows = dumps(run_simulator(build, cmds, poll))
         answers = [r[1:4] for r in rows[0x3c00] if r[1] == 0xa4]
-        assert answers[0] == bytes([0xa4, 1, 5]) and answers[-1] == bytes([0xa4, 1, 0]), answers
+        assert answers[0] == bytes([0xa4, 1, 5 if trial_boot else 0]) and answers[-1] == bytes([0xa4, 1, 0]), answers
         assert rows[0x6008][-1][:2] == bytes([2, 1]), rows[0x6008][-1].hex()    # FA was 0, one reset
-        assert rows[why][-1][0] == 0 and rows[clear][-1][0] == 1    # a cold start with its own trial boot
+        assert rows[why][-1][0] == 0    # a cold start, with its own trial boot
+        if trial_boot: assert rows[cleared][-1][0] == 1
         print("A simulated reload went through the ROM's reset")
         return
 
@@ -286,8 +293,8 @@ def simulate(build, ss, dead_flash=False, hang=False, restart=False, reload=Fals
         print("Simulated boot with a dead flash reached USB")
         return
     boot = b"".join(rows[addr][0] for addr in range(0x6200, 0x6228, 8))
-    assert boot[:33] == CLEAR_HEADER, boot.hex()
-    assert rows[cleared][0][0] == 1
+    if trial_boot: assert boot[:33] == CLEAR_HEADER and rows[cleared][0][0] == 1, boot.hex()
+    else: assert 6 not in boot, boot.hex()
     assert rows[0xd140][0] == bytes.fromhex("20 02 00 20 00 03 00 00")
     assert rows[0xd148][0] == bytes.fromhex("64 00 00 00 00 00 00 00")
     assert rows[0xf738][0][4:6] == bytes([2, 3])

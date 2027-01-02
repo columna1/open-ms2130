@@ -10,12 +10,12 @@
 #include "ms2130_regs.h"
 #include "board.h"
 #include "spi_flash.h"
+#include "flash_image.h"
 #include "flash_update.h"
+#include "trial_boot.h"
 #include "uvc.h"
 #include "audio.h"
-#ifdef BOARD_MS2130S
 #include "restart.h"
-#endif
 #include "hdmirx.h"
 #include "nosig.h"
 #include "video.h"
@@ -81,8 +81,9 @@ __bit hid_reload_now;
  * 21: 2560x1440 at 60 fps: 273 MHz SDRAM clock (page 9 d3 b2..0 = 4), 309 MHz USB bus clock (d4 = 2)
  * 22: HID_CFG_PILLARBOX = 2 native (MS2130/MS2131), page 18 (where the picture is in the UVC frame)
  * 23: the fast USB bus clock was 336 MHz, for 2560x1440 at 60 fps too (page 9 d4 = 1, no 2)
- * 24: page 9 d4 as in 20 to 22 again: 1 = 320 MHz, 2 = 309 */
-#define HID_STATUS_PROTO_VER    24u
+ * 24: page 9 d4 as in 20 to 22 again: 1 = 320 MHz, 2 = 309
+ * 25: HID_OP_RELOAD: result 6, and 5 has one meaning on all boards */
+#define HID_STATUS_PROTO_VER    25u
 #define HID_STATUS_NUM_PAGES    19u
 #define HID_BUILD_RELOAD        0x04u  /* page 4 d4 b2 */
 
@@ -579,8 +580,9 @@ static void hid_handle_edid(void) {
 #define RELOAD_ERR_KEY       2u /* not 'L' 'D', or go is not 0 or 1 */
 #define RELOAD_ERR_NO_IMAGE  3u /* the flash does not start with an image header */
 #define RELOAD_ERR_NO_CATCH  4u /* the image in the flash has no hand-over catch */
-#define RELOAD_ERR_STATE     5u /* 0xFF10 is not 2: the chip would not switch to its ROM (see ROADMAP.md).
-                                * MS2130S: the firmware is still writing its header back after a start */
+#define RELOAD_ERR_NOT_YET   5u /* the header is not written back yet after a start (trial_boot.c) */
+#define RELOAD_ERR_STATE     6u /* 0xFF10 is not 2: the chip would not switch to its ROM (see ROADMAP.md).
+                                * 5 before status protocol 25 */
 
 #define REG_ROM_SWITCH_OK 0xFF10u
 #ifndef RELOAD_CATCH_CODE       /* tests/usb_hid_test.c has its own */
@@ -588,15 +590,12 @@ static void hid_handle_edid(void) {
 #endif
 
 static uint8_t reload_check(void) {
-#ifdef BOARD_MS2130S
-    /* In the first seconds of a run the header is still cleared (trial boot): not now, but soon */
-    if (trial_dbg_state >= TRIAL_WAIT && trial_dbg_state <= TRIAL_WRITE) return RELOAD_ERR_STATE;
-#else
+#ifndef BOARD_MS2130S
     if (XREG(REG_ROM_SWITCH_OK) != 0x02u) return RELOAD_ERR_STATE;
 #endif
     flash_write_len = 0u; /* flash_page_buf is used here */
     spi_flash_read(0uL, flash_page_buf, 4u);
-    if (flash_page_buf[0] != FLASH_MAGIC0 || flash_page_buf[1] != FLASH_MAGIC1) return RELOAD_ERR_NO_IMAGE;
+    if (!flash_magic_ok(flash_page_buf)) return RELOAD_ERR_NO_IMAGE;
 #ifdef BOARD_MS2130S
     /* The ROM checks the rest. No image needs special code here: the ROM is entered by a reset (restart.c) */
     if (spi_flash_error) return RELOAD_ERR_NO_IMAGE;
@@ -622,7 +621,8 @@ static void hid_handle_reload(void) {
     uint8_t r = RELOAD_ERR_KEY;
     hid_resp_head();
     if (hid_cmd[1] <= 1u && hid_cmd[2] == 'L' && hid_cmd[3] == 'D') {
-        r = reload_check();
+        /* In the first seconds of a run the header is still cleared (trial boot): not now, but soon */
+        r = flash_trial_pending() ? RELOAD_ERR_NOT_YET : reload_check();
         if (r == RELOAD_OK && hid_cmd[1]) reload_armed = 1u;
     }
     hid_resp_buf[2] = r;
@@ -643,6 +643,7 @@ static void flash_erase_image(void) {
        else found there (blank flash, code) is left erased. */
     uint8_t keep = 1u;
     uint8_t i;
+    flash_trial_stop();
     spi_flash_read(FLASH_SERIAL_ADDR, flash_page_buf, FLASH_SERIAL_LEN);
     for (i = 0u; i < FLASH_SERIAL_LEN; i++) {
         if (flash_page_buf[i] > 9u) keep = 0u;
@@ -696,16 +697,8 @@ static void hid_handle_set_report(void) {
             break;
 
         case HID_OP_WRITE_XDATA: /* Write XDATA: B6 hi lo val */
-#ifdef BOARD_MS2130S
-            if (addr16 == 0xFFFFu) {    /* the MS2130's 8051 reset, which this chip doesn't have */
-                restart_request(hid_cmd[3]);
-                break;
-            }
-#elif CPU_X > 1u
-            /* "restart". Reset while it ran from PLL0, an MS2130 hung until a replug */
-            if (addr16 == REG_CPU_RESET) XREG(REG_CPU_CLK) = 0u;
-#endif
-            XREG(addr16) = hid_cmd[3];
+            if (addr16 == REG_CPU_RESET) restart_request(hid_cmd[3]);
+            else XREG(addr16) = hid_cmd[3];
             break;
 
         case HID_OP_READ_SFR: /* Read SFR: C5 sfr -> resp[2] */

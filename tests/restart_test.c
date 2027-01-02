@@ -5,8 +5,14 @@
 static uint8_t restart_note[5];
 #define restart_note restart_note
 #include "../src/flash_update.h"
+#include "../src/trial_boot.h"
 
-uint8_t trial_dbg_state, flash_update_state;
+uint8_t flash_update_state;
+#ifdef HAS_TRIAL_BOOT
+uint8_t trial_dbg_state;
+static int trial_starts;
+void flash_trial_usb_works(void) { trial_starts++; }
+#endif
 static int stopped;
 void audio_stream_stop(void) { stopped |= 1; }
 void uvc_stream_stop(void) { stopped |= 2; }
@@ -40,6 +46,17 @@ int main(void) {
     memset(restart_note, 0xA7, 5); memcpy(restart_note, magic, 3); restart_note[3] = RESTART_WATCHDOG;
     CHECK(restart_init() == RESTART_HUNG);      /* only a 1 counts */
 
+    /* USB works once a host has kept the card configured for 3 s in one go. Said once */
+    restart_note[4] = 0;
+    for (int i = 0; i < 100; i++) { restart_usb_tick(i % 30 != 29); CHECK(!restart_note[4]); }
+    restart_usb_tick(0);
+    for (int i = 0; i < 29; i++) { restart_usb_tick(1); CHECK(!restart_note[4]); }
+    restart_usb_tick(1); CHECK(restart_note[4] == 1);
+    for (int i = 0; i < 100; i++) restart_usb_tick(i % 40 != 0);
+#ifdef HAS_TRIAL_BOOT
+    CHECK(trial_starts == 1);
+#endif
+
     CHECK(!ticks(50));                          /* nobody asked */
     restart_request(0); CHECK(!ticks(50));      /* MS2130: bit 0 is the reset */
     restart_request(1);
@@ -53,6 +70,7 @@ int main(void) {
     flash_update_state = FLASH_UPDATE_DONE; CHECK(!ticks(50));
     restart_request(1); CHECK(ticks(50) == 2);
 
+#ifdef HAS_TRIAL_BOOT
     /* It waits while the start of the image is rewritten, but not for the 3 s before that */
     for (uint8_t s = TRIAL_CHECK; s <= TRIAL_WRITE; s++) {
         trial_dbg_state = s; restart_request(1); CHECK(!ticks(50) && !stopped);
@@ -60,6 +78,7 @@ int main(void) {
     }
     trial_dbg_state = TRIAL_WAIT; restart_request(1); CHECK(ticks(2) == 2);
     trial_dbg_state = TRIAL_FAILED; restart_request(1); CHECK(ticks(2) == 2);
+#endif
     /* A start of the image in flash: the same way out, but through the ROM and without a note */
     memset(restart_note, 0, 4);
     restart_reload(); CHECK(ticks(10) == 2 && restart_due == RESTART_DUE_ROM && !restart_note[3]);

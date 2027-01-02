@@ -18,6 +18,10 @@ static const uint8_t own_catch[8] = { 0x90, 0xFF, 0xFF, 0x74, 0x01, 0xF0, 0x80, 
 #define RELOAD_CATCH_CODE own_catch
 #include "../src/usb_hid.c"
 #include "../src/hid_cmd.c"
+#define restart_note (&xreg[RESTART_NOTE])
+#include "../src/restart.c"
+uint8_t trial_dbg_state;
+void flash_trial_stop(void) { trial_dbg_state = TRIAL_OFF; }
 
 #include "test_usb_events.h"
 
@@ -219,6 +223,8 @@ void spi_flash_read(uint32_t addr, __xdata uint8_t *buf, uint16_t len) {
     memcpy(buf, sim_flash + addr, len);
     flash_reads++;
 }
+static unsigned block_erases;
+void spi_flash_block_erase(uint32_t addr) { CHECK(addr == 0u && trial_dbg_state == TRIAL_OFF); block_erases++; }
 static uint8_t off_the_bus;
 void dwc3_leave(void) { CHECK(bus_fast == 0u && !streaming); off_the_bus++; }
 void reload_go(void) { CHECK(off_the_bus == reload_calls + 1u); reload_calls++; }
@@ -273,6 +279,10 @@ static void test_reload(void) {
     xreg[0xFF10] = 0;                                   /* the chip would not switch to its ROM */
     CHECK(reload_request(1, 'L', 'D') == RELOAD_ERR_STATE && flash_reads == 0u && !reload_armed && !hid_reload_now);
     xreg[0xFF10] = 2;
+    for (trial_dbg_state = TRIAL_WAIT; trial_dbg_state <= TRIAL_WRITE; trial_dbg_state++)    /* the header isn't back yet */
+        CHECK(reload_request(1, 'L', 'D') == RELOAD_ERR_NOT_YET && flash_reads == 0u && !reload_armed);
+    flash_erase_image();                                /* a new image comes: the trial of this one ends */
+    CHECK(trial_dbg_state == TRIAL_OFF && block_erases == 1u);
 
     /* A bus reset aborts the request, even after GET_REPORT has started its data stage. */
     for (int reading = 0; reading <= 1; reading++) {
@@ -316,22 +326,30 @@ static void test_reload(void) {
     CHECK(!reload_armed && !hid_reload_now);
     /* "not in this build" is a number hosts know, and nothing here answers it */
     CHECK(RELOAD_ERR_BOARD == 1u);
-    CHECK(HID_STATUS_PROTO_VER == 24u);
+    CHECK(HID_STATUS_PROTO_VER == 25u);
 }
 
-/* "restart" is a write of the host to 0xFFFF. The 8051 must not run from its PLL then (MS2130), and no other write
- * may touch its clock */
+/* "restart" is a write of the host to 0xFFFF, and only that one is a request. There is none while the image's header is
+ * only in RAM. The reset itself is assembly: tests/ms2130_boot.py runs it */
 static void test_cpu_reset(void) {
     static const uint8_t other[8] = { HID_OP_WRITE_XDATA, 0xF0, 0x00, 1 }, reset[8] = { HID_OP_WRITE_XDATA, 0xFF, 0xFF, 1 };
     start();
-    xreg[0xFF13] = 1;
+    restart_note[3] = 0;
     memcpy(hid_cmd, other, 8);
     hid_handle_set_report();
-    CHECK(xreg[0xF000] == 1 && xreg[0xFF13] == 1);
+    CHECK(xreg[0xF000] == 1 && restart_note[3] == 0);
     memcpy(hid_cmd, reset, 8);
     hid_handle_set_report();
-    CHECK(xreg[0xFFFF] == 1 && xreg[0xFF13] == (CPU_X > 1u ? 0 : 1));
-    xreg[0xFFFF] = xreg[0xFF13] = xreg[0xF000] = 0;
+    CHECK(restart_note[3] == RESTART_REQUEST && xreg[0xFFFF] == 0);
+    for (trial_dbg_state = TRIAL_OFF; trial_dbg_state <= TRIAL_FAILED; trial_dbg_state++) {
+        restart_note[3] = 0;
+        restart_request(0);             /* only bit 0 is the reset */
+        CHECK(restart_note[3] == 0);
+        restart_request(1);
+        CHECK(restart_note[3] == (trial_dbg_state < TRIAL_CHECK || trial_dbg_state > TRIAL_WRITE ? RESTART_REQUEST : 0));
+    }
+    trial_dbg_state = TRIAL_OFF;
+    restart_note[3] = xreg[0xF000] = 0;
 }
 
 /* --- status pages and settings keys (hid_fill_status(), hid_handle_config()) --- */

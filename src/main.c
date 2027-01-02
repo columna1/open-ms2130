@@ -3,9 +3,9 @@
 #include "ms2130_regs.h"
 #include "spi_flash.h"
 #include "hw.h"
-#ifdef BOARD_MS2130S
-#include "flash_update.h"
+#include "trial_boot.h"
 #include "restart.h"
+#ifdef BOARD_MS2130S
 #include "dwc3.h"
 #endif
 #include "usb_hid.h"
@@ -119,10 +119,6 @@ void main(void) {
     LED_IN_D = 0;
 #endif
 
-#if CPU_X > 1u
-    cpu_clock_init();
-#endif
-
     /* 1. Bring up hardware SPI & USB DWC3 / HID flasher interface FIRST */
     spi_flash_init();
 #ifdef BOARD_MS2130S
@@ -131,8 +127,13 @@ void main(void) {
         hdmirx_set_hpd(0u);
         dwc3_disconnect();
     }
-    /* Until a new image has had USB working for a while, the next power-up enters the ROM loader (flash_update.c) */
+#else
+    restart_init();
+#endif
+    /* Until a new image has had USB working for a while, the next power-up enters the ROM loader (trial_boot.c) */
     flash_trial_clear_header(restart_dbg_why);
+#if CPU_X > 1u
+    cpu_clock_init();   /* after that, because it could hang */
 #endif
     settings_init(); /* loads only: usb_hid_init() needs the force-USB 2.0 setting */
     usb_hid_init();
@@ -169,9 +170,8 @@ void main(void) {
 #endif
         uvc_poll();
         nosig_poll();
-#ifdef BOARD_MS2130S
         flash_trial_poll();
-#else
+#ifndef BOARD_MS2130S
         video_genlock_poll();
         if (gl_leave_60) video_leave_60();
 #endif

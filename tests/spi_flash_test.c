@@ -57,7 +57,7 @@ int main(void) {
     flash = WORKS;    all(1001, 1001);          /* waits until it is done, and no longer */
     flash = STUCK;    all(500000, 600000);      /* at least the 2 s that a 64 KB erase can take. Chip: over 15 s */
     flash = OPEN_BUS; all(100, 1000);
-    flash = DEAD;     all(100, 1000);
+    flash = DEAD;     all(0, 0);                /* gives up at the first byte without an answer */
     printf("spi_flash waits: ok\n");
     return 0;
 }

@@ -1,166 +1,17 @@
 /* SPDX-License-Identifier: MIT */
 #include "flash_update.h"
+#include "flash_image.h"
+#include "trial_boot.h"
 #include "spi_flash.h"
 #include "restart.h"
 
 /*
- * MS2130S image in flash: 48-byte header, 96 KB code, header and code checksums (big endian).
- * The header magic decides whether the mask ROM may boot it. It is written when a whole new image
- * with matching checksums has been programmed. The image's first boot clears it, and writes it back
- * with a mark (FLASH_MARK_AT) when USB has proven to work. An image with the mark is left alone.
+ * Firmware update of the MS2130S and MS2131S. The header's magic decides whether the mask ROM may boot the image, so it
+ * is only written when a whole new image with matching checksums has been programmed.
  */
 #define LAST_PAGE    0x0180u     /* 0x18000: last 48 code bytes, then the checksums */
 #define ERASE_END    0x019000uL
 #define NO_UPDATE    0xFFFFu
-
-/* 1 = this boot cleared the flash header */
-__xdata uint8_t trial_dbg_cleared;
-/* How far writing the header back has got, see flash_trial_poll() */
-__xdata uint8_t trial_dbg_state;
-static __xdata uint8_t trial_buf[SPI_PAGE_SIZE];
-static __xdata uint8_t trial_hdr[FLASH_HEADER_LEN];
-static __xdata uint8_t trial_ticks, trial_page;
-
-/* Is this the start of an image that the ROM boots? */
-static uint8_t magic_ok(const __xdata uint8_t *p) {
-    return p[0] == FLASH_MAGIC0 && p[1] == FLASH_MAGIC1;
-}
-
-static uint8_t mark_ok(const __xdata uint8_t *p) {
-    return p[FLASH_MARK_AT] == FLASH_MARK0 && p[FLASH_MARK_AT + 1u] == FLASH_MARK1;
-}
-
-/*
- * Trial boot of a new image: it runs from RAM, so clear its own header magic in flash before touching
- * USB. If USB never comes up, a replug finds no valid image and the ROM's USB loader (345f:0001)
- * takes over, without opening the case. Only write after reading the magic, and give up after two
- * failed writes: USB must come up even when the flash does not answer.
- *
- * One with the mark has passed that, and a boot must not wear the flash. If it hangs before USB has
- * worked in this run, the watchdog restarts it (RESTART_HUNG), and then its header is cleared as well.
- *
- * After any other restart (restart.c) a valid header stays: the program in RAM may no longer be the
- * image in flash, and then it could not write the header back. A header that this program had cleared
- * before the restart is put back as usual.
- */
-void flash_trial_clear_header(uint8_t why) {
-    uint8_t seen = why, failed = 0u;
-    for (uint8_t n = 0; n < 8u; n++) {
-        spi_flash_read(0uL, trial_buf, FLASH_MARK_AT + 2u);
-        if (magic_ok(trial_buf)) {
-            if (failed == 2u) return;
-            if (why != RESTART_HUNG && (why != RESTART_COLD || mark_ok(trial_buf))) return;
-            seen = 1u;
-            trial_buf[0] = 0u;
-            trial_buf[1] = 0u;
-            spi_flash_write_page(0uL, trial_buf, 2u);
-            if (spi_flash_error) failed++;
-        } else if (seen && trial_buf[0] == 0u && trial_buf[1] == 0u) {
-            trial_dbg_cleared = 1u;
-            trial_dbg_state = TRIAL_WAIT;
-            return;
-        } else {
-            spi_flash_read_uid(trial_buf); /* also takes the flash out of continuous-read mode */
-        }
-    }
-}
-
-/*
- * Once a host has kept the device configured for TRIAL_TICKS, USB works: note it for the watchdog's
- * restart, and if this boot has cleared the header, make the image bootable again, with the mark. The
- * magic needs erased flash, so the first 4 KB are rewritten: the header as read back and the code
- * from RAM, after checking that flash holds the same. Between the erase and the magic, which goes
- * last, a power cut leads to the ROM loader as before. One page per main loop pass.
- */
-#define TRIAL_TICKS  30u     /* ~3 s */
-#ifndef CODE_BYTE
-#define CODE_BYTE(a) (*(const __code uint8_t *)(a))
-#endif
-
-void flash_trial_tick(uint8_t configured) {
-    if (trial_ticks >= TRIAL_TICKS) return;
-    if (!configured) trial_ticks = 0u;
-    else if (++trial_ticks >= TRIAL_TICKS) {
-        restart_usb_works();
-        if (trial_dbg_state != TRIAL_WAIT) return;
-        trial_page = 0u;
-        trial_dbg_state = TRIAL_CHECK;
-    }
-}
-
-/* The header's checksum: all of it but the magic and bytes 0x0C to 0x0F */
-static uint16_t header_checksum(const __xdata uint8_t *p) {
-    uint16_t sum = 0u;
-    for (uint8_t i = 2u; i < FLASH_HEADER_LEN; i++) {
-        if (i < 0x0Cu || i > 0x0Fu) sum += p[i];
-    }
-    return sum;
-}
-
-static uint8_t trial_byte(uint8_t i) {
-    if (trial_page == 0u && i < FLASH_HEADER_LEN) return trial_hdr[i];
-    return CODE_BYTE((((uint16_t)trial_page << 8) | i) - FLASH_HEADER_LEN);
-}
-
-static uint8_t trial_page_matches(void) {
-    uint8_t i = 0u;
-    spi_flash_read_page_fast((uint32_t)trial_page << 8, trial_buf);
-    if (spi_flash_error) return 0u;
-    do {
-        if (trial_buf[i] != trial_byte(i)) return 0u;
-    } while (++i);
-    return 1u;
-}
-
-/* The header has no copy in RAM: take it from flash if its checksum is right */
-static uint8_t trial_load_header(void) {
-    uint16_t sum;
-    spi_flash_read(0uL, trial_hdr, FLASH_HEADER_LEN);
-    if (spi_flash_error) return 0u;
-    sum = header_checksum(trial_hdr);
-    spi_flash_read(((uint32_t)LAST_PAGE << 8) + FLASH_HEADER_LEN, trial_buf, 2u);
-    return !spi_flash_error && trial_hdr[0] == 0u && trial_hdr[1] == 0u
-        && trial_buf[0] == (uint8_t)(sum >> 8) && trial_buf[1] == (uint8_t)sum;
-}
-
-void flash_trial_poll(void) {
-    uint8_t i = 0u;
-    switch (trial_dbg_state) {
-    case TRIAL_CHECK:
-        if ((trial_page == 0u && !trial_load_header()) || !trial_page_matches()) {
-            trial_dbg_state = TRIAL_FAILED;
-        } else if (++trial_page == 16u) {
-            spi_flash_erase_start(0uL);
-            trial_dbg_state = spi_flash_error ? TRIAL_FAILED : TRIAL_ERASE;
-        }
-        break;
-    case TRIAL_ERASE:
-        if (spi_flash_erase_busy()) break;
-        trial_hdr[0] = 0xFFu;
-        trial_hdr[1] = 0xFFu;
-        trial_hdr[FLASH_MARK_AT] = FLASH_MARK0;
-        trial_hdr[FLASH_MARK_AT + 1u] = FLASH_MARK1;
-        trial_page = 0u;
-        trial_dbg_state = TRIAL_WRITE;
-        break;
-    case TRIAL_WRITE:
-        do {
-            trial_buf[i] = trial_byte(i);
-        } while (++i);
-        spi_flash_write_page_fast((uint32_t)trial_page << 8, trial_buf);
-        if (spi_flash_error || !trial_page_matches()) {
-            trial_dbg_state = TRIAL_FAILED;
-        } else if (++trial_page == 16u) {
-            trial_buf[0] = FLASH_MAGIC0;
-            trial_buf[1] = FLASH_MAGIC1;
-            spi_flash_write_page(0uL, trial_buf, 2u);
-            trial_dbg_state = spi_flash_error ? TRIAL_FAILED : TRIAL_DONE;
-        }
-        break;
-    default:
-        break;
-    }
-}
 
 __xdata uint16_t flash_update_next = NO_UPDATE; /* the only page the update accepts now */
 __xdata uint8_t flash_update_state;
@@ -174,7 +25,7 @@ void flash_update_abort(void) {
 /* ms213x_flash gives up on a control transfer after 300 ms, less than erasing the whole image
  * takes: erase only the header's sector now, the others just before their first page. */
 void flash_update_begin(void) {
-    trial_dbg_state = TRIAL_OFF;        /* the header is the new image's business now */
+    flash_trial_stop();                 /* the header is the new image's business now */
     restart_usb_works();                /* and a hang of this program must not clear it */
     flash_update_next = NO_UPDATE;
     code_sum = 0u;
@@ -189,8 +40,8 @@ void flash_update_begin(void) {
 static uint8_t page_check(uint16_t page, const __xdata uint8_t *buf) {
     uint16_t i = 0u;
     if (page == 0u) {
-        if (!magic_ok(buf)) return 0u;
-        header_sum = header_checksum(buf);
+        if (!flash_magic_ok(buf)) return 0u;
+        header_sum = flash_header_checksum(buf);
         i = FLASH_HEADER_LEN;
     }
     for (; i < SPI_PAGE_SIZE; i++) {
@@ -219,7 +70,7 @@ void flash_update_page(uint32_t addr, __xdata uint8_t *buf, uint16_t len, uint8_
     if (page == 0u) {
         buf[0] = 0xFFu;
         buf[1] = 0xFFu;
-        if (mark_ok(buf)) {             /* a backup of a running card: a trial of its own again */
+        if (flash_mark_ok(buf)) {             /* a backup of a running card: a trial of its own again */
             buf[FLASH_MARK_AT] = 0xFFu;
             buf[FLASH_MARK_AT + 1u] = 0xFFu;
         }

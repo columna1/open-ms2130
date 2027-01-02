@@ -29,7 +29,8 @@ void dwc3_set_address(uint8_t addr) { CHECK(addr == 0); }
 void dwc3_mem_write32(uint16_t addr, uint32_t val) { (void)addr; (void)val; }
 uint8_t spi_flash_read_uid(__xdata uint8_t *uid) { (void)uid; return 0; }
 volatile __xdata uint8_t wd_ticks[2];
-__xdata uint8_t restart_due, spi_flash_error, trial_dbg_state = TRIAL_DONE;
+__xdata uint8_t restart_due, trial_dbg_state = TRIAL_DONE;
+__bit spi_flash_error;
 static unsigned stops, gos, rom_gos, reloads, restart_val;
 void dwc3_stop(void) { stops++; }
 static int leaves;

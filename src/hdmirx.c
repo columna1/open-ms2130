@@ -8,10 +8,7 @@
 #include "uvc.h"
 #include "usb_hid.h"
 #include "dwc3.h"
-#ifdef BOARD_MS2130S
-#include "flash_update.h"
 #include "restart.h"
-#endif
 #ifdef HAS_HDMI_OUT
 #include "hdmitx.h"
 #endif
@@ -1099,7 +1096,7 @@ void hdmirx_poll(void) {
     }
     switch (hdmi_poll_step) {
     case 1u:
-        flash_trial_tick(usb_hid_is_configured());
+        restart_usb_tick(usb_hid_is_configured());
         usb_hid_retry_tick();
         restart_tick();
         hdmirx_s_poll();
@@ -1261,6 +1258,7 @@ void hdmirx_poll(void) {
     hdmi_poll_div = 0u;
     hdmi_poll_uf = dwc3_uframe();
 
+    restart_usb_tick(usb_hid_is_configured());
     hdmirx_hpd_poll();
 #ifdef BOARD_MS2131
     hdmitx_tick();

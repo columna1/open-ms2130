@@ -1052,11 +1052,13 @@ static int reload_cmd(void) {
         return 3;
     }
     host_awake();
-    /* An MS2130S refuses with 5 until it has written its flash header back, about 5 s after a start */
+    /* Refused with 5 until the firmware has written its flash header back, about 5 s after the first start of an image.
+     * From an older one on the MS2130 and MS2131, 5 is what 6 is now */
     for (i = 0; i < RELOAD_READY_TRIES; i++) {
         if ((r = hid_xfer(cmd, resp, 1000)) < 0) return r;
         if (resp[0] != OP_RELOAD || resp[1] != 1) return 1;
-        if (!is_s_pid(dev_pid) || resp[2] != 5) break;
+        if (resp[2] == 5 && s.proto < PROTO_RELOAD_6 && !is_s_pid(dev_pid)) resp[2] = 6;
+        if (resp[2] != 5) break;
         sleep_ms(500);
     }
     if (resp[2] != 0) {
@@ -1066,10 +1068,9 @@ static int reload_cmd(void) {
                 : resp[2] == 4 ? "Refused: the image in the flash cannot be started this way (it lacks the code at\n"
                                  "0xF6E3 that a reload needs, like releases before this feature).\n"
                                  "Unplug and replug the card to start it."
-                : resp[2] == 5 && is_s_pid(dev_pid) ?
-                                 "Refused: the firmware has not finished writing its flash header back after its\n"
+                : resp[2] == 5 ? "Refused: the firmware has not finished writing its flash header back after its\n"
                                  "start. Nothing was restarted. Leave the card plugged in and try again."
-                : resp[2] == 5 ? "Refused: the chip is not in the state for a reload (0xFF10 is not 2).\n"
+                : resp[2] == 6 ? "Refused: the chip is not in the state for a reload (0xFF10 is not 2).\n"
                                  "Unplug and replug the card."
                 : "Refused by the firmware. Unplug and replug the card to start a new image.");
         return 3;

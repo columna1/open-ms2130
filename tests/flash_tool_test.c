@@ -38,6 +38,9 @@ static uint8_t sim_proto, sim_build, sim_reload_result;
 static int sim_reloads, sim_back, sim_armed, sim_away, sim_silent, sim_away_lists, sim_lists, sim_roms;
 static int sim_stale;       /* listings that still have the card after it left: only Windows has those */
 static int sim_twin;        /* a second card with the same serial number, plugged in after the card was opened */
+static int sim_opened;      /* the card was opened again after its restart */
+static int sim_trial;       /* so often the new firmware's flash still reads 00 00 instead of its magic: its trial boot */
+static int sim_heads;       /* how often the start of the flash was read after the restart */
 
 /* One listing. Is the card in it (see sim_is_rom for as what), and another card's ROM loader? */
 static int sim_listing(int *other_rom) {
@@ -45,7 +48,7 @@ static int sim_listing(int *other_rom) {
     *other_rom = sim_roms && sim_lists > 1;     /* there since the card was opened */
     if (!sim_away) return 1;
     if (sim_stale > 0) { sim_stale--; return 1; }
-    sim_away_lists++;                           /* away: not listed, then back in the third listing */
+    if (sim_away_lists < 3) sim_away_lists++;   /* away: not listed, then back in the third listing */
     return sim_back != BACK_NEVER && sim_away_lists >= 3;
 }
 static int sim_is_rom(void) { return sim_away && sim_back == BACK_ROM; }
@@ -73,7 +76,7 @@ static int sim_transfer(libusb_device_handle *h, uint8_t type, uint8_t req, uint
     static uint8_t resp[8];
     (void)h; (void)timeout;
     if (index != 4) return LIBUSB_ERROR_PIPE;
-    if (sim_away) {
+    if (sim_away && !sim_opened) {
         if (sim_silent > 0) { sim_silent--; return LIBUSB_ERROR_TIMEOUT; }
         return LIBUSB_ERROR_NO_DEVICE;
     }
@@ -143,6 +146,10 @@ static int sim_transfer(libusb_device_handle *h, uint8_t type, uint8_t req, uint
             sim_read();
             memcpy(page_buf, sim_flash + page_no * 256, 256);
             if (!(sim_pins & 0x10)) memset(page_buf, 0xFF, 256);
+            if (sim_opened && !page_no) {
+                sim_heads++;
+                if (sim_trial) { sim_trial--; page_buf[0] = page_buf[1] = 0; }
+            }
         }
     } else if (d[0] == 0xF7) memcpy(resp, page_buf + d[6], 8);
     else if (d[0] == 0xF8) {
@@ -157,15 +164,17 @@ static struct libusb_interface_descriptor sim_if = { .bInterfaceClass = LIBUSB_C
 static struct libusb_interface sim_ifs = { &sim_if, 1 };
 static struct libusb_config_descriptor sim_cfg = { .bNumInterfaces = 1, .interface = &sim_ifs };
 static int sim_config(libusb_device *d, struct libusb_config_descriptor **c) { (void)d; *c = &sim_cfg; return 0; }
-/* Without hotplug notifications only a new context discovers the returning card. */
+/* Without hotplug notifications only a new context discovers the returning card: one of its own, or a new default one */
+static int sim_new_default;
 static int sim_init(libusb_context **ctx) {
     if (ctx) *ctx = (libusb_context *)&sim_away;
+    else sim_new_default = sim_away;
     return 0;
 }
 static ssize_t sim_list(libusb_context *c, libusb_device ***l) {
     static libusb_device *devs[4];
     int n = 0, other_rom, here = sim_listing(&other_rom);
-    if (sim_away && !c) return LIBUSB_ERROR_NO_DEVICE;
+    if (sim_away && !c && !sim_new_default) return LIBUSB_ERROR_NO_DEVICE;
     if (other_rom) devs[n++] = (libusb_device *)&sim_ifs;
     if (here) devs[n++] = (libusb_device *)&sim_cfg;
     if (sim_twin && sim_lists > 1) devs[n++] = (libusb_device *)&sim_if;
@@ -184,6 +193,7 @@ static int sim_desc(libusb_device *d, struct libusb_device_descriptor *dd) {
     return 0;
 }
 static int sim_open(libusb_device *d, libusb_device_handle **h) { *h = (libusb_device_handle *)d; return 0; }
+static int sim_claim(void) { sim_opened = sim_away; return 0; }
 #endif
 
 /* Advance the erase timeout without waiting 15 seconds in the test. */
@@ -216,7 +226,7 @@ static int sim_sleep(const struct timespec *t, struct timespec *left) {
 __attribute__((unused)) static int sim_string(const void *b) { (void)b; return 0; }
 #define libusb_get_string_descriptor_ascii(h, i, b, n) sim_string(b)
 #define libusb_set_auto_detach_kernel_driver(h, v) (void)(h)
-#define libusb_claim_interface(h, i) 0
+#define libusb_claim_interface(h, i) ((void)(h), sim_claim())
 #define libusb_release_interface(h, i) (void)(h)
 #define libusb_init sim_init
 #define libusb_exit(c) (void)0
@@ -251,13 +261,14 @@ static int open_card(const char *serial) {
     card_open_fw = sim_fast;                    /* the manufacturer string */
     strcpy(card_sn, "20250001");
     sim_open = 1;
+    sim_opened = sim_away;
     return 0;
 }
 
 /* The listing of the Windows transport, from the same simulated USB as libusb's in the other run */
 static int scan_cards(uint16_t pid, int *roms) {
     int other_rom, here = sim_listing(&other_rom);
-    if (sim_away && sim_open) sim_open_at_list++;       /* looked for the card while still holding it */
+    if (sim_away && sim_open && !sim_opened) sim_open_at_list++;       /* looked for the card while still holding it */
     *roms = other_rom + (here && (sim_is_rom() || is_rom_of(pid, sim_vid, sim_pid)));
     listed = (here && !sim_is_rom() && sim_vid == VID && sim_pid == pid) + (sim_twin && sim_vid == VID && sim_pid == pid);
     if (strcmp(card_sn, "20250001")) return 0;
@@ -306,6 +317,7 @@ static void make_card(uint16_t vid, uint16_t pid, int fast) {
     sim_break = sim_erases = sim_writes = sim_reads = 0;
     sim_proto = sim_build = sim_reload_result = 0;
     sim_reloads = sim_armed = sim_away = sim_silent = sim_away_lists = sim_roms = sim_stale = sim_twin = 0;
+    sim_opened = sim_trial = sim_heads = 0;
     sim_back = BACK_FW;
     sim_pins = 0x10;
     memset(sim_flash, 0x55, sizeof sim_flash);
@@ -417,7 +429,8 @@ int main(void) {
     for (int im = 2; im < 4; im++) {
         make_image(pids[im], 1, 0x18000);
         make_card(VID, 0x0001, 0); sim_board = pids[im];
-        CHECK(run(names[im], NULL) == 0 && WRITTEN() && sim_reloads == 1 && sim_away_lists == 3);
+        sim_trial = 9;
+        CHECK(run(names[im], NULL) == 0 && WRITTEN() && sim_reloads == 1 && sim_away_lists == 3 && sim_heads == 10);
         make_card(VID, 0x0001, 0); sim_board = pids[im];
         CHECK(run(names[im], "-n") == 0 && WRITTEN() && sim_reloads == 0);
         make_card(VID, 0x0001, 0); sim_board = pids[im];
@@ -463,6 +476,18 @@ int main(void) {
         CHECK(run(NULL, "-v") == 1);
         file[0x0C] = 0x4F; file[0x0D] = 0x4B;
         make_card(VID, 0x0001, 0); sim_board = pids[im];
+        CHECK(run(names[im], NULL) == 0 && sim_flash[0x0C] == 0xFF && sim_flash[0x0D] == 0xFF);
+    }
+    for (int im = 0; im < 2; im++) for (int fast = 0; fast < 2; fast++) {
+        make_image(pids[im], 0, 0xF6EB);
+        make_card(VID, pids[im], fast);
+        CHECK(run(NULL, NULL) == 0 && WRITTEN());
+        sim_flash[0x0C] = 0x4F; sim_flash[0x0D] = 0x4B;
+        CHECK(run(NULL, "-v") == 0);
+        CHECK(backup() == 0 && !memcmp(backup_data, file, file_len));
+        sim_vid = 0x534D; sim_pid = 0x2130;                     /* the same from the ROM loader */
+        CHECK(backup() == 0 && !memcmp(backup_data, file, file_len));
+        file[0x0C] = 0x4F; file[0x0D] = 0x4B;
         CHECK(run(names[im], NULL) == 0 && sim_flash[0x0C] == 0xFF && sim_flash[0x0D] == 0xFF);
     }
 
@@ -621,6 +646,14 @@ int main(void) {
         make_reload_image();
         make_reload_card(fast);
         CHECK(run(NULL, flag) == 0 && WRITTEN() && sim_reloads == 1 && sim_away);
+        /* then it waits for the new firmware's trial boot, which a release doesn't have */
+        CHECK(sim_heads == 1);
+        make_reload_card(fast);
+        sim_trial = 9;
+        CHECK(run(NULL, flag) == 0 && WRITTEN() && sim_reloads == 1 && sim_heads == 10);
+        make_reload_card(fast);
+        sim_trial = 1000;                       /* it never gets there */
+        CHECK(run(NULL, flag) == 1 && WRITTEN() && sim_reloads == 1 && sim_heads == 20);
         make_reload_card(fast);
         sim_silent = 4;                         /* silent while the loader reads the flash */
         CHECK(run(NULL, flag) == 0 && WRITTEN() && sim_reloads == 1);
@@ -630,7 +663,7 @@ int main(void) {
         /* nor does a second card with the same serial number: back is when both are listed */
         make_reload_card(fast);
         sim_twin = 1;
-        CHECK(run(NULL, flag) == 0 && sim_reloads == 1 && sim_away_lists == 3);
+        CHECK(run(NULL, flag) == 0 && sim_reloads == 1 && sim_away_lists == 3 && !sim_heads);
         make_reload_card(fast);
         sim_twin = 1; sim_back = BACK_NEVER;
         CHECK(run(NULL, flag) == 1 && sim_reloads == 1 && sim_lists > 50);
@@ -707,7 +740,14 @@ int main(void) {
             sim_proto = 19; sim_build = 0x06;
             sim_back = back == 0 ? BACK_FW : back == 1 ? BACK_ROM : BACK_NEVER;
             CHECK(run(NULL, NULL) == (back != 0) && WRITTEN() && sim_reloads == 1 && (sim_lists > 50) == (back == 2));
+            CHECK(sim_heads == !back);
         }
+        /* an image with a build date may be the stock firmware, which reads can fail with: no wait */
+        file[0x0C] = 0x14; file[0x0D] = 0x19;
+        make_card(VID, pids[im], 1);
+        sim_proto = 19; sim_build = 0x06; sim_trial = 1000;
+        CHECK(run(NULL, NULL) == 0 && WRITTEN() && sim_reloads == 1 && !sim_heads);
+        file[0x0C] = file[0x0D] = 0xFF;
         make_card(VID, pids[im], 1);
         sim_proto = 19; sim_build = 0x06; sim_reload_result = 5;    /* refused */
         CHECK(run(NULL, NULL) == 0 && WRITTEN() && sim_reloads == 1 && !sim_away);

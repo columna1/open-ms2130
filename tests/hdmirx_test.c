@@ -29,6 +29,9 @@ uint8_t uvc_is_streaming(void) { return streaming; }
 uint8_t audio_is_streaming(void) { return 0; }
 void video_genlock_poll(void) {}
 void audio_watchdog_poll(void) {}
+uint8_t usb_hid_is_configured(void) { return 1; }
+static unsigned trial_ticks;
+void restart_usb_tick(uint8_t configured) { CHECK(configured == 1); trial_ticks++; }
 uint8_t audio_poll_rate(void) { return 0; }
 void audio_on_hdmi_lock(void) {}
 uint8_t settings_get(uint8_t field) { (void)field; return 0xFFu; }
@@ -76,7 +79,9 @@ static void passes(unsigned n) { while (n--) { hdmi_poll_div = 0u; hdmirx_poll()
 static void poll_10hz(void) {
     uframe = (uint16_t)(uframe + HDMI_POLL_UFRAMES);
     hdmi_poll_div = 63u;
+    trial_ticks = 0;
     hdmirx_poll();
+    CHECK(trial_ticks == 1);                   /* without it a new image never becomes bootable */
 }
 
 /* Through the main loop's hdmirx_poll() */

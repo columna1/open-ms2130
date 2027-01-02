@@ -37,24 +37,17 @@
 #define SPI_BUSY_ROUNDS    (8u * CPU_X)    /* of 65,536 polls */
 #define SPI_NO_ANSWER      255u
 
-#ifdef BOARD_MS2130S
-/* The S build must reach USB with a flash that does not answer: after an error the rest of that operation returns
+/* The firmware must reach USB with a flash that does not answer: after an error the rest of that operation returns
  * at once, the next one starts afresh. */
-__xdata uint8_t spi_flash_error;
+__bit spi_flash_error;
 static __xdata uint8_t spi_erasing;   /* spi_flash_erase_start() not finished yet */
 static void spi_op_begin(void);
-#define SPI_OP_BEGIN()     spi_op_begin()
-#else
-#define SPI_OP_BEGIN()     SPICFG &= 0x3F
-#endif
 
 /* Runs for every byte of a firmware update. The timeout counts in __data like delay_10us(): in XDATA it would be
  * written back on every pass, depending on the compiler's version and flags */
 static uint8_t spi_xfer(uint8_t out) {
     __data uint8_t i = 0u, left = 0u;       /* 256 * 256 polls */
-#ifdef BOARD_MS2130S
     if (spi_flash_error) return 0xFF;
-#endif
     SPIDAT = out;
     do {
         do {
@@ -64,9 +57,7 @@ static uint8_t spi_xfer(uint8_t out) {
             }
         } while (--i);
     } while (--left);
-#ifdef BOARD_MS2130S
     spi_flash_error = 1u;
-#endif
     return 0xFF;
 }
 
@@ -107,19 +98,14 @@ static void spi_wait_busy(void) {
     while (--polls || --rounds) {
         usb_hid_drain_long();   /* an erase takes far longer than a video stream's events can wait */
         st = spi_read_status();
-#ifdef BOARD_MS2130S
         if (spi_flash_error) return;
-#endif
         if (!(st & SPI_SR_WIP)) return;
         if (st != 0xFFu) silent = SPI_NO_ANSWER;
         else if (--silent == 0u) break;
     }
-#ifdef BOARD_MS2130S
     spi_flash_error = 1u;
-#endif
 }
 
-#ifdef BOARD_MS2130S
 /* An operation during a background erase waits for the erase first */
 static void spi_op_begin(void) {
     spi_flash_error = 0u;
@@ -130,7 +116,6 @@ static void spi_op_begin(void) {
         spi_flash_error = 0u;
     }
 }
-#endif
 
 /* End a program or erase command and wait until the flash has done it */
 static void spi_end_busy(void) {
@@ -155,13 +140,13 @@ void spi_flash_init(void) {
 }
 
 void spi_flash_read(uint32_t addr, __xdata uint8_t *buf, uint16_t len) {
-    SPI_OP_BEGIN();
+    spi_op_begin();
     spi_begin_addr(SPI_CMD_READ_DATA, addr);
     spi_read_end(buf, len);
 }
 
 void spi_flash_write_page(uint32_t addr, const __xdata uint8_t *buf, uint16_t len) {
-    SPI_OP_BEGIN();
+    spi_op_begin();
     while (len) {
         spi_write_enable();
         spi_begin_addr(SPI_CMD_PAGE_PROG, addr);
@@ -203,7 +188,7 @@ static void spi_page_cmd(uint8_t op, uint32_t addr) {
 }
 
 void spi_flash_read_page_fast(uint32_t addr, __xdata uint8_t *buf) {
-    SPI_OP_BEGIN();
+    spi_op_begin();
     spi_page_cmd(SPI_CMD_READ_DATA, addr);
     for (uint8_t n = 64u; n != 0u && !spi_flash_error; n--) {
         SPIDAT = 0xFF;
@@ -221,7 +206,7 @@ void spi_flash_read_page_fast(uint32_t addr, __xdata uint8_t *buf) {
 }
 
 void spi_flash_write_page_fast(uint32_t addr, const __xdata uint8_t *buf) {
-    SPI_OP_BEGIN();
+    spi_op_begin();
     spi_write_enable();
     spi_page_cmd(SPI_CMD_PAGE_PROG, addr);
     for (uint8_t n = 64u; n != 0u && !spi_flash_error; n--) {
@@ -242,19 +227,27 @@ void spi_flash_write_page_fast(uint32_t addr, const __xdata uint8_t *buf) {
  * serial number, which is written back next, so the waits together last over 18 s. An erase that takes longer than the
  * flash tool's 15 s is an error there. */
 void spi_flash_chip_erase(void) {
-    SPI_OP_BEGIN();
+    spi_op_begin();
     spi_write_enable();
     spi_begin(SPI_CMD_CHIP_ERASE);
     SPI_CS = 1;
-    for (uint8_t n = 5u; n != 0u; n--) spi_wait_busy();
+    for (uint8_t n = 5u; n != 0u; n--) {
+        spi_flash_error = 0u;       /* only one of the waits was over */
+        spi_wait_busy();
+    }
 }
-#else
+#endif
+
+static void spi_erase_cmd(uint8_t op, uint32_t addr) {
+    spi_op_begin();
+    spi_write_enable();
+    spi_begin_addr(op, addr);
+    SPI_CS = 1;
+}
+
 /* Sector erase without the wait, which can take longer than the main loop should stand still */
 void spi_flash_erase_start(uint32_t addr) {
-    SPI_OP_BEGIN();
-    spi_write_enable();
-    spi_begin_addr(SPI_CMD_SECTOR_ERASE, addr);
-    SPI_CS = 1;
+    spi_erase_cmd(SPI_CMD_SECTOR_ERASE, addr);
     spi_erasing = 1u;
 }
 
@@ -266,27 +259,21 @@ uint8_t spi_flash_erase_busy(void) {
     spi_erasing = 0u;
     return 0u;
 }
-#endif
-
-static void spi_erase_cmd(uint8_t op, uint32_t addr) {
-    SPI_OP_BEGIN();
-    spi_write_enable();
-    spi_begin_addr(op, addr);
-    spi_end_busy();
-}
 
 void spi_flash_sector_erase(uint32_t addr) {
     spi_erase_cmd(SPI_CMD_SECTOR_ERASE, addr);
+    spi_wait_busy();
 }
 
 #ifndef BOARD_MS2130S
 void spi_flash_block_erase(uint32_t addr) {
     spi_erase_cmd(SPI_CMD_BLOCK_ERASE, addr);
+    spi_wait_busy();
 }
 #endif
 
 void spi_flash_read_jedec(__xdata uint8_t *id) {
-    SPI_OP_BEGIN();
+    spi_op_begin();
     spi_begin(SPI_CMD_READ_JEDEC);
     spi_read_end(id, 3u);
 }
@@ -325,7 +312,7 @@ uint8_t spi_flash_raw_read(const __xdata uint8_t *out, uint8_t nout, uint8_t ski
     for (i = 0u; raw_ops[i] != op; i++) {
         if (i == sizeof(raw_ops) - 1u) return 0u;
     }
-    SPI_OP_BEGIN();
+    spi_op_begin();
     SPI_CS = 0;
     for (i = 0u; i < nout; i++) spi_xfer(out[i]);
     while (skip--) spi_xfer(0xFF);
@@ -349,7 +336,7 @@ static uint8_t spi_read_uid_once(__xdata uint8_t *uid) {
 }
 
 uint8_t spi_flash_read_uid(__xdata uint8_t *uid) {
-    SPI_OP_BEGIN();
+    spi_op_begin();
     spi_mode_reset();
     if (spi_read_uid_once(uid)) return 1u;
     return spi_read_uid_once(uid);
