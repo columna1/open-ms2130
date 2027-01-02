@@ -97,10 +97,11 @@ static void shift(void) {
 
 static uint8_t code[0x1000];        /* the running program */
 #define CODE_BYTE(a) (*code_at(a))
-static const uint8_t *code_at(unsigned a) { CHECK(a < 0x1000 - 0x30); return &code[a]; }
+static unsigned undrained;          /* bytes of it read since USB events were let through */
+static const uint8_t *code_at(unsigned a) { CHECK(a < 0x1000 - 0x30 && ++undrained <= 256); return &code[a]; }
 
 static unsigned drains;
-void usb_hid_drain_long(void) { drains++; }
+void usb_hid_drain_long(void) { drains++; undrained = 0; }
 #ifdef BOARD_MS2130S
 static int usb_works;
 void restart_usb_works(void) { usb_works = 1; }
@@ -198,6 +199,7 @@ static int steps(int n) {
     for (; i < n && trial_dbg_state != TRIAL_DONE && trial_dbg_state != TRIAL_FAILED; i++) {
         unsigned w = writes;
         flash_trial_poll();
+        CHECK(!undrained || trial_dbg_state == TRIAL_FAILED);
         CHECK(writes - w <= 2);              /* one page per main loop pass, the magic with the last */
         CHECK(!bootable() || (flash_update_state == FLASH_UPDATE_DONE ? !memcmp(flash, image, IMAGE_LEN) : marked()));
     }

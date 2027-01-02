@@ -4,6 +4,7 @@
 #include "flash_image.h"
 #include "spi_flash.h"
 #include "restart.h"
+#include "usb_hid.h"
 
 #ifdef BOARD_MS2130S
 #define SUMS_AT      (0x018000uL + FLASH_HEADER_LEN)
@@ -83,6 +84,7 @@ static uint8_t trial_page_data(uint8_t fill) {
         if (fill) trial_buf[i] = b;
         else if (trial_buf[i] != b) return 0u;
     } while (++i);
+    usb_hid_drain_long();       /* that took about 1 ms */
     return 1u;
 }
 
