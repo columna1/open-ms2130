@@ -205,7 +205,7 @@ static int steps(int n) {
 }
 static void boot(void) {
     reset(); memcpy(flash, image, IMAGE_LEN); flash_update_abort();
-    trial_dbg_cleared = 0; trial_dbg_state = TRIAL_OFF; spi_erasing = 0;
+    trial_dbg_cleared = 0; trial_dbg_state = TRIAL_OFF; trial_waits = 0; spi_erasing = 0;
     flash_trial_clear_header(0);
     CHECK(trial_dbg_state == TRIAL_WAIT && !bootable());
 }
@@ -246,10 +246,23 @@ static void test_restore(void) {
         boot(); configured(); fault = k; fail_at = w; steps(300);
         CHECK(!bootable() && trial_dbg_state != TRIAL_DONE);
     }
+    /* an erase that never ends is given up, or the card would refuse every restart until a replug. The operation
+       after that still waits for it, but not forever, and works when the flash is done after all */
+    for (int k = FF; k <= STUCK; k++) for (int late = 0; late < 2; late++) {
+        boot(); configured();
+        while (trial_dbg_state != TRIAL_ERASE) flash_trial_poll();
+        fault = k; fail_at = 0;
+        long n = 0; while (flash_trial_writing() && n < 100000) { flash_trial_poll(); n++; }
+        CHECK(trial_dbg_state == TRIAL_FAILED && n == 65536 && !flash_trial_pending() && !bootable());
+        if (late) { fault = OK; busy = 50; }
+        xfers = 0; spi_flash_read(0x5000, b, 4);
+        CHECK(!busy && (late ? !memcmp(b, image + 0x5000, 4) : xfers > 200) && xfers < 3000000);
+        steps(10); CHECK(trial_dbg_state == TRIAL_FAILED);
+    }
 }
 
 static void start(uint8_t why) {                         /* what the startup code clears, then main() */
-    trial_dbg_cleared = 0; trial_dbg_state = TRIAL_OFF; spi_erasing = 0;
+    trial_dbg_cleared = 0; trial_dbg_state = TRIAL_OFF; trial_waits = 0; spi_erasing = 0;
     flash_trial_clear_header(why);
 }
 

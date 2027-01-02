@@ -16,6 +16,7 @@
 __xdata uint8_t trial_dbg_state;    /* how far writing the header back has got, see flash_trial_poll() */
 __xdata uint8_t trial_dbg_cleared;  /* 1 = this boot cleared the flash header */
 static __xdata uint8_t trial_buf[SPI_PAGE_SIZE], trial_hdr[FLASH_HEADER_LEN], trial_page;
+static __xdata uint16_t trial_waits;
 
 /* Over the old one: 00 00 in any state of the flash, a valid one only after an erase */
 static void write_magic(uint8_t m0, uint8_t m1) {
@@ -109,7 +110,12 @@ void flash_trial_stop(void) {
 void flash_trial_poll(void) {
     if (trial_dbg_state < TRIAL_CHECK || trial_dbg_state > TRIAL_WRITE) return;
     if (trial_dbg_state == TRIAL_ERASE) {
-        if (spi_flash_erase_busy()) return;
+        if (spi_flash_erase_busy()) {
+            /* 65,536 passes of the main loop, far longer than an erase takes. If it still runs, the next flash
+             * operation waits for it, and gives up in the end as well */
+            if (!++trial_waits) goto failed;
+            return;
+        }
         trial_hdr[0] = 0xFFu;
         trial_hdr[1] = 0xFFu;
         trial_hdr[FLASH_MARK_AT] = FLASH_MARK0;
