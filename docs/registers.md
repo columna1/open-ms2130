@@ -10,7 +10,7 @@ Hardware-verified on live MacroSilicon silicon (`open-ms213x` firmware + live US
 | `0x00` | 2 B | Magic: `0x3C 0xC3` |
 | `0x02` | 2 B | `code_len` (big-endian, max `0xFFCC`) |
 | `0x08` | 4 B | Boot flags (`0x80 0x00 0x00 0x00`) |
-| `0x0C` | 2 B | `4F 4B` once an image of open-ms213x has had USB working ([trial boot](MS2130S.md#trial-boot)), `FF FF` in a new one. Stock: part of its build date |
+| `0x0C` | 2 B | `4F 4B` once an image of open-ms213x has had USB working ([trial boot](DEVELOPMENT.md#trial-boot)), `FF FF` in a new one. Stock: part of its build date |
 | `0x30` | `code_len` | 8051 code image loaded at `0x0000` |
 | `0x30 + 0xF20B`, `0x30 + 0xF6E3` | 9 B, 8 B | Images of open-ms213x for the MS2130 and MS2131 only (not stock images, not the MS2130S): the two pieces of code at fixed CODE addresses for the restart through the ROM's flash loader (`F0 00 00 00 00 00 00 80 FE` and `90 FF FF 74 01 F0 80 FE`). `code_len` is `0xF6EB` in these images for the MS2130, up to `0xFBCC` for the MS2131 |
 | `0x30 + code_len` | 2 B | Header checksum: `sum(fw[0x02..0x2F]` excl. `0x0C..0x0F`) & 0xFFFF` (BE) |
