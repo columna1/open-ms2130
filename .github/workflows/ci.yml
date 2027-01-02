@@ -97,13 +97,15 @@ jobs:
         if: matrix.role == 'release'
         run: make BOARD=ms2131s test-boot
 
-      # Without the trial boot on the MS2130 and MS2131, so these two also start once more
+      # Without the trial boot, so they also start once more
       - name: Build and verify the release images
         if: matrix.role == 'release'
         run: |
           make -j2 release
           python3 tools/stack_depth.py build-release --summary 'MS2130 release'
           python3 tools/stack_depth.py build-ms2131-release --summary 'MS2131 release'
+          python3 tools/stack_depth.py build-ms2130s-release --summary 'MS2130S release'
+          python3 tools/stack_depth.py build-ms2131s-release --summary 'MS2131S release'
 
       - name: Boot the MS2130 release in the simulator
         if: matrix.role == 'release'
@@ -112,6 +114,14 @@ jobs:
       - name: Boot the MS2131 release in the simulator
         if: matrix.role == 'release'
         run: make RELEASE=1 BOARD=ms2131 test-boot
+
+      - name: Boot the MS2130S release in the simulator
+        if: matrix.role == 'release'
+        run: make RELEASE=1 BOARD=ms2130s test-boot
+
+      - name: Boot the MS2131S release in the simulator
+        if: matrix.role == 'release'
+        run: make RELEASE=1 BOARD=ms2131s test-boot
 
       # Downloads on the run's summary page, kept only when every step above passed.
       - name: Collect the firmware

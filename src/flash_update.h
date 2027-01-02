@@ -18,12 +18,15 @@
 /* Trial boot (docs/MS2130S.md) */
 #ifdef HAS_TRIAL_BOOT
 void flash_trial_clear_header(uint8_t why);         /* before USB, with restart_init()'s answer */
-void flash_trial_tick(uint8_t configured);          /* ~10 Hz */
 void flash_trial_poll(void);                        /* main loop */
 #else
 #define flash_trial_clear_header(why) ((void)0)
-#define flash_trial_tick(configured)  ((void)0)
 #define flash_trial_poll()            ((void)0)
+#endif
+#if defined(HAS_TRIAL_BOOT) || defined(BOARD_MS2130S)
+void flash_trial_tick(uint8_t configured);          /* ~10 Hz. The S boards' watchdog needs it, too */
+#else
+#define flash_trial_tick(configured)  ((void)0)
 #endif
 #define TRIAL_OFF    0u /* header not cleared by this boot, or an update took over */
 #define TRIAL_WAIT   1u /* cleared, waiting for USB */

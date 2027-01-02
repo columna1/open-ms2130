@@ -51,8 +51,12 @@ make BOARD=ms2131s test-boot
 make release
 python3 tools/stack_depth.py build-release --summary 'MS2130 release'
 python3 tools/stack_depth.py build-ms2131-release --summary 'MS2131 release'
+python3 tools/stack_depth.py build-ms2130s-release --summary 'MS2130S release'
+python3 tools/stack_depth.py build-ms2131s-release --summary 'MS2131S release'
 make RELEASE=1 BOARD=ms2130 test-boot
 make RELEASE=1 BOARD=ms2131 test-boot
+make RELEASE=1 BOARD=ms2130s test-boot
+make RELEASE=1 BOARD=ms2131s test-boot
 make ctl-win flash-tool-win WIN_CC="x86_64-w64-mingw32-gcc -Werror"     # needs mingw-w64
 ```
 
@@ -60,10 +64,10 @@ CI builds all four boards in two parallel jobs, one per compiler. The compatibil
 
 Each passing run keeps its builds for 30 days as downloads on the run's summary page, including runs for pull requests. `open-ms2130-firmware` holds the SDCC 4.6.0 firmware for all four boards, `open_ms2130.bin`, `open_ms2131.bin`, `open_ms2130s.bin` and `open_ms2131s.bin`, with `SHA256SUMS`, as a plain `make` builds them, and `open-ms2130-release` the [release images](#release-images) under the same names. `open-ms2130-ctl.exe` and `open-ms2130-flash.exe` are the Windows control and flash tools from the compatibility job. GitHub asks you to sign in before downloading.
 
-All host simulations run once, in the compatibility job. Each board gets its own firmware build, checksum verification and stack check. The release job also boots all four, and the release images of the MS2130 and MS2131, in the simulator (`test-boot`). The stack check fails if the call graph is incomplete, the linker report is missing stack information or estimated use exceeds the available bytes. CI never flashes a device.
+All host simulations run once, in the compatibility job. Each board gets its own firmware build, checksum verification and stack check. The release job also boots all four, and their release images, in the simulator (`test-boot`). The stack check fails if the call graph is incomplete, the linker report is missing stack information or estimated use exceeds the available bytes. CI never flashes a device.
 
 ### Release images
-`make release` builds the images to publish, for all boards, in `build-release/`, `build-ms2131-release/`, `build-ms2130s-release/` and `build-ms2131s-release/`. They differ from a plain `make` in one thing: on the MS2130 and MS2131 they have no [trial boot](MS2130S.md#trial-boot), so they can be unplugged at any time after a flash. The switch is `RELEASE`, and `HAS_TRIAL_BOOT` in `src/board.h` is the only thing that depends on it. The S boards have the trial boot in both.
+`make release` builds the images to publish, for all boards, in `build-release/`, `build-ms2131-release/`, `build-ms2130s-release/` and `build-ms2131s-release/`. They differ from a plain `make` in one thing: they have no [trial boot](MS2130S.md#trial-boot), so they can be unplugged at any time after a flash. The switch is `RELEASE`, and `HAS_TRIAL_BOOT` in `src/board.h` is the only thing that depends on it.
 
 **Test these images before a release**, not those of a plain `make`: `make RELEASE=1 BOARD=ms2130 test-boot` runs the same cases in the simulator as `make BOARD=ms2130 test-boot`, and `make RELEASE=1 BOARD=ms2130 flash` writes one to a card. A release image that hangs before its USB works can only be replaced with a programmer.
 

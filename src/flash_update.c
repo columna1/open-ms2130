@@ -6,7 +6,7 @@
 /* How far writing the header back has got, see flash_trial_poll() */
 __xdata uint8_t trial_dbg_state;
 
-#ifdef HAS_TRIAL_BOOT
+#if defined(HAS_TRIAL_BOOT) || defined(BOARD_MS2130S)   /* the S boards' firmware update needs some of it */
 /*
  * Image in flash: 48-byte header, code (96 KB on the MS2130S), header and code checksums (big endian).
  * The header magic decides whether the mask ROM may boot it. It is written when a whole new image
@@ -24,10 +24,7 @@ __xdata uint8_t trial_dbg_state;
 #define spi_flash_write_page_fast(addr, buf) spi_flash_write_page(addr, buf, SPI_PAGE_SIZE)
 #endif
 
-/* 1 = this boot cleared the flash header */
-__xdata uint8_t trial_dbg_cleared;
 static __xdata uint8_t trial_buf[SPI_PAGE_SIZE];
-static __xdata uint8_t trial_hdr[FLASH_HEADER_LEN];
 static __xdata uint8_t trial_ticks, trial_page;
 
 /* Is this the start of an image that the ROM boots? Has it had USB working? */
@@ -40,6 +37,36 @@ static void write_magic(uint8_t m0, uint8_t m1) {
     trial_buf[1] = m1;
     spi_flash_write_page(0uL, trial_buf, 2u);
 }
+
+/* The header's checksum: all of it but the magic and bytes 0x0C to 0x0F (the mark) */
+static uint16_t header_checksum(const __xdata uint8_t *p) {
+    uint16_t sum = 0u;
+    for (uint8_t i = 2u; i < FLASH_HEADER_LEN; i++) {
+        if ((i & 0xFCu) != FLASH_MARK_AT) sum += p[i];
+    }
+    return sum;
+}
+
+/* Once a host has kept the device configured for TRIAL_TICKS, USB works: note it for the watchdog's restart, and if this
+ * boot has cleared the header, flash_trial_poll() makes the image bootable again */
+#define TRIAL_TICKS  30u     /* ~3 s */
+void flash_trial_tick(uint8_t configured) {
+    if (trial_ticks >= TRIAL_TICKS) return;
+    if (!configured) trial_ticks = 0u;
+    else if (++trial_ticks >= TRIAL_TICKS) {
+        restart_usb_works();
+        if (trial_dbg_state != TRIAL_WAIT) return;
+        trial_page = 0u;
+        trial_dbg_state = TRIAL_CHECK;
+    }
+}
+
+#endif
+
+#ifdef HAS_TRIAL_BOOT
+/* 1 = this boot cleared the flash header */
+__xdata uint8_t trial_dbg_cleared;
+static __xdata uint8_t trial_hdr[FLASH_HEADER_LEN];
 
 /*
  * Trial boot of a new image: it runs from RAM, so clear its own header magic in flash before touching
@@ -75,36 +102,13 @@ void flash_trial_clear_header(uint8_t why) {
 }
 
 /*
- * Once a host has kept the device configured for TRIAL_TICKS, USB works: note it for the watchdog's
- * restart, and if this boot has cleared the header, make the image bootable again, with the mark. The
- * magic needs erased flash, so the first 4 KB are rewritten: the header as read back and the code
- * from RAM, after checking that flash holds the same. Between the erase and the magic, which goes
- * last, a power cut leads to the ROM loader as before. One page per main loop pass.
+ * Writing the header back, with the mark. The magic needs erased flash, so the first 4 KB are rewritten: the
+ * header as read back and the code from RAM, after checking that flash holds the same. Between the erase and
+ * the magic, which goes last, a power cut leads to the ROM loader as before. One page per main loop pass.
  */
-#define TRIAL_TICKS  30u     /* ~3 s */
 #ifndef CODE_BYTE
 #define CODE_BYTE(a) (*(const __code uint8_t *)(a))
 #endif
-
-void flash_trial_tick(uint8_t configured) {
-    if (trial_ticks >= TRIAL_TICKS) return;
-    if (!configured) trial_ticks = 0u;
-    else if (++trial_ticks >= TRIAL_TICKS) {
-        restart_usb_works();
-        if (trial_dbg_state != TRIAL_WAIT) return;
-        trial_page = 0u;
-        trial_dbg_state = TRIAL_CHECK;
-    }
-}
-
-/* The header's checksum: all of it but the magic and bytes 0x0C to 0x0F (the mark) */
-static uint16_t header_checksum(const __xdata uint8_t *p) {
-    uint16_t sum = 0u;
-    for (uint8_t i = 2u; i < FLASH_HEADER_LEN; i++) {
-        if ((i & 0xFCu) != FLASH_MARK_AT) sum += p[i];
-    }
-    return sum;
-}
 
 static uint8_t trial_byte(uint8_t i) {
     if (trial_page == 0u && i < FLASH_HEADER_LEN) return trial_hdr[i];
