@@ -302,7 +302,7 @@ The Windows HID driver only passes 8-byte feature reports on to the card, so thi
 
 The tool opens the card for itself alone. Close llmon's settings window, `open-ms2130-ctl watch` and other HID tools first; if another program has the HID interface open, the tool says so and writes nothing. open-ms213x builds from before the report ID fix (`7083cd8`) can't be reached through the Windows HID driver: the tool refuses them and writes nothing, update those once from Linux or macOS.
 
-If a write is interrupted, the card has no header page and starts the ROM loader on the next replug. Run the same command again with `-b ms2130` or `-b ms2131` (what the card really is). That worked on Windows with an MS2131 (the cable pulled during the write); the libusb build on Linux or macOS and `ms213x_flash` remain as other ways back. An SPI programmer is only needed for an image that the ROM starts and that then never reaches USB.
+If a write is interrupted, the card has no header page and starts the ROM loader on the next replug. Run the same command again with `-b ms2130` or `-b ms2131` (what the card really is). That worked on Windows with an MS2131 (the cable pulled during the write); the libusb build on Linux or macOS and `ms213x_flash` remain as other ways back. Only an image that the ROM starts and that then never reaches USB needs more: the card has to be opened, see [Recovery with the flash pins](docs/RECOVERY.md).
 
 ## Repository Layout
 - `src/main.c` — Safe-boot initialization order and non-blocking USB + HDMI poll loop
@@ -343,6 +343,7 @@ If a write is interrupted, the card has no header page and starts the ROM loader
 - `AGENTS.md` — Entry point for coding agents, points to the coding guidelines (`CLAUDE.md` loads it in Claude Code)
 - `docs/registers.md` — Hardware-verified register map and architecture notes
 - `docs/MS2130S.md` — What differs on the MS2130S and MS2131S, and what has been checked
+- `docs/RECOVERY.md` — Start the ROM loader with the flash pins, for a card that no longer gets USB working
 - `docs/COLOUR.md` — Exact RGB → YCbCr pipeline (measured per code, for LUTs), HDR behaviour, ambilight/HyperHDR and splitter notes
 - `docs/DEVELOPMENT.md` — Contributor workflow: [coding guidelines](docs/DEVELOPMENT.md#coding-guidelines) (also for coding agents), building, safe flashing, live HID register debugging, and V4L2/FFmpeg/ALSA verification recipes
 - `ROADMAP.md` — Planned features, compatibility goals, and future improvements
