@@ -280,7 +280,7 @@ static void test_reload(void) {
     CHECK(reload_request(1, 'L', 'D') == RELOAD_ERR_STATE && flash_reads == 0u && !reload_armed && !hid_reload_now);
     xreg[0xFF10] = 2;
     for (trial_dbg_state = TRIAL_WAIT; trial_dbg_state <= TRIAL_WRITE; trial_dbg_state++)    /* the header isn't back yet */
-        CHECK(reload_request(1, 'L', 'D') == RELOAD_ERR_STATE && flash_reads == 0u && !reload_armed);
+        CHECK(reload_request(1, 'L', 'D') == RELOAD_ERR_NOT_YET && flash_reads == 0u && !reload_armed);
     flash_erase_image();                                /* a new image comes: the trial of this one ends */
     CHECK(trial_dbg_state == TRIAL_OFF && block_erases == 1u);
 
@@ -326,7 +326,7 @@ static void test_reload(void) {
     CHECK(!reload_armed && !hid_reload_now);
     /* "not in this build" is a number hosts know, and nothing here answers it */
     CHECK(RELOAD_ERR_BOARD == 1u);
-    CHECK(HID_STATUS_PROTO_VER == 24u);
+    CHECK(HID_STATUS_PROTO_VER == 25u);
 }
 
 /* "restart" is a write of the host to 0xFFFF, and only that one is a request. There is none while the image's header is

@@ -37,6 +37,7 @@ static const char *board_arg(uint16_t pid) {
 #define OP_WRITE_XDATA 0xB6
 #define OP_FLASH_READ  0xF7
 #define PROTO_RELOAD   19       /* status page 4 d0 at least ... */
+#define PROTO_RELOAD_6 25       /* its answers 5 and 6 are told apart on the MS2130 and MS2131 */
 #define BUILD_RELOAD   0x04     /* ... and this bit in d4 */
 
 /* --- waiting for a card that reloads --- */
