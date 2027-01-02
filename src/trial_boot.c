@@ -43,7 +43,10 @@ void flash_trial_clear_header(uint8_t why) {
         spi_flash_read(0uL, trial_buf, FLASH_MARK_AT + 2u);
         if (flash_magic_ok(trial_buf)) {
             if (failed == 2u) return;
-            if (why != RESTART_HUNG && (why != RESTART_COLD || flash_mark_ok(trial_buf))) return;
+#ifdef BOARD_MS2130S
+            if (why != RESTART_HUNG)
+#endif
+            if (why != RESTART_COLD || flash_mark_ok(trial_buf)) return;
             seen = 1u;
             write_magic(0u, 0u);
             if (spi_flash_error) failed++;

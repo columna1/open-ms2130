@@ -23,13 +23,11 @@ uint8_t restart_init(void) {
     if (restart_note[0] == 0x52u && restart_note[1] == 0x53u && restart_note[2] == 0x54u)
         restart_dbg_why = restart_note[3];
     restart_note[0] = 0u;
+#ifdef BOARD_MS2130S
     if (restart_dbg_why == RESTART_COLD) restart_note[4] = 0u;
     else if (restart_dbg_why == RESTART_WATCHDOG && restart_note[4] != 1u) restart_dbg_why = RESTART_HUNG;
+#endif
     return restart_dbg_why;
-}
-
-void restart_usb_works(void) {
-    restart_note[4] = 1u;
 }
 
 #if defined(BOARD_MS2130S) || defined(HAS_TRIAL_BOOT)
@@ -46,6 +44,10 @@ void restart_usb_tick(uint8_t configured) {
 #endif
 
 #ifdef BOARD_MS2130S
+void restart_usb_works(void) {
+    restart_note[4] = 1u;
+}
+
 void restart_request(uint8_t val) {
     /* The old firmware is still the one in RAM, but a half-written image needs it to go on */
     if (!(val & 1u) || flash_update_state == FLASH_UPDATE_ACTIVE) return;

@@ -101,8 +101,10 @@ static const uint8_t *code_at(unsigned a) { CHECK(a < 0x1000 - 0x30); return &co
 
 static unsigned drains;
 void usb_hid_drain_long(void) { drains++; }
+#ifdef BOARD_MS2130S
 static int usb_works;
 void restart_usb_works(void) { usb_works = 1; }
+#endif
 #include "../src/spi_flash.c"
 #include "../src/flash_image.c"
 #include "../src/trial_boot.c"
@@ -247,7 +249,7 @@ static void test_restore(void) {
 }
 
 static void start(uint8_t why) {                         /* what the startup code clears, then main() */
-    trial_dbg_cleared = 0; trial_dbg_state = TRIAL_OFF; spi_erasing = 0; usb_works = 0;
+    trial_dbg_cleared = 0; trial_dbg_state = TRIAL_OFF; spi_erasing = 0;
     flash_trial_clear_header(why);
 }
 
@@ -263,15 +265,17 @@ static void test_mark(void) {
         }
     }
     CHECK(!writes && bootable());
-    /* Restarts with USB known to work leave it alone, a hang before that takes it out of the ROM's hands... */
-    start(RESTART_REQUEST); start(RESTART_WATCHDOG); CHECK(!writes && trial_dbg_state == TRIAL_OFF);
+    /* Restarts leave it alone */
+    start(RESTART_REQUEST); CHECK(!writes && trial_dbg_state == TRIAL_OFF);
+#ifdef BOARD_MS2130S
+    /* Its watchdog's, too, when USB is known to work. A hang before that takes it out of the ROM's hands... */
+    start(RESTART_WATCHDOG); CHECK(!writes && trial_dbg_state == TRIAL_OFF);
     start(RESTART_HUNG); CHECK(writes == 1 && !bootable() && trial_dbg_state == TRIAL_WAIT);
     start(RESTART_HUNG); CHECK(writes == 1 && trial_dbg_state == TRIAL_WAIT);
     /* ...until a host has used the card after all, also across one more restart */
     start(RESTART_REQUEST);
     flash_trial_usb_works();
     steps(1000); CHECK(trial_dbg_state == TRIAL_DONE && bootable() && marked());
-#ifdef BOARD_MS2130S
     /* A backup with the mark is written without it, one with the stock date as it is */
     for (int stock = 0; stock < 2; stock++) {
         uint8_t was[2] = { image[0x0C], image[0x0D] };

@@ -17,21 +17,25 @@
  * starts its USB loader.
  *
  * A note above the linker's area, which the startup code does not clear, tells main() about it:
- * three magic bytes and the reason. It is cleared at once, so it counts for one start. The byte behind
- * it is 1 once USB has worked since the power-up, and stays over restarts.
+ * three magic bytes and the reason. It is cleared at once, so it counts for one start. MS2130S: the byte
+ * behind it is 1 once USB has worked since the power-up, and stays over restarts.
  */
 #define RESTART_NOTE     0x1FE4u
 #define RESTART_COLD     0u    /* power-up */
 #define RESTART_REQUEST  1u
 #define RESTART_WATCHDOG 0x80u /* MS2130S only: no other board has the watchdog */
-#define RESTART_HUNG     0x81u /* the watchdog, and USB had not worked since the power-up */
+#define RESTART_HUNG     0x81u /* MS2130S only: the same, and USB had not worked since the power-up */
 extern __xdata uint8_t restart_dbg_why;   /* how this run began: one of these */
 uint8_t restart_init(void);          /* early in main(): returns restart_dbg_why */
-void restart_usb_works(void);        /* a host has used the card for a while, or writes a new image */
 #if defined(BOARD_MS2130S) || defined(HAS_TRIAL_BOOT)
 void restart_usb_tick(uint8_t configured);  /* ~10 Hz: once a host has kept the card configured for 3 s, USB works */
 #else
 #define restart_usb_tick(configured) ((void)0)
+#endif
+#ifdef BOARD_MS2130S
+void restart_usb_works(void);        /* for the watchdog: a host has used the card for a while, or writes a new image */
+#else
+#define restart_usb_works() ((void)0)
 #endif
 void restart_request(uint8_t val);   /* the host wrote val to 0xFFFF */
 void restart_go(void);               /* now, with restart_note[3] set (also from the S boards' watchdog). Does not return */
